@@ -1,0 +1,6 @@
+sidebar-01-100x30.txt sel=[1/8] size=100x30
+sidebar-02-100x30.txt sel=[2/8] size=100x30
+sidebar-03-100x30.txt sel=[3/8] size=100x30
+sidebar-04-100x30.txt sel=[2/8] size=100x30
+sidebar-05-100x30.txt sel=[2/8] size=100x30
+sidebar-06-100x30.txt sel=[2/8] size=100x30

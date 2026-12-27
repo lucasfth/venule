@@ -40,10 +40,21 @@ fn check_error(cursor: std.json.Cursor) fails { std.json.Bad, client.api.ApiErro
     }
 }
 
+// Pane identity + agent metadata (P3a sidebar: agent, display_agent, title,
+// label, agent_status and the agent_profile/needs_input tokens drive the
+// icon/title/status mapping in client.sidebar).
 pub struct PaneRef {
     pub pane_id: str
     pub tab_id: str
-    pub title: str
+    pub workspace_id: str
+    pub title: str // terminal_title_stripped (P2 grid title)
+    pub label: str
+    pub agent: str
+    pub display_agent: str
+    pub agent_title: str // PaneInfo.title (session title)
+    pub agent_status: str
+    pub agent_profile: str // tokens.agent_profile
+    pub needs_input: bool // tokens.needs_input == "true"
     pub focused: bool
 }
 
@@ -60,10 +71,26 @@ pub fn pane_list() -> Vec<PaneRef> needs { std.sys.Unix, std.sys.Net } fails { s
     for _i in 0..4096 {
         match panes.next_elem()? {
             .Some(p) => {
+                // tokens is optional; the Cursor borrows the response buffer,
+                // so every field is extracted within this one scope.
+                let agent_profile = ""
+                let needs_input = false
+                if p.get_field("tokens")? is .Some(tok) {
+                    agent_profile = tok.str_or("agent_profile", "")?
+                    needs_input = tok.str_or("needs_input", "")? == "true"
+                }
                 out.push(PaneRef {
                     pane_id: p.str_or("pane_id", "")?,
                     tab_id: p.str_or("tab_id", "")?,
+                    workspace_id: p.str_or("workspace_id", "")?,
                     title: p.str_or("terminal_title_stripped", "")?,
+                    label: p.str_or("label", "")?,
+                    agent: p.str_or("agent", "")?,
+                    display_agent: p.str_or("display_agent", "")?,
+                    agent_title: p.str_or("title", "")?,
+                    agent_status: p.str_or("agent_status", "")?,
+                    agent_profile: agent_profile,
+                    needs_input: needs_input,
                     focused: p.bool_or("focused", false)?
                 })
             }
@@ -83,4 +110,35 @@ pub fn pane_read(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.
     let result = cursor.field("result")?
     let read = result.field("read")?
     read.str_or("text", "")?
+}
+
+pub struct WorkspaceRef {
+    pub workspace_id: str
+    pub label: str
+}
+
+// workspace.list -> workspace identity + label (P3a sidebar grouping).
+// Verified against herdr-src: WorkspaceInfo carries workspace_id/label but
+// no machine field — machine identity is a client-side endpoint concept
+// (PROGRESS.md P3a). These labels are the workspace sub-group headers.
+pub fn workspace_list() -> Vec<WorkspaceRef> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let text = call("{\"id\":\"venule-ws-list\",\"method\":\"workspace.list\",\"params\":{}}\n")?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let workspaces = result.field("workspaces")?
+    let out: Vec<WorkspaceRef> = Vec.new()
+    for _i in 0..4096 {
+        match workspaces.next_elem()? {
+            .Some(w) => {
+                out.push(WorkspaceRef {
+                    workspace_id: w.str_or("workspace_id", "")?,
+                    label: w.str_or("label", "")?
+                })
+            }
+            .None => break
+        }
+    }
+    out
 }

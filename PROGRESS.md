@@ -52,6 +52,58 @@ alarm guard, TIOCSWINSZ+SIGWINCH resize, `--raw` capture) and
 `harness/render_capture.py` (replay raw PTY bytes into cell grids, emit
 distinct frames + manifest for readable evidence).
 
+## P3a status — agent sidebar implemented and proven, 2026-12-27
+
+ACCEPTANCE rows 6–8 are proven against the live server. Full details,
+the verified workspace↔machine mapping, design choices and the
+U+EDEA codepoint-vs-rendered-glyph boundary (P4 gate) live in
+`evidence/sidebar-evidence.md`. The client stays read-only (pane.list +
+workspace.list + pane.read); preservation verified by before/after
+inventory: 8 panes, identical pane_id sets, focus preserved (w9:p1Q),
+zero leaks.
+
+Modules delivered (per ARCHITECTURE.md "agent sidebar"):
+
+- `client/sidebar.blood` — the agent sidebar module: workspace grouping
+  over the pane list under a machine header; product-icon map (Huginn
+  U+EDEA / Pi π / Claude ✳ / Codex U+EFAE / OMP / unknown U+F120);
+  README status-label table (working/blocked/input/done/idle/unknown +
+  stale override); client.patch title chain (session title → pane label
+  → terminal title with the "π - " Pi-only strip → workspace label);
+  compact-row renderer with ANSI status colors and a ">" selection
+  marker (text-capture stand-in for herdr's background highlight);
+  5 fixture tests (label/icon/title/grouping/geometry).
+- `client/api.blood` — PaneRef extended with workspace_id / agent /
+  display_agent / title / label / agent_status and the
+  agent_profile/needs_input tokens; new workspace_list().
+- `client/host_term.c` + `client/host.blood` — venule_term_host
+  (gethostname): the machine-label derivation.
+- `client/main.blood` — `--sidebar` startup mode + `s` view toggle;
+  sidebar/grid render dispatch sharing one selection (n/p cycling
+  updates the sidebar marker — proven in the captures).
+
+Verified mapping (herdr-src + live API): machine = client-side endpoint
+concept (`local_endpoint()` labels it "Local"; WorkspaceInfo carries no
+machine field). All panes on the single local server map to one machine;
+the label is derived from gethostname (== `hostname` == the host in the
+panes' terminal titles). workspace.list labels are the sub-group headers.
+No workspace→machine table was hardcoded because the API exposes none.
+
+New Blood 0.0.25 notes (worked around; no blocking gaps):
+
+- lint `unwired_export` for pub test-only helpers → mark them `priv fn`;
+  `needless_clone` advice when passing a field view to a read-borrow
+  parameter → drop the clone.
+- `str.chars()` elements do not push into `Vec<u32>` (type mismatch);
+  compare against string literals + byte-length assertions instead.
+- read parameters moved into owned results are rejected one per check
+  pass; `.clone()` each parameter return until clean.
+
+`blood check` / `blood test` (6/6) / `blood lint` (exit 0; two
+advice-level items accepted as intentional parity mirrors — see
+`evidence/sidebar-evidence.md`) / `blood build` all pass.
+
+## Toolchain
 ## Toolchain
 
 - Blood 0.0.25 (store vintage #e480e909), installed by the upstream installer
@@ -186,8 +238,9 @@ connect → send → recv → close.
 - **P2: none.** Runtime implemented and proven (see P2 status above). The
   real-terminal SIGWINCH path and the polling strategy (10Hz redraw) are
   verified; the client is read-only and the preservation rule is proven.
-- Carried into P3: display-width handling for CJK/emoji (codepoint-width
-  best-effort today), TOML parsing (config.toml parity), Unicode edge
-  cases, and the agent sidebar / keymaps / config (rows 6–12).
+- Carried into P3b: display-width handling for CJK/emoji (codepoint-width
+  best-effort today; also affects sidebar title truncation), TOML
+  parsing (config.toml parity), Unicode edge cases, and keymaps /
+  config (rows 9–12). The agent sidebar (rows 6–8) is delivered in P3a.
 - Pre-alpha caveat: Blood 0.0.25 API drift is real (`let mut` removed
   mid-project); pin the toolchain and rerun the probes on upgrade.

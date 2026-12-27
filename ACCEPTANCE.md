@@ -20,9 +20,9 @@ closed, and verified gone (`pane.list` counts match before/after).
 | 3 | Raw mode + quit key + clean exit | herdr app | probe A evidence + attach run | ✅ `evidence/attach-session.log` (`q` w/o Enter, exit 0) |
 | 4 | Resize handling (real SIGWINCH path) | herdr app | real-terminal resize capture | ✅ `evidence/frames/attach-05-110x34.txt` |
 | 5 | Tab/pane navigation + selection | herdr app | scripted attach session log | ✅ `evidence/attach-session.log` ([1/8]→[2/8]→[3/8]→[2/8]) |
-| 6 | Machine-grouped Agents sidebar | client.patch | rendered capture | ☐ |
-| 7 | Per-agent icons (Huginn/Pi/Claude/Codex/OMP) | client.patch | rendered capture | ☐ |
-| 8 | Status labels (working/blocked/done/idle) | client.patch | rendered capture | ☐ |
+| 6 | Machine-grouped Agents sidebar | client.patch | rendered capture | ✅ `evidence/frames/sidebar-01..04,06` (machine+workspace headers; selection moves with n/p) |
+| 7 | Per-agent icons (Huginn/Pi/Claude/Codex/OMP) | client.patch | rendered capture | ✅ `evidence/frames/sidebar-01` (U+EDEA/U+F120 live) + fixture test (all 5 products); glyph rendering = P4 gate |
+| 8 | Status labels (working/blocked/done/idle) | client.patch | rendered capture | ✅ `evidence/frames/sidebar-01` (working/idle/unknown live) + fixture test (all 7 labels) |
 | 9 | Ctrl+B key tables + shell submenu | herdr app + config | keypress capture | ☐ |
 | 10 | config.toml parsing parity | herdr app | TOML fixture tests | ☐ |
 | 11 | Custom tab naming / automatic rename | herdr app + plugin | tab.create/rename capture | ☐ |
@@ -61,10 +61,36 @@ python3 ../harness/pty_harness.py --timeout 12 \
 python3 ../harness/render_capture.py --raw ../evidence/attach-session.raw \
   --rows 40 --cols 120 --out ../evidence/frames --prefix attach
 ```
+## P3a evidence (rows 6–8) — proven 2026-12-27
+
+Staged PTY harness run against the LIVE server: `./client --sidebar` at
+100x30; keys n/n/p cycle inside the sidebar (the selection marker
+follows), s toggles to the grid view and back, q exits 0. Full details,
+the verified workspace↔machine mapping, design choices and the
+U+EDEA codepoint-vs-rendered-glyph boundary (P4 gate) are in
+`evidence/sidebar-evidence.md`.
+
+- `evidence/sidebar-session.log` / `.raw` — canonical staged run (exit 0).
+- `evidence/frames/sidebar-01..06` — sidebar frames: machine + workspace
+  grouped headers, icon column (U+EDEA on the live Huginn-Pi panes,
+  U+F120 unknown-agent marks), status labels, moving selection, grid
+  toggle (frame index: `evidence/frames/sidebar-manifest.txt`).
+- `evidence/pane-list-sidebar-before.json` / `after.json` — preservation
+  rule: 8 panes before and after, identical pane_id sets, focus
+  preserved (w9:p1Q), zero leaks. The client is read-only.
+- Fixture tests (`blood test` in `client/`, 6/6 pass): status-label
+  mapping (all 7 labels incl. blocked/input/done/stale, which the live
+  server does not currently report), icon mapping (all 5 products +
+  unknown), title-resolution chain (client.patch parity incl. the
+  "π - " Pi-only strip), grouping, frame geometry.
+
+Reproduce: see `evidence/sidebar-evidence.md`.
+
+## Phase gates
 ## Phase gates
 
 - **P2 (runtime):** rows 1–5 proven. ✅ DONE 2026-12-27 (see P2 evidence above).
-- **P3 (parity):** rows 6–12 proven.
+- **P3 (parity):** rows 6–12 proven. P3a (rows 6–8, agent sidebar) ✅ DONE 2026-12-27 (see P3a evidence above); rows 9–12 remain.
 - **P4 (publication):** all rows + preservation rule + Lucas's visual
   acceptance → tag `v0.1.0`.
 

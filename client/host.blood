@@ -16,6 +16,7 @@ pub extern service HostTerm {
     fn term_resize_check() -> i32 = "venule_term_resize_check"
     fn term_size() -> i64 = "venule_term_size"
     fn term_write(data: [u8]) -> i32 = "venule_term_write"
+    fn term_host(mut buf: [u8]) -> i32 = "venule_term_host"
 }
 
 // Terminal size as (rows, cols); 24x80 fallback when the ioctl fails.
@@ -32,4 +33,18 @@ pub fn size_rows_cols() -> (u64, u64) needs { HostTerm } {
 pub fn write(s: str) -> i64 needs { HostTerm } {
     let n = HostTerm.term_write(std.bytes.of_str(s))
     if n < 0 { -1 } else { n.to_i64() }
+}
+
+// Machine label for the sidebar's machine header (P3a): the hostname of the
+// host venule runs on, via the shim's gethostname. The herdr server holds
+// the real machine and venule connects to the local server, so this is the
+// server's machine identity (see PROGRESS.md P3a: workspace<->machine note).
+// "unknown-host" when the shim fails.
+pub fn host_name() -> str needs { HostTerm } {
+    let buf: Vec<u8> = Vec.filled(256, 0)
+    let n: i32 = HostTerm.term_host(mut buf)
+    if n <= 0 {
+        return "unknown-host"
+    }
+    std.text.from_utf8(buf.slice(0, n.to_u64())) ?? "unknown-host"
 }

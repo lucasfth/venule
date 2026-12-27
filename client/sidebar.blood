@@ -1,0 +1,513 @@
+namespace client.sidebar
+
+// ---------------------------------------------------------------------------
+// client.sidebar — venule P3a agent sidebar (ACCEPTANCE rows 6-8).
+//
+// Parity baseline: ~/config/configs/herdr/client.patch (AgentRow: icon /
+// title / status_label / compact / stale / machine_header) plus the icon
+// map and status table in ~/config/configs/herdr/README.md.
+//
+// Grouping model (verified against herdr-src + the live API; see
+// PROGRESS.md "P3a"): machine = a client-side endpoint concept — herdr
+// labels the local endpoint "Local" and the server API exposes no machine
+// field on WorkspaceInfo. venule connects to one local server, so every
+// pane maps to one machine; the machine label is derived from gethostname
+// (client.host.host_name), and workspace.list labels are sub-group headers
+// within that machine. Machine headers are not selectable (herdr parity).
+//
+// Row model: herdr's compact row is "{icon} {title} ... {right-aligned
+// status}". venule lists EVERY pane (not just agent.list agents) so pane
+// cycling and sidebar selection stay 1:1; panes without agent identity
+// get herdr's unknown-agent treatment (terminal glyph + muted "unknown"
+// label). The selection marker is ">" — a text-capture stand-in for
+// herdr's independent background highlight.
+//
+// U+EDEA / U+EFAE / U+F120 are Nerd Font private-use codepoints: captures
+// show the codepoint, not a rendered glyph; visual glyph rendering is
+// Lucas's P4 acceptance gate (documented in the evidence note).
+//
+// Status colors follow the README (working blue, blocked/input amber,
+// done green, idle/unknown/stale muted) as ANSI SGR. render_capture.py
+// ignores SGR sequences, so evidence frames stay plain text.
+// ---------------------------------------------------------------------------
+
+// --- Mapping functions (pure; fixture-tested at the bottom of this file) ---
+
+// README icon set / client.patch product_icon: Huginn is the Nerd Font
+// raven U+EDEA (pi + huginn display + huginn agent_profile token); plain
+// Pi is π, Claude Code ✳, Codex the Nerd Font glyph , OMP
+// the compact wordmark; unknown agents get the terminal glyph .
+// Identity comes from the agent application/profile, never title.
+pub fn product_icon(agent: str, display_agent: str, agent_profile: str) -> str {
+    if agent == "pi" {
+        if display_agent == "huginn" {
+            if agent_profile == "huginn" {
+                return ""
+            }
+        }
+        return "π"
+    }
+    if agent == "claude" { return "✳" }
+    if agent == "claude-code" { return "✳" }
+    if agent == "codex" { return "" }
+    if agent == "omp" { return "OMP" }
+    ""
+}
+
+// README status table: working/blocked/input/done/idle/unknown, with
+// stale overriding the cached state. blocked + an explicit input request
+// reports "input". Anything unrecognized is "unknown" (muted). NOTE:
+// upstream sidebar_status_text maps Unknown to "idle", but the parity
+// baseline (client.patch) and the README table use "unknown".
+// venule has a single endpoint, so `stale` is always false at runtime;
+// the parameter keeps the mapping total and fixture-provable.
+pub fn status_label(agent_status: str, needs_input: bool, stale: bool) -> str {
+    if stale { return "stale" }
+    if agent_status == "blocked" {
+        if needs_input { return "input" }
+        return "blocked"
+    }
+    if agent_status == "working" { return "working" }
+    if agent_status == "done" { return "done" }
+    if agent_status == "idle" { return "idle" }
+    "unknown"
+}
+
+// The first `n` codepoints of s, skipped (client.patch strips the exact
+// "π - " automatic prefix — 4 codepoints — from Pi terminal titles only,
+// the duplicate-icon fix).
+fn strip_first_codepoints(s: str, n: u64) -> str {
+    let out = ""
+    let count = 0
+    for c in s.chars() {
+        if count >= n {
+            std.text.push_scalar(mut out, c)
+        }
+        count = count + 1
+    }
+    out
+}
+
+// client.patch title chain: session title -> pane label -> terminal title
+// (with the "π - " prefix stripped for Pi only) -> workspace label.
+pub fn resolve_title(agent: str, session_title: str, pane_label: str, terminal_title: str, workspace_label: str) -> str {
+    if session_title.trim().len() > 0 { return session_title.clone() }
+    if pane_label.trim().len() > 0 { return pane_label.clone() }
+    if agent == "pi" {
+        if terminal_title.starts_with("π - ") {
+            let stripped = strip_first_codepoints(terminal_title, 4)
+            if stripped.trim().len() > 0 { return stripped }
+        }
+    }
+    if terminal_title.trim().len() > 0 { return terminal_title.clone() }
+    workspace_label.clone()
+}
+
+// --- Group model ---
+
+pub struct SidebarRow {
+    pub pane_id: str
+    pub pane_index: u64 // flat index into the pane list (selection mapping)
+    pub icon: str
+    pub title: str
+    pub status_label: str
+    pub focused: bool
+}
+
+pub struct SidebarGroup {
+    pub machine: str
+    pub workspace_id: str
+    pub workspace_label: str
+    pub rows: Vec<SidebarRow>
+}
+
+// workspace.list label lookup (linear; the live server has 2 workspaces).
+// A pane whose workspace is missing from workspace.list groups under its
+// workspace_id (defensive fallback).
+fn workspace_label_for(workspaces: Vec<client.api.WorkspaceRef>, workspace_id: str) -> str {
+    for w in workspaces {
+        if w.workspace_id == workspace_id {
+            return w.label.clone()
+        }
+    }
+    workspace_id.clone()
+}
+
+// Group panes by workspace (server order, contiguous runs) under one
+// machine header per endpoint identity. All panes on the single local
+// server map to `machine` (gethostname); the structure keeps per-group
+// machine labels so a future multi-endpoint client reuses this as-is.
+pub fn build_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, machine: str) -> Vec<SidebarGroup> {
+    let groups: Vec<SidebarGroup> = Vec.new()
+    for i in 0..panes.len() {
+        let p = panes[i]
+        let wid = p.workspace_id
+        let wlabel = workspace_label_for(workspaces, wid)
+        let row = SidebarRow {
+            pane_id: p.pane_id.clone(),
+            pane_index: i,
+            icon: product_icon(p.agent, p.display_agent, p.agent_profile),
+            title: resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel),
+            status_label: status_label(p.agent_status, p.needs_input, false),
+            focused: p.focused
+        }
+        if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
+            let rows: Vec<SidebarRow> = Vec.new()
+            rows.push(row)
+            groups.push(SidebarGroup { machine: machine.clone(), workspace_id: wid.clone(), workspace_label: wlabel.clone(), rows })
+        } else {
+            groups[groups.len() - 1].rows.push(row)
+        }
+    }
+    groups
+}// --- Frame rendering ---
+
+// Codepoint count (best-effort width model, same as client.render).
+fn cp_len(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n = n + 1 }
+    n
+}
+
+// Visible text with SGR sequences removed (test helper: SGR is zero-width
+// in terminals and ignored by harness/render_capture.py).
+priv fn visible(s: str) -> str {
+    let out = ""
+    let esc = false
+    let csi = false
+    for c in s.chars() {
+        if esc {
+            esc = false
+            if c == 91 { csi = true }
+        } else {
+            if csi {
+                if c == 109 { csi = false }
+            } else {
+                if c == 27 {
+                    esc = true
+                } else {
+                    std.text.push_scalar(mut out, c)
+                }
+            }
+        }
+    }
+    out
+}
+
+// README status colors as ANSI SGR: working blue, blocked/input amber,
+// done green, idle/unknown/stale muted (overlay0 -> bright black).
+fn status_sgr(label: str) -> str {
+    if label == "working" { return "\x1b[34m" }
+    if label == "blocked" { return "\x1b[33m" }
+    if label == "input" { return "\x1b[33m" }
+    if label == "done" { return "\x1b[32m" }
+    "\x1b[90m"
+}
+
+priv fn span(text: str, sgr: str, dim: bool, bold: bool) -> str {
+    if text.is_empty() { return "" }
+    let out = ""
+    out.push(sgr)
+    if dim { out.push("\x1b[2m") }
+    if bold { out.push("\x1b[1m") }
+    out.push(text)
+    out.push("\x1b[0m")
+    out
+}
+
+// " ── title ────────" style group header (client.patch render_machine_header
+// format), truncated to fit, exactly `width` codepoints.
+fn header_line(indent: str, title: str, width: u64) -> str {
+    if width < 8 { return client.render.cell("", width, " ") }
+    let head_cp = cp_len(indent) + 5 // indent + "── " + trailing space
+    if head_cp + 2 > width { return client.render.cell(indent, width, " ") }
+    let max_title = width - head_cp - 1
+    let t = client.render.cell(title, max_title, "")
+    let out = ""
+    out.push(indent)
+    out.push("── ")
+    out.push(t)
+    out.push(" ")
+    let used = cp_len(out)
+    if used < width { out.push(std.text.repeat("─", width - used)) }
+    client.render.cell(out, width, " ")
+}
+
+// Compact agent row (client.patch render_product_row geometry):
+//   "   " indent + selection marker + " " + icon + " " + title
+//        + padding + right-aligned status label
+// The marker column holds ">" when selected, " " otherwise — a
+// text-capture stand-in for herdr's background highlight.
+fn agent_row_line(row: SidebarRow, selected: bool, width: u64) -> str {
+    if width < 12 { return client.render.cell("", width, " ") }
+    let marker = if selected { ">" } else { " " }
+    let prefix = ""
+    prefix.push("   ")
+    prefix.push(marker)
+    prefix.push(" ")
+    let prefix_cp = cp_len(prefix) // 5
+    let avail = if width > prefix_cp + 2 { width - prefix_cp - 2 } else { 0 }
+    let label = row.status_label
+    let label_cp = cp_len(label)
+    // Keep icon + separating space even at narrow widths (client.patch).
+    let show_status = avail >= label_cp + 2
+    let title_w = if show_status {
+        let reserve = label_cp + 1
+        if avail > reserve { avail - reserve } else { 0 }
+    } else {
+        avail
+    }
+    let title = client.render.cell(row.title, title_w, "")
+    let title_cp = cp_len(title)
+    let pad = if show_status {
+        let used = title_cp + label_cp
+        if avail > used { avail - used } else { 0 }
+    } else {
+        if avail > title_cp { avail - title_cp } else { 0 }
+    }
+    let sgr = status_sgr(label)
+    let dim = label == "unknown"
+    if label == "stale" { dim = true }
+    let bold_title = label == "blocked"
+    if label == "input" { bold_title = true }
+    // README: working -> bright title; done -> quieter title; others take
+    // the status color; blocked/input additionally bold (above).
+    let title_sgr = ""
+    if label != "working" {
+        title_sgr = sgr
+        if label == "done" { title_sgr = "\x1b[90m" }
+    }
+    // Visible width is exactly `width`: prefix(5) + icon(1) + space(1)
+    // + title + pad + label = 7 + avail = width. SGR adds zero columns.
+    let line = ""
+    line.push(prefix)
+    line.push(span(row.icon, sgr, dim, false))
+    line.push(" ")
+    line.push(span(title, title_sgr, dim, bold_title))
+    if pad > 0 { line.push(std.text.repeat(" ", pad)) }
+    if show_status { line.push(span(label, sgr, dim, false)) }
+    line
+}
+
+// The sidebar panel: top border + machine/workspace headers + agent rows +
+// bottom border with the status line. Same rows x cols contract as
+// client.render.frame (rows joined with CRLF; every row exactly cols
+// codepoints wide) so \x1b[H + overwrite leaves no artifacts.
+pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let idx = sel + 1
+    let status = "q:quit s:view n/p:cycle · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
+    let title_label = "venule · agents · [${idx}/${total}] · ${sel_pane_id}"
+    if rows == 1 { return client.render.cell(status, cols, "─") }
+    let content_rows = if rows >= 3 { rows - 2 } else { 0 }
+    let inner_w = if cols >= 4 { cols - 2 } else { cols }
+    let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
+
+    // Content lines: machine header on machine change, then a workspace
+    // header per group, then its agent rows. Machine headers are not
+    // selectable (herdr parity: keyboard/pointer targets stay pane-qualified).
+    let lines: Vec<str> = Vec.new()
+    let prev_machine = ""
+    for g in 0..groups.len() {
+        let group = groups[g]
+        if g == 0 {
+            lines.push(span(header_line(" ", group.machine, content_w), "\x1b[90m", false, false))
+            prev_machine = group.machine.clone()
+        } else {
+            if group.machine != prev_machine {
+                lines.push(span(header_line(" ", group.machine, content_w), "\x1b[90m", false, false))
+                prev_machine = group.machine.clone()
+            }
+        }
+        lines.push(span(header_line("   ", group.workspace_label, content_w), "\x1b[90m", false, false))
+        for r in 0..group.rows.len() {
+            let row = group.rows[r]
+            lines.push(agent_row_line(row, row.pane_index == sel, content_w))
+        }
+    }
+    // Overflow: herdr scrolls; venule P3a truncates and notes the rest.
+    if lines.len() > content_rows {
+        let keep = if content_rows >= 1 { content_rows - 1 } else { 0 }
+        let dropped = lines.len() - keep
+        let trimmed: Vec<str> = Vec.new()
+        for i in 0..keep { trimmed.push(lines[i].clone()) }
+        trimmed.push(client.render.cell("   … +${dropped} more", content_w, " "))
+        lines = trimmed
+    }
+
+    let body: Vec<str> = Vec.new()
+    body.push(client.render.border_row("┌", "┐", title_label, cols))
+    for i in 0..content_rows {
+        let row = ""
+        if cols >= 4 { row.push("│ ") }
+        if i < lines.len() {
+            // Already exactly content_w visible codepoints (SGR is zero-width).
+            row.push(lines[i].clone())
+        } else {
+            row.push(std.text.repeat(" ", content_w))
+        }
+        if cols >= 4 { row.push("│") }
+        body.push(row)
+    }
+    body.push(client.render.border_row("└", "┘", status, cols))
+    std.text.join(body, "\r\n")
+}
+
+// --- Fixture tests (ACCEPTANCE rows 6-8 label/icon mapping evidence) ---
+
+priv fn fixture_panes() -> Vec<client.api.PaneRef> {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(client.api.PaneRef {
+        pane_id: "w6:p1", tab_id: "w6:t1", workspace_id: "w6",
+        title: "user@host:~/work", label: "", agent: "", display_agent: "",
+        agent_title: "", agent_status: "unknown", agent_profile: "",
+        needs_input: false, focused: false
+    })
+    panes.push(client.api.PaneRef {
+        pane_id: "w9:pA", tab_id: "w9:t1", workspace_id: "w9",
+        title: "π - alpha session - config", label: "", agent: "pi",
+        display_agent: "huginn", agent_title: "alpha session",
+        agent_status: "working", agent_profile: "huginn",
+        needs_input: false, focused: false
+    })
+    panes.push(client.api.PaneRef {
+        pane_id: "w9:pB", tab_id: "w9:t1", workspace_id: "w9",
+        title: "user@host:~code", label: "", agent: "", display_agent: "",
+        agent_title: "", agent_status: "unknown", agent_profile: "",
+        needs_input: false, focused: true
+    })
+    panes
+}
+
+priv fn fixture_workspaces() -> Vec<client.api.WorkspaceRef> {
+    let ws: Vec<client.api.WorkspaceRef> = Vec.new()
+    ws.push(client.api.WorkspaceRef { workspace_id: "w6", label: "[1] ecoray" })
+    ws.push(client.api.WorkspaceRef { workspace_id: "w9", label: "[2] personal" })
+    ws
+}
+
+
+test "status labels map per the README table" {
+    assert status_label("working", false, false) == "working"
+    assert status_label("blocked", false, false) == "blocked"
+    assert status_label("blocked", true, false) == "input"
+    assert status_label("done", false, false) == "done"
+    assert status_label("idle", false, false) == "idle"
+    assert status_label("unknown", false, false) == "unknown"
+    // Unrecognized values report unknown (muted), never idle.
+    assert status_label("nonsense", false, false) == "unknown"
+    assert status_label("", false, false) == "unknown"
+    // Stale overrides the cached state.
+    assert status_label("working", false, true) == "stale"
+    assert status_label("idle", false, true) == "stale"
+    assert status_label("blocked", true, true) == "stale"
+}
+
+test "product icons map per the README icon set" {
+    // Huginn: pi + huginn display + huginn profile -> the Nerd Font raven.
+    // The literal below is U+EDEA (UTF-8 EE B3 8A, 3 bytes) — verified by
+    // codepoint dump in the P3a evidence note; captures show the codepoint.
+    let raven = product_icon("pi", "huginn", "huginn")
+    assert raven == ""
+    assert raven.len() == 3
+    // Plain Pi keeps π (U+03C0, 2 UTF-8 bytes); the profile token is
+    // required for the raven.
+    let pi = product_icon("pi", "", "")
+    assert pi == "π"
+    assert pi.len() == 2
+    let pi2 = product_icon("pi", "huginn", "")
+    assert pi2 == "π"
+    // Claude Code (U+2733), Codex (U+EFAE, 3 UTF-8 bytes), OMP wordmark.
+    assert product_icon("claude", "", "") == "✳"
+    assert product_icon("claude-code", "", "") == "✳"
+    let codex = product_icon("codex", "", "")
+    assert codex == ""
+    assert codex.len() == 3
+    assert product_icon("omp", "", "") == "OMP"
+    // Unknown agents and unrecognized products get the terminal glyph
+    // (U+F120, 3 UTF-8 bytes).
+    let term = product_icon("", "", "")
+    assert term == ""
+    assert term.len() == 3
+    let term2 = product_icon("gemini", "", "")
+    assert term2 == ""
+}
+
+test "title resolution follows the client.patch chain" {
+    // Session title wins.
+    assert resolve_title("pi", "my session", "lbl", "π - other", "ws") == "my session"
+    // Then pane label.
+    assert resolve_title("pi", "", "lbl", "π - other", "ws") == "lbl"
+    // Then the terminal title with the automatic "π - " prefix stripped
+    // for Pi only (the duplicate-icon fix).
+    assert resolve_title("pi", "", "", "π - config", "ws") == "config"
+    // Non-Pi terminal titles keep their text.
+    assert resolve_title("codex", "", "", "codex - work", "ws") == "codex - work"
+    // Workspace label is the last fallback.
+    assert resolve_title("pi", "", "", "", "ws") == "ws"
+}
+
+test "build_groups groups panes by workspace under the machine" {
+    let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
+    assert groups.len() == 2
+    assert groups[0].machine == "testmachine"
+    assert groups[0].workspace_id == "w6"
+    assert groups[0].workspace_label == "[1] ecoray"
+    assert groups[0].rows.len() == 1
+    assert groups[1].workspace_id == "w9"
+    assert groups[1].workspace_label == "[2] personal"
+    assert groups[1].rows.len() == 2
+    // Row mapping: shell pane -> terminal glyph + unknown; agent pane ->
+    // raven + working; pane_index preserves the flat selection mapping.
+    let shell = groups[0].rows[0]
+    let agent = groups[1].rows[0]
+    assert shell.icon == ""
+    assert shell.status_label == "unknown"
+    assert shell.pane_index == 0
+    assert agent.icon == ""
+    assert agent.status_label == "working"
+    assert agent.pane_index == 1
+    assert groups[1].rows[1].pane_index == 2
+    // A workspace missing from workspace.list falls back to its id.
+    let lone = build_groups(fixture_panes(), Vec.new(), "m")
+    assert lone[0].workspace_label == "w6"
+}
+
+test "sidebar frame is a rows x cols panel with headers and selection" {
+    let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
+    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB")
+    let lines = f.split("\r\n")
+    assert lines.len() == 14
+    let ok = true
+    for l in lines {
+        if cp_len(visible(l)) != 72 { ok = false }
+    }
+    assert ok
+    assert lines[0].starts_with("┌")
+    assert lines[0].ends_with("┐")
+    assert lines[13].starts_with("└")
+    assert lines[13].ends_with("┘")
+    assert lines[13].contains("[2/3]")
+    assert lines[13].contains("72x14")
+    // Machine + workspace headers render above the rows.
+    let joined = ""
+    for l in lines {
+        joined.push(visible(l))
+        joined.push("\n")
+    }
+    assert joined.contains("── testmachine ")
+    assert joined.contains("── [1] ecoray ")
+    assert joined.contains("── [2] personal ")
+    // Exactly one row carries the selection marker, and it is the
+    // selected pane's row: sel=1 is the fixture agent pane w9:pA
+    // (session title "alpha session").
+    let marked: Vec<str> = Vec.new()
+    for l in lines {
+        if visible(l).contains(">") { marked.push(visible(l)) }
+    }
+    assert marked.len() == 1
+    assert marked[0].contains("alpha session")
+    // Icons and status labels present in the frame.
+    assert joined.contains("working")
+    assert joined.contains("unknown")
+}

@@ -1,7 +1,7 @@
 namespace client
 
 // ---------------------------------------------------------------------------
-// client.main — venule P2 attach runtime.
+// client.main — venule attach runtime (P2) + agent sidebar (P3a).
 //
 // pane.list -> select a pane (CLI arg: pane_id or 1-based index, else the
 // first pane) -> render its screen (pane.read source=visible) as a bordered
@@ -12,8 +12,17 @@ namespace client
 // pane — an exact pane_id ("w6:p1") or a 1-based index ("3"); with no
 // argument the first pane is selected. n/p cycle next/previous.
 //
-// Key map (P2 minimal; Ctrl+B tables, keymaps and config are P3):
+// Agent sidebar (P3a, documented choice): the --sidebar CLI argument starts
+// in the machine-grouped sidebar view; the s key toggles between the
+// sidebar and the pane grid within a session. The sidebar lists every
+// pane (so cycling and sidebar selection stay 1:1), grouped by workspace
+// under the machine header; n/p update the sidebar selection marker.
+// Pane/workspace/machine data is fetched once at startup (same snapshot
+// semantics as the P2 grid).
+//
+// Key map (Ctrl+B tables, keymaps and config remain P3):
 //   q or Ctrl+C  quit          n  next pane          p  previous pane
+//   s            toggle agent sidebar / pane grid (P3a)
 //
 // Exit codes: 0 quit; 2 host terminal init failed (not a tty); 3 no panes.
 // ---------------------------------------------------------------------------
@@ -40,8 +49,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let sel = initial_selection(panes)
         let (rows, cols) = client.host.size_rows_cols()
 
-        // Initial render so the grid appears immediately.
-        render_once(panes, sel, rows, cols)
+        // P3a: agent sidebar data — machine label (gethostname), workspace
+        // labels (workspace.list), groups over the startup pane snapshot.
+        let sidebar_mode = sidebar_flag()
+        let machine = client.host.host_name()
+        let workspaces = client.api.workspace_list() ?? Vec.new()
+        let groups = client.sidebar.build_groups(panes, workspaces, machine)
+
+        // Initial render so the view appears immediately.
+        render_once(panes, sel, rows, cols, sidebar_mode, groups)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -65,6 +81,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if b == 3 { quit = true } // Ctrl+C (raw mode delivers 0x03)
                     if b == 110 { sel = (sel + 1) % total } // n -> next
                     if b == 112 { sel = if sel == 0 { total - 1 } else { sel - 1 } } // p -> prev
+                    if b == 115 { // s -> toggle sidebar/grid view (P3a)
+                        sidebar_mode = if sidebar_mode { false } else { true }
+                        need_clear = true
+                    }
                 }
             }
             if quit { break }
@@ -72,7 +92,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 client.host.write("\x1b[2J")
                 need_clear = false
             }
-            render_once(panes, sel, rows, cols)
+            render_once(panes, sel, rows, cols, sidebar_mode, groups)
         }
         return 0
     }
@@ -92,14 +112,30 @@ fn initial_selection(panes: Vec<client.api.PaneRef>) -> u64 needs { std.sys.Env 
     0
 }
 
-// Read the selected pane's screen and write one home + overwrite frame.
-fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+// --sidebar starts in the agent-sidebar view (P3a documented choice); the
+// s key toggles views within a session.
+fn sidebar_flag() -> bool needs { std.sys.Env } {
+    let argv = std.os.args()
+    for a in argv {
+        if a == "--sidebar" { return true }
+    }
+    false
+}
+
+// Read the selected pane's screen (grid view) or build the sidebar frame
+// (sidebar view), and write one home + overwrite frame.
+fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let pane = panes[sel]
-    let screen = client.api.pane_read(pane.pane_id, rows) ?? ""
-    let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: "" }
-    let frame = client.render.frame(rows, cols, sel, panes.len(), input)
     let out = ""
     out.push("\x1b[H")
-    out.push(frame)
+    if sidebar_mode {
+        let frame = client.sidebar.sidebar_frame(rows, cols, groups, sel, panes.len(), pane.pane_id)
+        out.push(frame)
+    } else {
+        let screen = client.api.pane_read(pane.pane_id, rows) ?? ""
+        let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: "" }
+        let frame = client.render.frame(rows, cols, sel, panes.len(), input)
+        out.push(frame)
+    }
     let _: i64 = client.host.write(out)
 }

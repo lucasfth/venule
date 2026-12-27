@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -78,6 +79,17 @@ long long venule_term_size(void) {
         return ((long long)ws.ws_row << 32) | (unsigned int)ws.ws_col;
     }
     return -1;
+}
+
+// Machine identity for the agent sidebar (P3a): the hostname of the host
+// venule runs on. The herdr server holds the real machine; venule connects
+// to the local server, so the local hostname is the server's machine label
+// (verified against `hostname` in the P3a evidence note).
+int venule_term_host(char *buf, size_t cap) {
+    if (cap == 0) return -1;
+    if (gethostname(buf, cap - 1) != 0) return -1;
+    buf[cap - 1] = '\0';
+    return (int)strlen(buf);
 }
 
 int venule_term_write(const char *data, size_t len) {

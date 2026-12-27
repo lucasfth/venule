@@ -1,0 +1,30 @@
+┌─ venule · agents · [2/8] · w6:pG ────────────────────────────────────────────────────────────────┐
+│  ── lucas-macbook-pro ───────────────────────────────────────────────────────────────────────────│
+│    ── [1] ecoray ────────────────────────────────────────────────────────────────────────────────│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home                        unknown│
+│    >  lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home                        unknown│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/vera                        unknown│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home                        unknown│
+│    ── [2] personal ──────────────────────────────────────────────────────────────────────────────│
+│       no i am only interested in the herdr tui and maybe rewritten in blood                 idle│
+│       remove nook from config and ensure all packages are updated to newest versions a   working│
+│       lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technology-3026018          unknown│
+│       config                                                                                idle│
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ PREFIX ctrl+b — next key = command · q:quit s:view n/p:cycle · [2/8] w6:pG · 100x30 ────────────┘

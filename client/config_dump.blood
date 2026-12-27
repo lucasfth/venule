@@ -1,0 +1,63 @@
+namespace client.config_dump
+
+// ---------------------------------------------------------------------------
+// client.config_dump — dev/evidence harness main (ACCEPTANCE row 10).
+//
+// Parses a herdr config.toml with client.config and prints the
+// client-relevant view: every parsed entry, the [[keys.command]] binds,
+// the [keys] overrides (BindingConfig normalized) and the herdr default
+// table they would replace. Usage:
+//   blood run client.config_dump [-- <path>]
+// Default path: $HOME/.config/herdr/config.toml (client.config.default_path).
+// Exit codes: 0 parsed, 1 parse error (printed), uncaught IO -> 1.
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let argv = std.os.args()
+        let path = if argv.len() > 0 { argv[0].clone() } else { client.config.default_path() }
+        std.sys.Stdio.eprintln("config_dump: parsing ${path}")
+        let text = std.sys.Fs.read_text(path)?
+        match client.config.parse(text) {
+            .Ok(cfg) => {
+                std.sys.Stdio.eprintln("config_dump: parse ok — ${cfg.entries.len()} entries, ${cfg.commands.len()} command binds")
+                let out = ""
+                for e in 0..cfg.entries.len() {
+                    let entry = cfg.entries[e]
+                    out.push("entry ${entry.path}\n")
+                }
+                for e in 0..cfg.commands.len() {
+                    let cb = cfg.commands[e]
+                    out.push("command keys=${cb.keys.len()} type=${cb.action_type} desc=${cb.description}\n")
+                    out.push("  command=${cb.command}\n")
+                    for k in 0..cb.keys.len() { out.push("  key=${cb.keys[k]}\n") }
+                }
+                let ov = client.config.keybind_overrides(cfg)
+                out.push("keybind overrides (${ov.len()} fields):\n")
+                for o in 0..ov.len() {
+                    let (f, vals) = ov[o]
+                    out.push("keys.${f} = [")
+                    for v in 0..vals.len() {
+                        if v > 0 { out.push(", ") }
+                        out.push(vals[v].clone())
+                    }
+                    out.push("]\n")
+                }
+                let d = client.config.default_keybinds()
+                out.push("herdr default keybinds (${d.len()} fields):\n")
+                for x in 0..d.len() {
+                    let (f, v) = d[x]
+                    out.push("keys.${f} = ${v}\n")
+                }
+                let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(out))?
+                0
+            }
+            .Err(e) => {
+                match e {
+                    .Parse { line, message } => std.sys.Stdio.eprintln("config_dump: parse error at line ${line}: ${message}")
+                }
+                1
+            }
+        }
+    }
+}

@@ -1,0 +1,30 @@
+┌─ venule · w6:pG · [2/9] · lucasfreytorreshanson@lucas-ma ────────────────────────────────────────┐
+│ ➜ home    main ✘  [WARN] - (starship::utils): Executing command "/Users/lucasfreytorreshans  │
+│ on/.nix-profile/bin/git" timed out.                                                              │
+│ [WARN] - (starship::utils): You can set command_timeout in your config to a higher value to all  │
+│ ow longer-running commands to keep executing.                                                    │
+│ ➜ home    main ✘                                                                             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ PREFIX ctrl+b — next key = command · q:quit n/p · [2/9] w6:pG · 100x30 ─────────────────────────┘

@@ -292,11 +292,17 @@ fn agent_row_line(row: SidebarRow, selected: bool, width: u64) -> str {
 // The sidebar panel: top border + machine/workspace headers + agent rows +
 // bottom border with the status line. Same rows x cols contract as
 // client.render.frame (rows joined with CRLF; every row exactly cols
-// codepoints wide) so \x1b[H + overwrite leaves no artifacts.
-pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str) -> str {
+// codepoints wide) so \x1b[H + overwrite leaves no artifacts. The hint
+// (P3b row 9) rides the status line: prefix indicator / transient notes.
+pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str) -> str {
     if rows == 0 || cols == 0 { return "" }
     let idx = sel + 1
-    let status = "q:quit s:view n/p:cycle · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
+    let hint_short = client.render.cell(hint, 40, "")
+    let status = if hint_short.is_empty() {
+        "q:quit s:view n/p:cycle · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
+    } else {
+        "${hint_short} · q:quit s:view n/p:cycle · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
+    }
     let title_label = "venule · agents · [${idx}/${total}] · ${sel_pane_id}"
     if rows == 1 { return client.render.cell(status, cols, "─") }
     let content_rows = if rows >= 3 { rows - 2 } else { 0 }
@@ -475,7 +481,7 @@ test "build_groups groups panes by workspace under the machine" {
 
 test "sidebar frame is a rows x cols panel with headers and selection" {
     let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
-    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB")
+    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "")
     let lines = f.split("\r\n")
     assert lines.len() == 14
     let ok = true

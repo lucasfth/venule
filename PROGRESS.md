@@ -103,6 +103,88 @@ New Blood 0.0.25 notes (worked around; no blocking gaps):
 advice-level items accepted as intentional parity mirrors — see
 `evidence/sidebar-evidence.md`) / `blood build` all pass.
 
+## P3b status — ALL rows proven (P3 complete), 2026-12-27
+
+ACCEPTANCE row 10 (config.toml parsing parity) is proven: `client/config.blood`
+is a minimal Blood TOML parser scoped to the client-relevant subset (the
+inventory comes from herdr-src `src/config/model.rs` + `src/config/keybinds.rs`
+and the canonical config) — Blood 0.0.25 has no TOML API, so this parser is
+the documented workaround. Honored subset: comments, `[a.b]` / `[[a.b]]`
+headers, bare/dotted keys, basic strings with `\" \\ \n \t \r` escapes,
+literal strings, bools, i64 ints, single- AND multi-line string arrays and
+string matrices. Refused (parse errors with line numbers): floats, multi-line
+strings, inline tables, dates, mixed arrays, non-string elements, other
+escapes, quoted segments. Boundary: duplicate keys tolerated (first wins);
+generic multi-element `[[x]]` tables merge; only `[[keys.command]]` is
+assembled into structure. `client/config_dump.blood` parses the LIVE
+canonical config (22 entries, 1 command bind, 10 keybind overrides) —
+`evidence/config-dump.txt`. `blood test` 11/11 (5 new fixture tests).
+
+New Blood 0.0.25 notes (worked around):
+
+- `s[a..b]` slices and `.trim()` results are `str`, not `view str` —
+  `.to_owned()` is refused on them; `.clone()` duplicates.
+- `try f() catch { arms }` requires the arms to produce the SUCCESS type T
+  (not `Result<T,E>`), and `try` refuses a call whose `fails` row names
+  two failure types in that shape — prefer propagating `?` from a `main`
+  that declares the `fails` row.
+- `std.sys.Stdio`'s output fn is `write_out_or_broken_pipe(bytes) -> bool`
+  (the std cheat-sheet's `write_out([u8])` name does not resolve).
+- Test blocks wire host layers with `provide { std.sys.SystemStdio }` /
+  `std.sys.SystemFs` (the default-layer names), and read parameters moved
+  into owned results need `.clone()` (one refusal per check pass).
+
+Row 9 (Ctrl+B key tables) is proven: `client/keymaps.blood` implements the
+herdr client prefix-key model — binding-string parsing (herdr
+`parse_binding_string` parity incl. `1..9` ranges), a raw-mode key decoder
+in the same normalized label space (ctrl/alt/shift folding, ESC-CSI arrows,
+`ESC [ Z` → shift+tab per herdr-src `src/input/parse.rs`, UTF-8), the
+herdr default table with config overrides under herdr's user-before-default
+conflict rule, and the documented venule action mapping (flat pane-list
+approximation; navigate mode out of scope). `client/main.blood` gained the
+prefix state machine (configured prefix key → indicator → command key;
+unbound/recognized-not-implemented reports; live config reload on
+prefix+r) plus the new_tab/close_tab API bindings with snapshot refresh.
+Capture: `evidence/keymap-session.log` + `evidence/frames/keymap-01..21`
+(exit 0): config note, PREFIX indicator, prefix+n/p cycling, prefix+b
+sidebar toggle both ways, "no venule action: zoom", "prefix cancelled",
+"created tab w9:tY (unfocused)" [2/9], "selected [9/9] w9:p4J",
+"closed w9:tY" [8/8]. Preservation: 8 panes before/after, identical sets,
+focus preserved (w9:p1Q), zero leaks. `blood test` 18/18 (5 new keymap
+fixtures + the row-11 live tab lifecycle test + json_escape fixture).
+
+Row 11 (custom tab naming) is proven: the herdr default rename_tab binding
+(prefix+shift+t) enters an inline rename prompt in client.main; printable
+keys build the label (bs/ctrl+h delete a codepoint, esc cancels), enter
+commits via `tab.rename {tab_id, label}` — params verified live via
+`herdr api schema --json` (TabRenameParams requires both fields) — on the
+selected pane's tab. Capture `evidence/rename-session.log` +
+`evidence/frames/rename-01..06` (exit 0): prompt → "renamed w9:t12 ->
+venule-tui-renamed"; the server label verified independently (`herdr tab
+get`), scratch closed and verified gone, 8 panes before/after with
+identical sets and focus preserved. The API-level lifecycle (scratch
+focus:false → rename → verified → closed → gone) is also a `blood test`
+(18/18). Automatic-rename plugin boundary (documented): Lucas's
+automatic-rename.sh is the herdr plugin system's server-side bash policy
+(NAME_TABS=1 et al.); venule runs no plugin host, its parity scope is the
+manual rename binding + API, and the plugin was NOT reimplemented.
+
+Row 12 (picker binding) is proven: the LIVE config's omni command binding
+(`prefix+g` → herdr-omni picker shell command) resolves to the internal
+Picker action; the picker opens listing every pane, printable keys filter
+(case-insensitive substring over pane_id/tab_id/title/label/agent),
+up/down move the cursor, enter selects, esc cancels. Rendering is a
+dedicated picker view (`client/render.blood` picker_frame) — herdr's omni
+is a server-side fuzzy overlay; venule's read-only parity scope is the
+substring filter + selection (documented divergence). Scripted selection
+log: `evidence/picker-selection-log.md` + `evidence/picker-session.log` +
+`evidence/frames/picker-01..07` (exit 0): PREFIX → omni with all 8 panes
+→ filter "p4" narrows to 3 → down → enter → grid `[7/8] w9:p43` with
+"selected w9:p43 (omni)". Preservation: 8 panes before/after, identical
+sets, focus preserved; the picker is read-only. `blood test` 21/21
+(3 new picker fixtures), lint 0 warnings. P3b is complete: rows 9–12 all
+proven, so P3 (parity, rows 6–12) is DONE.
+
 ## Toolchain
 ## Toolchain
 
@@ -238,9 +320,9 @@ connect → send → recv → close.
 - **P2: none.** Runtime implemented and proven (see P2 status above). The
   real-terminal SIGWINCH path and the polling strategy (10Hz redraw) are
   verified; the client is read-only and the preservation rule is proven.
-- Carried into P3b: display-width handling for CJK/emoji (codepoint-width
-  best-effort today; also affects sidebar title truncation), TOML
-  parsing (config.toml parity), Unicode edge cases, and keymaps /
-  config (rows 9–12). The agent sidebar (rows 6–8) is delivered in P3a.
+- Carried into P4: display-width handling for CJK/emoji (codepoint-width
+  best-effort today; also affects sidebar title truncation) and Unicode
+  edge cases. Delivered since this note: TOML parsing (row 10), keymaps +
+  config (rows 9, 11, 12) in P3b; the agent sidebar (rows 6–8) in P3a.
 - Pre-alpha caveat: Blood 0.0.25 API drift is real (`let mut` removed
   mid-project); pin the toolchain and rerun the probes on upgrade.

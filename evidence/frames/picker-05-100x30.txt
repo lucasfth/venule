@@ -1,0 +1,30 @@
+┌─ venule · omni ──────────────────────────────────────────────────────────────────────────────────┐
+│ > p4_                                                                                            │
+│ ▸ [1/3] w9:p42 · w9:t1 · π - remove nook from config and ensure all packages are updated to newes│
+│   [2/3] w9:p43 · w9:t1 · lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technology-302601│
+│   [3/3] w9:p47 · w9:t1 · π - config                                                              │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ type to filter · enter select · esc cancel ─────────────────────────────────────────────────────┘

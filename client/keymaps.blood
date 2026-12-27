@@ -1,0 +1,653 @@
+namespace client.keymaps
+
+// ---------------------------------------------------------------------------
+// client.keymaps — the Ctrl+B client key table (ACCEPTANCE row 9).
+//
+// Parity model (herdr-src src/config/keybinds.rs: BindingConfig +
+// parse_binding_string + Keybinds; src/input/keybindings.rs): herdr keys
+// are binding STRINGS ("ctrl+b", "prefix+shift+t", "prefix+1..9",
+// "prefix+alt+[") grouped by action field; the prefix key enters prefix
+// mode and the NEXT key runs the bound command. venule implements that
+// model on top of the P2 loop:
+//
+//   - parse_binding_labels: binding string -> normalized (label,
+//     prefix_mode) pairs; "1..9" ranges expand over the digits. Invalid
+//     shapes yield nothing (herdr disables the binding with a diagnostic;
+//     venule skips silently — documented).
+//   - decode_keys: raw-mode bytes -> the same normalized label space, so
+//     matching is string equality.
+//   - build_table: herdr defaults (client.config.default_keybinds) with
+//     config.toml [keys] overrides replacing per-field (herdr parity: a
+//     user value replaces the default; an empty list disables the field),
+//     plus [[keys.command]] bindings.
+//
+// NORMALIZED LABEL SPACE (decoder and binder must agree):
+//   printable char:   "n", "T", "[", "8", " ", "é"
+//   ctrl+char:        "ctrl+b", "ctrl+j", "ctrl+c"
+//   alt+char:         "alt+[", "alt+8"
+//   ctrl+alt+char:    "ctrl+alt+1"   (ESC + ctrl-byte in the decoder)
+//   named:            "tab", "shift+tab", "esc", "enter", "bs", "up",
+//                     "down", "left", "right"
+// Shift folds into character case ("shift+t" -> "T"; terminals send the
+// uppercase codepoint); shift+tab is the one named shift combination
+// (terminals send ESC [ Z). ctrl+alt+digit chords are best-effort: the
+// Ghostty transport layer that emits them is outside venule.
+//
+// venule ACTION MAPPING (documented decisions — venule is a read-only
+// client over a FLAT pane list; herdr's workspace>tab>pane hierarchy is
+// server-side):
+//   next/prev_tab, focus_pane_{down,right}/{up,left}, cycle_pane_next/
+//   previous, next/prev(_agent|_workspace) -> pane cycling (herdr's
+//   2-D pane focus is approximated 1-D; its navigate mode — direct
+//   h/j/k/l — is out of scope, venule has no navigate mode)
+//   switch_tab / focus_agent / switch_workspace digits -> select pane
+//   toggle_sidebar -> sidebar/grid toggle (P3a view)
+//   rename_tab -> rename flow (row 11); goto + omni/picker command
+//   bindings -> the internal picker (row 12; venule runs no plugin host,
+//   so the herdr-omni shell command is replaced by venule's own picker)
+//   detach -> quit; reload_config -> re-read config.toml
+//   new_tab / close_tab -> tab.create (focus:false — documented
+//   divergence: herdr focuses the new tab; venule keeps Lucas's focus) /
+//   tab.close on the selected pane's tab
+//   everything else in the herdr table (split/resize/zoom/copy_mode/
+//   help/settings/worktrees/...) -> Recognized: reported in the status
+//   line as "no venule action: <field>" (the client is read-only; those
+//   are server-side layout operations).
+//
+// Legacy P2 direct aliases (q, Ctrl+C, n, p, s) remain handled in
+// client.main BEFORE the table lookup (documented there); the table's
+// direct bindings (herdr navigate mode) are parsed but not activated.
+// ---------------------------------------------------------------------------
+
+@derive(Eq)
+pub enum VenuleAction {
+    Quit
+    CycleNext
+    CyclePrev
+    Select(u64) // switch_tab/focus_agent digit 1-9 -> select pane (digit-1)
+    ToggleSidebar
+    RenameTab
+    Picker
+    NewTab
+    CloseTab
+    ReloadConfig
+    Recognized { field: str } // in the herdr table, no venule action yet
+}
+
+pub struct KeyBinding {
+    pub field: str // herdr config field name (diagnostics + Recognized)
+    pub label: str // normalized key label to match
+    pub prefix_mode: bool // true = fires after the prefix key
+    pub action: VenuleAction
+}
+
+pub struct KeyTable {
+    pub prefixes: Vec<str> // normalized prefix-key labels (default ctrl+b)
+    pub bindings: Vec<KeyBinding> // defaults + overrides + commands
+}
+
+// --- Label normalization ---------------------------------------------------
+
+// Canonical modifier composition — the decoder produces the same order:
+// [ctrl+][alt+]<key>; shift folds into a single lowercase letter's case
+// (the terminal sends the uppercase codepoint) and shift+tab stays named.
+// shift+digit/symbol is dropped (terminals fold it into the symbol, e.g.
+// "!" for shift+1 — documented).
+priv fn apply_modifiers(key: str, has_ctrl: bool, has_alt: bool, has_shift: bool) -> str {
+    let k = key
+    let n = k.len()
+    if has_shift && n == 1 {
+        let c = k.byte(0)
+        if c >= 97 && c <= 122 {
+            let up = ""
+            std.text.push_scalar(mut up, (c - 32).to_u32())
+            k = up
+        }
+    }
+    if has_shift && key == "tab" { return "shift+tab" }
+    if has_ctrl && n == 1 {
+        let c = k.byte(0)
+        if c >= 65 && c <= 90 {
+            let lo = ""
+            std.text.push_scalar(mut lo, (c + 32).to_u32())
+            k = lo
+        }
+    }
+    let out = ""
+    if has_ctrl { out.push("ctrl+") }
+    if has_alt { out.push("alt+") }
+    out.push(k)
+    out
+}
+
+// One key token -> base label ("tab", "-", "[", "n", "é", ...) or "" when
+// unsupported.
+priv fn key_token_label(tok: str) -> str {
+    let t = tok.trim()
+    if t.is_empty() { return "" }
+    if t == "tab" { return "tab" }
+    if t == "esc" || t == "escape" { return "esc" }
+    if t == "enter" || t == "return" { return "enter" }
+    if t == "bs" || t == "backspace" { return "bs" }
+    if t == "del" || t == "delete" { return "del" }
+    if t == "up" { return "up" }
+    if t == "down" { return "down" }
+    if t == "left" { return "left" }
+    if t == "right" { return "right" }
+    if t == "space" { return " " }
+    if t == "minus" { return "-" }
+    if t == "plus" { return "+" }
+    let n = t.len()
+    if n == 1 { return t.clone() }
+    // A single multi-byte UTF-8 character (e.g. "é") is a valid key token.
+    let c0 = t.byte(0)
+    if n == 2 && c0 >= 192 && c0 < 224 { return t.clone() }
+    if n == 3 && c0 >= 224 && c0 < 240 { return t.clone() }
+    ""
+}
+
+// Normalize a binding string into (label, prefix_mode) pairs. "A..B"
+// digit ranges expand over the digits (herdr ParsedBinding::Range).
+// Unsupported shapes yield an empty Vec.
+pub fn parse_binding_labels(raw: str) -> Vec<(str, bool)> {
+    let t = raw.trim()
+    if t.is_empty() { return Vec.new() }
+    let prefix_mode = t.starts_with("prefix+")
+    let body = if prefix_mode { t[7..].trim() } else { t.clone() }
+    if body.is_empty() { return Vec.new() }
+    let parts = body.split("+")
+    if parts.len() == 0 { return Vec.new() }
+    let has_ctrl = false
+    let has_alt = false
+    let has_shift = false
+    for p in 0..parts.len() - 1 {
+        let m = parts[p].trim()
+        if m == "ctrl" { has_ctrl = true }
+        else if m == "alt" { has_alt = true }
+        else if m == "shift" { has_shift = true }
+        else { return Vec.new() } // unknown modifier token
+    }
+    let key_tok = parts[parts.len() - 1].trim()
+    // Range expansion "A..B" over single digits.
+    if key_tok.contains("..") {
+        let rp = key_tok.split("..")
+        if rp.len() != 2 { return Vec.new() }
+        let a = rp[0].trim()
+        let b = rp[1].trim()
+        if a.len() != 1 || b.len() != 1 { return Vec.new() }
+        let ac = a.byte(0)
+        let bc = b.byte(0)
+        if ac < 49 || ac > 57 || bc < 49 || bc > 57 || bc < ac { return Vec.new() }
+        let out: Vec<(str, bool)> = Vec.new()
+        let d = ac
+        while d <= bc {
+            let ks = ""
+            std.text.push_scalar(mut ks, d.to_u32())
+            out.push((apply_modifiers(ks, has_ctrl, has_alt, has_shift), prefix_mode))
+            d = d + 1
+        }
+        return out
+    }
+    let base = key_token_label(key_tok)
+    if base.is_empty() { return Vec.new() }
+    // Named keys with modifiers: only shift+tab is a named combination the
+    // decoder produces; ctrl/alt+named folds into the prefix order.
+    let label = apply_modifiers(base, has_ctrl, has_alt, has_shift)
+    if label.is_empty() { return Vec.new() }
+    let out: Vec<(str, bool)> = Vec.new()
+    out.push((label, prefix_mode))
+    out
+}
+
+// --- Raw-key decoder ---------------------------------------------------------
+
+// One non-ESC byte -> its base label (the ESC/CSI/UTF-8 assembly lives in
+// decode_keys).
+priv fn base_label(b: u8) -> str {
+    if b == 9 { return "tab" }
+    if b == 13 { return "enter" }
+    if b == 127 { return "bs" }
+    if b == 0 { return "nul" }
+    if b >= 1 && b <= 26 {
+        // ctrl+letter: 0x08 -> ctrl+h, 0x0a -> ctrl+j fall out of the formula
+        let s = "ctrl+"
+        std.text.push_scalar(mut s, (96 + b.to_u64()).to_u32())
+        return s
+    }
+    if b >= 28 && b <= 31 { return "ctrl+misc" } // ctrl+\ ] ^ _
+    if b >= 32 && b <= 126 {
+        let s = ""
+        std.text.push_scalar(mut s, b.to_u32())
+        return s
+    }
+    let s = ""
+    std.text.push_scalar(mut s, b.to_u32())
+    s
+}
+
+// Decode a raw-mode poll buffer into normalized key labels. ESC handling:
+// ESC alone at buffer end is "esc"; ESC + byte is alt+ (or ctrl+alt+ for a
+// ctrl byte); ESC [ scans to its final byte (arrows, shift+tab); a final-less
+// ESC [ is read as alt+[ (the copy_mode chord — terminals send it exactly
+// so; a split CSI across polls is the documented misread). Multi-byte UTF-8
+// decodes to its character (picker/rename filter input).
+pub fn decode_keys(bytes: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if b == 27 {
+            if i + 1 >= n { out.push("esc"); i = i + 1; continue }
+            let nx = bytes[i + 1]
+            if nx == 91 {
+                // CSI: scan for the final byte (0x40..0x7e).
+                let j = i + 2
+                let final_b: u8 = 0
+                while j < n {
+                    let f = bytes[j]
+                    if f >= 64 && f <= 126 { final_b = f; j = j + 1; break }
+                    j = j + 1
+                }
+                if final_b == 0 { out.push("alt+["); i = n; continue }
+                if final_b == 65 { out.push("up") }
+                else if final_b == 66 { out.push("down") }
+                else if final_b == 67 { out.push("right") }
+                else if final_b == 68 { out.push("left") }
+                else if final_b == 90 { out.push("shift+tab") }
+                else { out.push("csi") }
+                i = j
+                continue
+            }
+            if nx == 79 {
+                // SS3 (application cursor keys).
+                if i + 2 >= n { out.push("ss3"); i = i + 2; continue }
+                let f = bytes[i + 2]
+                if f == 65 { out.push("up") }
+                else if f == 66 { out.push("down") }
+                else if f == 67 { out.push("right") }
+                else if f == 68 { out.push("left") }
+                else { out.push("ss3") }
+                i = i + 3
+                continue
+            }
+            if nx >= 1 && nx <= 26 && nx != 9 && nx != 13 {
+                // ESC + ctrl byte: herdr modifier order is ctrl+alt+<key>.
+                let combo = "ctrl+alt+"
+                std.text.push_scalar(mut combo, (96 + nx.to_u64()).to_u32())
+                out.push(combo)
+                i = i + 2
+                continue
+            }
+            let base = base_label(nx)
+            let combo = "alt+"
+            combo.push(base)
+            out.push(combo)
+            i = i + 2
+            continue
+        }
+        if b >= 128 {
+            // UTF-8 sequence: consume continuation bytes, decode.
+            let j = i + 1
+            while j < n && (bytes[j] & 192) == 128 { j = j + 1 }
+            let slice = bytes.slice(i, j)
+            let decoded = std.text.from_utf8(slice) ?? "?"
+            out.push(decoded)
+            i = j
+            continue
+        }
+        out.push(base_label(b))
+        i = i + 1
+    }
+    out
+}
+
+// True when a label is a single codepoint (printable text for the rename
+// prompt / picker filter). Control names ("enter", "ctrl+b", ...) are
+// multi-codepoint and never text.
+pub fn is_printable(label: str) -> bool {
+    let count: u64 = 0
+    let n = label.len()
+    let i: u64 = 0
+    while i < n {
+        if (label.byte(i) & 192) != 128 { count = count + 1 }
+        i = i + 1
+    }
+    count == 1
+}
+
+// --- Field -> action mapping -------------------------------------------------
+
+priv fn action_for_field(field: str, label: str) -> VenuleAction {
+    // Digit-indexed fields select a pane by position.
+    if field == "switch_tab" || field == "focus_agent" || field == "switch_workspace" {
+        let n = label.len()
+        if n > 0 {
+            let last = label.byte(n - 1)
+            if last >= 49 && last <= 57 { return .Select((last - 48).to_u64()) }
+        }
+    }
+    if field == "next_tab" || field == "focus_pane_down" || field == "focus_pane_right" || field == "cycle_pane_next" || field == "next_agent" || field == "next_workspace" {
+        return .CycleNext
+    }
+    if field == "previous_tab" || field == "focus_pane_up" || field == "focus_pane_left" || field == "cycle_pane_previous" || field == "previous_agent" || field == "previous_workspace" {
+        return .CyclePrev
+    }
+    if field == "toggle_sidebar" { return .ToggleSidebar }
+    if field == "rename_tab" { return .RenameTab }
+    if field == "goto" { return .Picker }
+    if field == "detach" { return .Quit }
+    if field == "reload_config" { return .ReloadConfig }
+    if field == "new_tab" { return .NewTab }
+    if field == "close_tab" { return .CloseTab }
+    .Recognized { field: field.clone() }
+}
+
+// --- Table construction -------------------------------------------------------
+
+priv fn contains_str(fields: Vec<str>, f: str) -> bool {
+    for x in 0..fields.len() {
+        if fields[x] == f { return true }
+    }
+    false
+}
+
+priv fn has_binding(bindings: Vec<KeyBinding>, label: str, pm: bool) -> bool {
+    for b in 0..bindings.len() {
+        let kb = bindings[b]
+        if kb.label == label && kb.prefix_mode == pm { return true }
+    }
+    false
+}
+
+// Build the effective key table. herdr parity (src/config/keybinds.rs:
+// BindingRegistry registers BindingSource::User BEFORE Default and a
+// conflicting later registration is disabled — "kept {first}, disabled
+// {field}"):
+//
+//   1. user [keys] overrides (per field; an empty list disables the field —
+//      goto = [] parity; configured fields get no default bindings)
+//   2. [[keys.command]] custom bindings (also user source). A command whose
+//      text targets the omni picker opens venule's internal picker
+//      (documented divergence — venule runs no plugin host); other command
+//      bindings are Recognized.
+//   3. herdr defaults for unconfigured fields, skipping labels already taken
+//      (user kept, default disabled — e.g. reload_config "prefix+r" (user)
+//      wins over resize_mode "prefix+r" (default)).
+//
+// An unparseable user prefix keeps the default (herdr falls back too). Label
+// conflicts between two user bindings resolve to the FIRST (herdr's
+// diagnostics are out of scope).
+pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
+    let prefixes: Vec<str> = Vec.new()
+    let bindings: Vec<KeyBinding> = Vec.new()
+    let configured: Vec<str> = Vec.new()
+
+    // 1. user [keys] overrides.
+    let ov = client.config.keybind_overrides(cfg)
+    for o in 0..ov.len() {
+        let (field, raws) = ov[o]
+        configured.push(field.clone())
+        if field == "prefix" {
+            let new_prefixes: Vec<str> = Vec.new()
+            for r in 0..raws.len() {
+                let parsed = parse_binding_labels(raws[r])
+                for p in 0..parsed.len() { new_prefixes.push(parsed[p].0.clone()) }
+            }
+            if new_prefixes.len() > 0 { prefixes = new_prefixes }
+            continue
+        }
+        for r in 0..raws.len() {
+            let parsed = parse_binding_labels(raws[r])
+            for p in 0..parsed.len() {
+                let (label, pm) = parsed[p]
+                let action = action_for_field(field, label)
+                bindings.push(KeyBinding { field: field.clone(), label: label.clone(), prefix_mode: pm, action })
+            }
+        }
+    }
+
+    // 2. command bindings (user source).
+    for c in 0..cfg.commands.len() {
+        let cb = cfg.commands[c]
+        let is_picker = cb.command.contains("omni") || cb.command.contains("picker")
+        for r in 0..cb.keys.len() {
+            let parsed = parse_binding_labels(cb.keys[r])
+            for p in 0..parsed.len() {
+                let (label, pm) = parsed[p]
+                let action: VenuleAction = if is_picker { .Picker } else { .Recognized { field: "command" } }
+                bindings.push(KeyBinding { field: "command", label: label.clone(), prefix_mode: pm, action })
+            }
+        }
+    }
+
+    // 3. herdr defaults (unconfigured fields only; taken labels lose).
+    let defaults = client.config.default_keybinds()
+    for x in 0..defaults.len() {
+        let (field, raw) = defaults[x]
+        let parsed = parse_binding_labels(raw)
+        if field == "prefix" {
+            if prefixes.len() == 0 {
+                for p in 0..parsed.len() { prefixes.push(parsed[p].0.clone()) }
+            }
+            continue
+        }
+        if contains_str(configured, field) { continue }
+        for p in 0..parsed.len() {
+            let (label, pm) = parsed[p]
+            if has_binding(bindings, label, pm) { continue }
+            let action = action_for_field(field, label)
+            bindings.push(KeyBinding { field: field.clone(), label: label.clone(), prefix_mode: pm, action })
+        }
+    }
+
+    KeyTable { prefixes, bindings }
+}
+
+// --- Lookups (used by client.main's loop) --------------------------------------
+
+pub fn is_prefix_key(table: KeyTable, label: str) -> bool {
+    for p in 0..table.prefixes.len() {
+        if table.prefixes[p] == label { return true }
+    }
+    false
+}
+
+pub fn find_action(table: KeyTable, prefix_mode: bool, label: str) -> Option<VenuleAction> {
+    for b in 0..table.bindings.len() {
+        let binding = table.bindings[b]
+        if binding.prefix_mode == prefix_mode && binding.label == label {
+            return .Some(binding.action.clone())
+        }
+    }
+    .None
+}
+
+// --- Fixture tests (ACCEPTANCE row 9: key tables) ----------------------------
+
+priv fn fixture_cfg() -> client.config.ParsedConfig needs { std.sys.Stdio } {
+    // The canonical config shape (mirrors the fixture in client.config):
+    // prefix ctrl+b, goto disabled, agent chords, copy_mode array,
+    // split/reload/detach overrides, and the omni picker command binding.
+    let src = "[keys]\nprefix = \"ctrl+b\"\ngoto = []\nnext_agent = \"prefix+ctrl+j\"\nprevious_agent = \"prefix+ctrl+k\"\nfocus_agent = \"prefix+ctrl+alt+1..9\"\ncopy_mode = [\"prefix+[\", \"prefix+alt+[\", \"prefix+alt+8\"]\nsplit_vertical = \"prefix+|\"\nsplit_horizontal = \"prefix+-\"\nreload_config = \"prefix+r\"\ndetach = \"prefix+d\"\n\n[[keys.command]]\nkey = \"prefix+g\"\ntype = \"shell\"\ncommand = '\"$$HERDR_BIN_PATH\" plugin pane open --plugin herdr-omni --entrypoint picker'\ndescription = \"Open Herdr Omni\"\n"
+    match client.config.parse(src) {
+        .Ok(c) => c,
+        .Err(e) => {
+            match e {
+                .Parse { line, message } => client.keymaps.fixture_fail(line, message)
+            }
+        }
+    }
+}
+
+priv fn fixture_fail(line: u64, message: str) -> client.config.ParsedConfig needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("keymaps fixture parse failed at line ${line}: ${message}")
+    client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+}
+
+test "binding strings normalize to the decoder label space" {
+    let a = parse_binding_labels("prefix+shift+t")
+    assert a.len() == 1 && a[0].0 == "T" && a[0].1 == true
+    let b = parse_binding_labels("ctrl+b")
+    assert b.len() == 1 && b[0].0 == "ctrl+b" && b[0].1 == false
+    let c = parse_binding_labels("prefix+1..9")
+    assert c.len() == 9
+    assert c[0].0 == "1" && c[8].0 == "9" && c[0].1 == true
+    let d = parse_binding_labels("prefix+ctrl+alt+1..9")
+    assert d.len() == 9 && d[0].0 == "ctrl+alt+1" && d[8].0 == "ctrl+alt+9"
+    let e = parse_binding_labels("prefix+alt+[")
+    assert e.len() == 1 && e[0].0 == "alt+["
+    let f = parse_binding_labels("prefix+minus")
+    assert f.len() == 1 && f[0].0 == "-"
+    let g = parse_binding_labels("prefix+tab")
+    assert g.len() == 1 && g[0].0 == "tab"
+    let h = parse_binding_labels("prefix+shift+tab")
+    assert h.len() == 1 && h[0].0 == "shift+tab"
+    let i = parse_binding_labels("prefix+ctrl+j")
+    assert i.len() == 1 && i[0].0 == "ctrl+j"
+    let j = parse_binding_labels("h")
+    assert j.len() == 1 && j[0].0 == "h" && j[0].1 == false
+    let k = parse_binding_labels("prefix+|")
+    assert k.len() == 1 && k[0].0 == "|"
+    // Invalid shapes yield nothing (herdr disables them).
+    assert parse_binding_labels("").len() == 0
+    assert parse_binding_labels("prefix++").len() == 0
+    assert parse_binding_labels("prefix+bogus+key").len() == 0
+    assert parse_binding_labels("prefix+1..x").len() == 0
+}
+
+test "raw key bytes decode to the same label space" {
+    let ctrl_b: Vec<u8> = Vec.new()
+    ctrl_b.push(2)
+    let l1 = decode_keys(ctrl_b)
+    assert l1.len() == 1 && l1[0] == "ctrl+b"
+    let n: Vec<u8> = Vec.new()
+    n.push(110)
+    let l2 = decode_keys(n)
+    assert l2.len() == 1 && l2[0] == "n"
+    let t: Vec<u8> = Vec.new()
+    t.push(84) // 'T' — shift+t as the terminal sends it
+    let l3 = decode_keys(t)
+    assert l3.len() == 1 && l3[0] == "T"
+    let cj: Vec<u8> = Vec.new()
+    cj.push(10) // ctrl+j / LF
+    let l4 = decode_keys(cj)
+    assert l4.len() == 1 && l4[0] == "ctrl+j"
+    let esc_a: Vec<u8> = Vec.new()
+    esc_a.push(27)
+    esc_a.push(91)
+    esc_a.push(65) // ESC [ A — arrow up
+    let l5 = decode_keys(esc_a)
+    assert l5.len() == 1 && l5[0] == "up"
+    let esc_z: Vec<u8> = Vec.new()
+    esc_z.push(27)
+    esc_z.push(91)
+    esc_z.push(90) // ESC [ Z — herdr-src src/input/parse.rs maps this to
+    //                   BackTab+SHIFT; the 2-byte ESC Z stays alt+Z there too
+    let l6 = decode_keys(esc_z)
+    assert l6.len() == 1 && l6[0] == "shift+tab"
+    let esc_bracket: Vec<u8> = Vec.new()
+    esc_bracket.push(27)
+    esc_bracket.push(91) // ESC [ with no final — alt+[ (copy_mode chord)
+    let l7 = decode_keys(esc_bracket)
+    assert l7.len() == 1 && l7[0] == "alt+["
+    let esc_alone: Vec<u8> = Vec.new()
+    esc_alone.push(27)
+    let l8 = decode_keys(esc_alone)
+    assert l8.len() == 1 && l8[0] == "esc"
+    let esc_8: Vec<u8> = Vec.new()
+    esc_8.push(27)
+    esc_8.push(56) // ESC 8 — alt+8
+    let l9 = decode_keys(esc_8)
+    assert l9.len() == 1 && l9[0] == "alt+8"
+    let bs: Vec<u8> = Vec.new()
+    bs.push(127)
+    let l10 = decode_keys(bs)
+    assert l10.len() == 1 && l10[0] == "bs"
+    // A whole buffer decodes in order (prefix + command in one read).
+    let both: Vec<u8> = Vec.new()
+    both.push(2)
+    both.push(110)
+    let l11 = decode_keys(both)
+    assert l11.len() == 2 && l11[0] == "ctrl+b" && l11[1] == "n"
+    // UTF-8 text decodes to its character (filter input).
+    let e_acute: Vec<u8> = Vec.new()
+    e_acute.push(195)
+    e_acute.push(169)
+    let l12 = decode_keys(e_acute)
+    assert l12.len() == 1 && l12[0] == "é"
+}
+
+test "field-to-action mapping covers the venule scope" {
+    assert action_for_field("next_tab", "n") == .CycleNext
+    assert action_for_field("previous_tab", "p") == .CyclePrev
+    assert action_for_field("focus_pane_down", "j") == .CycleNext
+    assert action_for_field("focus_pane_up", "k") == .CyclePrev
+    assert action_for_field("cycle_pane_next", "tab") == .CycleNext
+    assert action_for_field("next_agent", "ctrl+j") == .CycleNext
+    assert action_for_field("previous_agent", "ctrl+k") == .CyclePrev
+    assert action_for_field("switch_tab", "3") == .Select(3)
+    assert action_for_field("focus_agent", "ctrl+alt+7") == .Select(7)
+    assert action_for_field("toggle_sidebar", "b") == .ToggleSidebar
+    assert action_for_field("rename_tab", "T") == .RenameTab
+    assert action_for_field("goto", "g") == .Picker
+    assert action_for_field("detach", "d") == .Quit
+    assert action_for_field("reload_config", "r") == .ReloadConfig
+    assert action_for_field("new_tab", "c") == .NewTab
+    assert action_for_field("close_tab", "shift+x") == .CloseTab
+    // Server-side layout operations stay Recognized (read-only client).
+    match action_for_field("copy_mode", "[") {
+        .Recognized { field } => assert field == "copy_mode",
+        _ => assert false
+    }
+    match action_for_field("split_vertical", "|") {
+        .Recognized { field } => assert field == "split_vertical",
+        _ => assert false
+    }
+}
+
+test "build_table applies canonical config overrides and commands" {
+    provide { std.sys.SystemStdio } {
+        let table = build_table(fixture_cfg())
+    // The canonical prefix survives.
+    assert table.prefixes.len() == 1 && table.prefixes[0] == "ctrl+b"
+    // Config overrides replace defaults per field.
+    assert find_action(table, true, "n") is .Some(.CycleNext) // next_tab default kept
+    assert find_action(table, true, "d") is .Some(.Quit) // detach -> prefix+d (config)
+    assert find_action(table, true, "q") is .None // prefix+q replaced by the override
+    assert find_action(table, true, "r") is .Some(.ReloadConfig) // reload_config
+    assert find_action(table, true, "T") is .Some(.RenameTab) // rename_tab default
+    assert find_action(table, true, "b") is .Some(.ToggleSidebar) // toggle_sidebar default
+    assert find_action(table, true, "j") is .Some(.CycleNext) // focus_pane_down default
+    assert find_action(table, true, "k") is .Some(.CyclePrev) // focus_pane_up default
+    assert find_action(table, true, "7") is .Some(.Select(7)) // focus_agent digit
+    assert find_action(table, true, "1") is .Some(.Select(1)) // switch_tab digit
+    // goto = [] disables the default; the omni command binding takes over.
+    assert find_action(table, true, "g") is .Some(.Picker)
+    // Unmapped fields are Recognized with their field name.
+    match find_action(table, true, "z") {
+        .Some(.Recognized { field }) => assert field == "zoom",
+        _ => assert false
+    }
+    match find_action(table, true, "[") {
+        .Some(.Recognized { field }) => assert field == "copy_mode",
+        _ => assert false
+    }
+    // Direct (non-prefix) bindings are parsed but the loop does not activate
+    // them (no navigate mode): previous_tab default is prefix-scoped.
+    assert find_action(table, false, "p") is .None
+    // An unbound prefix key resolves to None (main reports "unbound").
+    assert find_action(table, true, "f9") is .None
+    }
+}
+
+test "is_printable gates text input to single codepoints" {
+    assert is_printable("n") == true
+    assert is_printable("T") == true
+    assert is_printable(" ") == true
+    assert is_printable("é") == true
+    assert is_printable("enter") == false
+    assert is_printable("ctrl+b") == false
+    assert is_printable("") == false
+    assert is_printable("tab") == false
+}

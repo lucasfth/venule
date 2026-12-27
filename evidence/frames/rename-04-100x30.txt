@@ -1,0 +1,30 @@
+┌─ venule · w9:p4P · [9/9] · lucasfreytorreshanson@lucas-ma ───────────────────────────────────────┐
+│ ➜ config    main ⇡8                                                                         │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ rename tab: enter commits, esc cancels · q:quit n/p · [9/9] w9:p4P · 100x30 ────────────────────┘

@@ -1,0 +1,30 @@
+┌─ venule · omni ──────────────────────────────────────────────────────────────────────────────────┐
+│ > _                                                                                              │
+│ ▸ [1/8] w6:p1 · w6:t1 · lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home              │
+│   [2/8] w6:pG · w6:t1 · lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home              │
+│   [3/8] w6:pB · w6:t1 · lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/vera              │
+│   [4/8] w6:pE · w6:t1 · lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home              │
+│   [5/8] w9:p1Q · w9:t1 · π - no i am only interested in the herdr tui and maybe rewritten in bloo│
+│   [6/8] w9:p42 · w9:t1 · π - remove nook from config and ensure all packages are updated to newes│
+│   [7/8] w9:p43 · w9:t1 · lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technology-302601│
+│   [8/8] w9:p47 · w9:t1 · π - config                                                              │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ type to filter · enter select · esc cancel ─────────────────────────────────────────────────────┘

@@ -1,7 +1,8 @@
 namespace client
 
 // ---------------------------------------------------------------------------
-// client.main — venule attach runtime (P2) + agent sidebar (P3a).
+// client.main — venule attach runtime (P2) + agent sidebar (P3a)
+// + Ctrl+B key table (P3b row 9).
 //
 // pane.list -> select a pane (CLI arg: pane_id or 1-based index, else the
 // first pane) -> render its screen (pane.read source=visible) as a bordered
@@ -10,25 +11,94 @@ namespace client
 //
 // Selection (documented choice): an optional CLI argument picks the initial
 // pane — an exact pane_id ("w6:p1") or a 1-based index ("3"); with no
-// argument the first pane is selected. n/p cycle next/previous.
+// argument the first pane is selected.
 //
 // Agent sidebar (P3a, documented choice): the --sidebar CLI argument starts
 // in the machine-grouped sidebar view; the s key toggles between the
-// sidebar and the pane grid within a session. The sidebar lists every
-// pane (so cycling and sidebar selection stay 1:1), grouped by workspace
-// under the machine header; n/p update the sidebar selection marker.
-// Pane/workspace/machine data is fetched once at startup (same snapshot
-// semantics as the P2 grid).
+// sidebar and the pane grid within a session.
 //
-// Key map (Ctrl+B tables, keymaps and config remain P3):
-//   q or Ctrl+C  quit          n  next pane          p  previous pane
-//   s            toggle agent sidebar / pane grid (P3a)
+// P3b row 9 (key table, client.keymaps + client.config): at startup the
+// client reads herdr's config.toml ($HOME/.config/herdr/config.toml, or
+// --config <path>) and builds the effective Ctrl+B key table — herdr
+// defaults with config overrides replacing per-field. The prefix key
+// (default ctrl+b, config keys.prefix) enters prefix mode; the NEXT key
+// runs the bound command (navigation, tabs, panes, sidebar, detach,
+// reload). Unbound prefix keys report "prefix+<key>: unbound"; recognized
+// herdr fields without a venule action report "no venule action: <field>"
+// (venule is a read-only client — split/resize/zoom/copy_mode are
+// server-side layout operations). prefix+r re-reads the config live.
+// prefix+c / prefix+shift+x create/close the selected tab's tab via the
+// API (tab.create focuses:false — documented divergence: herdr focuses the
+// new tab; venule keeps Lucas's focus) and refresh the pane snapshot.
+// rename_tab and the picker bindings land in rows 11/12 (stub notes).
+//
+// Legacy P2 direct aliases remain (documented): q or Ctrl+C quit, n/p
+// cycle panes, s toggles the sidebar — handled BEFORE the key table, so
+// they work even when config redefines the prefix. The table's direct
+// bindings (herdr navigate mode) are parsed but not activated: venule has
+// no navigate mode.
 //
 // Exit codes: 0 quit; 2 host terminal init failed (not a tty); 3 no panes.
 // ---------------------------------------------------------------------------
 
+pub struct LaunchArgs {
+    pub pane: str // positional: pane_id or 1-based index ("" = first pane)
+    pub sidebar: bool // --sidebar starts in the agent sidebar view
+    pub config: str // --config <path> config.toml override ("" = default)
+}
+
+// Argument parsing: flags first, the first non-flag argument is the pane
+// selector (P2 behavior: `./client w9:p43`, `./client 3`).
+priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
+    let argv = std.os.args()
+    let pane = ""
+    let sidebar = false
+    let config = ""
+    let skip = false
+    let i: u64 = 0
+    while i < argv.len() {
+        let a = argv[i]
+        if skip { skip = false }
+        else if a == "--sidebar" { sidebar = true }
+        else if a == "--config" {
+            if i + 1 < argv.len() { config = argv[i + 1].clone() }
+            skip = true
+        }
+        else if a.starts_with("--") { } // unknown flag: ignored
+        else if pane.is_empty() { pane = a.clone() }
+        i = i + 1
+    }
+    LaunchArgs { pane, sidebar, config }
+}
+
+// Load config.toml -> (parsed, note, ok). Unreadable/unparsable -> herdr
+// defaults + note (herdr disables invalid bindings with diagnostics;
+// venule falls back wholesale and reports — documented).
+priv fn load_cfg(path: str) -> (client.config.ParsedConfig, str, bool) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.is_empty() {
+        let empty = client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+        return (empty, "config empty/unreadable (${path}) — herdr defaults", false)
+    }
+    match client.config.parse(text) {
+        .Ok(cfg) => {
+            let ov = client.config.keybind_overrides(cfg)
+            let n: u64 = ov.len()
+            (cfg, "config: ${n} keybind overrides from ${path}", true)
+        }
+        .Err(e) => {
+            match e {
+                .Parse { line, message } => {
+                    let empty = client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+                    (empty, "ERR config line ${line}: ${message} — herdr defaults", false)
+                }
+            }
+        }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs } {
         let rc = client.host.HostTerm.term_init()
         if rc != 0 {
             std.sys.Stdio.eprintln("venule: host terminal init failed (rc ${rc}; a tty is required)")
@@ -40,24 +110,42 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // Alternate screen, hide cursor, clear, home.
         client.host.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
 
+        // P3b row 9/10: config.toml + the effective Ctrl+B key table.
+        let args = parse_launch_args()
+        let cfg_path = if args.config.is_empty() { client.config.default_path() } else { args.config.clone() }
+        let (cfg, cfg_note, cfg_ok) = load_cfg(cfg_path)
+        let table = client.keymaps.build_table(cfg)
+
         let panes = client.api.pane_list() ?? Vec.new()
         if panes.len() == 0 {
             std.sys.Stdio.eprintln("venule: no panes to attach to (pane.list failed or the server has none)")
             return 3
         }
         let total = panes.len()
-        let sel = initial_selection(panes)
+        let sel = initial_selection(panes, args.pane)
         let (rows, cols) = client.host.size_rows_cols()
 
         // P3a: agent sidebar data — machine label (gethostname), workspace
-        // labels (workspace.list), groups over the startup pane snapshot.
-        let sidebar_mode = sidebar_flag()
+        // labels (workspace.list), groups over the pane snapshot.
         let machine = client.host.host_name()
+        let sidebar_mode = args.sidebar
         let workspaces = client.api.workspace_list() ?? Vec.new()
         let groups = client.sidebar.build_groups(panes, workspaces, machine)
 
+        // P3b key-table state: prefix mode + transient status notes.
+        let prefix_active = false
+        let note = cfg_note
+        let note_ticks: u64 = if note.is_empty() { 0 } else { 30 }
+        // P3b row 11: inline tab-rename prompt state.
+        let rename_mode = false
+        let rename_label = ""
+        // P3b row 12: omni-style picker state (type-to-filter over panes).
+        let picker_active = false
+        let picker_filter = ""
+        let picker_sel: u64 = 0
+
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "")
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -76,66 +164,340 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             let n = client.host.HostTerm.term_poll_key(mut key_buf, 100)
             if n > 0 {
                 let keys = key_buf.slice(0, n.to_u64())
-                for b in keys {
-                    if b == 113 { quit = true } // q
-                    if b == 3 { quit = true } // Ctrl+C (raw mode delivers 0x03)
-                    if b == 110 { sel = (sel + 1) % total } // n -> next
-                    if b == 112 { sel = if sel == 0 { total - 1 } else { sel - 1 } } // p -> prev
-                    if b == 115 { // s -> toggle sidebar/grid view (P3a)
+                let labels = client.keymaps.decode_keys(keys)
+                for label in labels {
+                    // --- picker mode (row 12): type-to-filter pane list ---
+                    if picker_active {
+                        if label == "esc" {
+                            picker_active = false
+                            note = "picker cancelled"
+                            note_ticks = 20
+                        } else if label == "ctrl+c" {
+                            quit = true
+                        } else if label == "enter" {
+                            let matches = picker_matches(panes, picker_filter)
+                            if matches.len() == 0 {
+                                note = "picker: no matches"
+                                note_ticks = 20
+                            } else {
+                                let idx = if picker_sel >= matches.len() { matches.len() - 1 } else { picker_sel }
+                                sel = matches[idx]
+                                note = "selected ${panes[sel].pane_id} (omni)"
+                                note_ticks = 20
+                                picker_active = false
+                            }
+                        } else if label == "bs" || label == "ctrl+h" {
+                            if !picker_filter.is_empty() {
+                                let ln = picker_filter.len()
+                                let cut = ln - 1
+                                while cut > 0 && (picker_filter.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                picker_filter = picker_filter[0..cut].clone()
+                            }
+                            picker_sel = 0
+                        } else if label == "up" || label == "ctrl+p" {
+                            if picker_sel > 0 { picker_sel = picker_sel - 1 }
+                        } else if label == "down" || label == "ctrl+n" {
+                            let n = picker_matches(panes, picker_filter).len()
+                            if n > 0 && picker_sel < n - 1 { picker_sel = picker_sel + 1 }
+                        } else if client.keymaps.is_printable(label) {
+                            picker_filter.push(label)
+                            picker_sel = 0
+                        }
+                        continue
+                    }
+                    // --- rename mode (row 11): text input for the tab label ---
+                    if rename_mode {
+                        if label == "enter" {
+                            rename_mode = false
+                            if rename_label.is_empty() {
+                                note = "rename: empty label ignored"
+                                note_ticks = 20
+                            } else {
+                                let tab_id = panes[sel].tab_id.clone()
+                                let renamed = client.api.tab_rename(tab_id, rename_label) ?? false
+                                if renamed {
+                                    note = "renamed ${tab_id} -> ${rename_label}"
+                                } else {
+                                    note = "ERR tab.rename failed"
+                                }
+                                note_ticks = 30
+                            }
+                        } else if label == "esc" {
+                            rename_mode = false
+                            note = "rename cancelled"
+                            note_ticks = 20
+                        } else if label == "ctrl+c" {
+                            quit = true
+                        } else if label == "bs" || label == "ctrl+h" {
+                            // Delete the last codepoint (UTF-8 safe).
+                            let ln = rename_label.len()
+                            if ln > 0 {
+                                let cut = ln - 1
+                                while cut > 0 && (rename_label.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                rename_label = rename_label[0..cut].clone()
+                            }
+                        } else if client.keymaps.is_printable(label) {
+                            rename_label.push(label)
+                        }
+                        continue
+                    }
+                    // --- prefix mode: the next key runs a command ---
+                    if prefix_active {
+                        if label == "esc" {
+                            prefix_active = false
+                            note = "prefix cancelled"
+                            note_ticks = 20
+                        } else if client.keymaps.is_prefix_key(table, label) {
+                            // Prefix key pressed again: stay active (herdr's
+                            // reserved-combo diagnostic is out of scope).
+                        } else {
+                            prefix_active = false
+                            match client.keymaps.find_action(table, true, label) {
+                                .Some(action) => {
+                                    match action {
+                                        .Quit => { quit = true }
+                                        .CycleNext => { sel = (sel + 1) % total }
+                                        .CyclePrev => { sel = if sel == 0 { total - 1 } else { sel - 1 } }
+                                        .Select(d) => {
+                                            if d >= 1 && d <= total {
+                                                sel = d - 1
+                                                note = "selected [${d}/${total}] ${panes[sel].pane_id}"
+                                                note_ticks = 20
+                                            } else {
+                                                note = "no pane ${d} (have ${total})"
+                                                note_ticks = 20
+                                            }
+                                        }
+                                        .ToggleSidebar => {
+                                            sidebar_mode = if sidebar_mode { false } else { true }
+                                            need_clear = true
+                                        }
+                                        .ReloadConfig => {
+                                            let (new_cfg, rnote, rok) = load_cfg(cfg_path)
+                                            if rok { table = client.keymaps.build_table(new_cfg) }
+                                            note = rnote
+                                            note_ticks = 30
+                                        }
+                                        .RenameTab => {
+                                            rename_mode = true
+                                            rename_label = ""
+                                            note = "rename tab: enter commits, esc cancels"
+                                            note_ticks = 40
+                                        }
+                                        .Picker => {
+                                            picker_active = true
+                                            picker_filter = ""
+                                            picker_sel = 0
+                                            note = ""
+                                            note_ticks = 0
+                                        }
+                                        .NewTab => {
+                                            let ids = client.api.tab_create("venule", false) ?? ("", "")
+                                            if ids.0.is_empty() {
+                                                note = "ERR tab.create failed"
+                                            } else {
+                                                note = "created tab ${ids.0} (unfocused)"
+                                                // Refresh the snapshot so the
+                                                // new pane is selectable.
+                                                panes = client.api.pane_list() ?? Vec.new()
+                                                workspaces = client.api.workspace_list() ?? Vec.new()
+                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                total = panes.len()
+                                                if total > 0 && sel >= total { sel = total - 1 }
+                                            }
+                                            note_ticks = 30
+                                        }
+                                        .CloseTab => {
+                                            if total > 0 {
+                                                let tab_id = panes[sel].tab_id.clone()
+                                                let closed = client.api.tab_close(tab_id) ?? false
+                                                if closed {
+                                                    note = "closed ${tab_id}"
+                                                    panes = client.api.pane_list() ?? Vec.new()
+                                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                    total = panes.len()
+                                                    if total == 0 { quit = true }
+                                                    else if sel >= total { sel = total - 1 }
+                                                } else {
+                                                    note = "ERR tab.close failed"
+                                                }
+                                                note_ticks = 30
+                                            }
+                                        }
+                                        .Recognized { field } => {
+                                            note = "no venule action: ${field}"
+                                            note_ticks = 20
+                                        }
+                                    }
+                                }
+                                .None => {
+                                    note = "prefix+${label}: unbound"
+                                    note_ticks = 20
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    // --- prefix key enters prefix mode ---
+                    if client.keymaps.is_prefix_key(table, label) {
+                        prefix_active = true
+                        note = ""
+                        note_ticks = 0
+                        continue
+                    }
+                    // --- legacy P2 direct aliases (documented above) ---
+                    if label == "q" || label == "ctrl+c" { quit = true }
+                    else if label == "n" { sel = (sel + 1) % total }
+                    else if label == "p" { sel = if sel == 0 { total - 1 } else { sel - 1 } }
+                    else if label == "s" {
                         sidebar_mode = if sidebar_mode { false } else { true }
                         need_clear = true
                     }
                 }
             }
             if quit { break }
+            // Transient note TTL (ticks are 100ms loop iterations).
+            if note_ticks > 0 {
+                note_ticks = note_ticks - 1
+                if note_ticks == 0 { note = "" }
+            }
             if need_clear {
                 client.host.write("\x1b[2J")
                 need_clear = false
             }
-            render_once(panes, sel, rows, cols, sidebar_mode, groups)
+            // Picker view (row 12) replaces the grid/sidebar while open;
+            // otherwise the status hint: rename prompt (while typing) >
+            // prefix indicator > transient notes.
+            if picker_active {
+                let matches = picker_matches(panes, picker_filter)
+                if picker_sel >= matches.len() {
+                    picker_sel = if matches.len() == 0 { 0 } else { matches.len() - 1 }
+                }
+                let items: Vec<str> = Vec.new()
+                let max_items = if rows >= 4 { rows - 3 } else { 0 }
+                let shown = if matches.len() < max_items { matches.len() } else { max_items }
+                for m in 0..shown {
+                    let p = panes[matches[m]]
+                    let mark = if m == picker_sel { "▸" } else { " " }
+                    let one = m + 1
+                    let n = matches.len()
+                    let line = "${mark} [${one}/${n}] ${p.pane_id} · ${p.tab_id} · ${p.title}"
+                    items.push(line)
+                }
+                if matches.len() > shown {
+                    let more = matches.len() - shown
+                    items.push("+${more} more — keep typing to narrow")
+                }
+                if matches.len() == 0 {
+                    items.push("(no matches)")
+                }
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.render.picker_frame(picker_filter, items, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else {
+                let hint = if rename_mode && !rename_label.is_empty() {
+                    "rename: ${rename_label}_"
+                } else if prefix_active {
+                    if table.prefixes.len() > 0 {
+                        "PREFIX ${table.prefixes[0]} — next key = command"
+                    } else {
+                        "PREFIX — next key = command"
+                    }
+                } else {
+                    note
+                }
+                render_once(panes, sel, rows, cols, sidebar_mode, groups, hint)
+            }
         }
         return 0
     }
 }
 
 // Pick the initial pane: CLI arg pane_id or 1-based index, else the first.
-fn initial_selection(panes: Vec<client.api.PaneRef>) -> u64 needs { std.sys.Env } {
-    let argv = std.os.args()
-    if argv.len() > 0 {
-        let arg = argv[0]
-        for i in 0..panes.len() {
-            if panes[i].pane_id == arg { return i }
-        }
-        let n = std.num.parse_u64(arg) ?? 0
-        if n >= 1 && n <= panes.len() { return n - 1 }
+priv fn initial_selection(panes: Vec<client.api.PaneRef>, arg: str) -> u64 {
+    if arg.is_empty() { return 0 }
+    for i in 0..panes.len() {
+        if panes[i].pane_id == arg { return i }
     }
+    let n = std.num.parse_u64(arg) ?? 0
+    if n >= 1 && n <= panes.len() { return n - 1 }
     0
 }
 
-// --sidebar starts in the agent-sidebar view (P3a documented choice); the
-// s key toggles views within a session.
-fn sidebar_flag() -> bool needs { std.sys.Env } {
-    let argv = std.os.args()
-    for a in argv {
-        if a == "--sidebar" { return true }
-    }
-    false
-}
-
 // Read the selected pane's screen (grid view) or build the sidebar frame
-// (sidebar view), and write one home + overwrite frame.
-fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
-    let pane = panes[sel]
+// (sidebar view), and write one home + overwrite frame. The hint rides the
+// status line (prefix indicator / transient notes / errors).
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     out.push("\x1b[H")
+    if panes.len() == 0 {
+        out.push(client.render.cell("no panes — q to quit", cols, " "))
+        let _: i64 = client.host.write(out)
+        return
+    }
+    let pane = panes[sel]
     if sidebar_mode {
-        let frame = client.sidebar.sidebar_frame(rows, cols, groups, sel, panes.len(), pane.pane_id)
+        let frame = client.sidebar.sidebar_frame(rows, cols, groups, sel, panes.len(), pane.pane_id, hint)
         out.push(frame)
     } else {
         let screen = client.api.pane_read(pane.pane_id, rows) ?? ""
-        let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: "" }
+        let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: hint.clone() }
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)
         out.push(frame)
     }
     let _: i64 = client.host.write(out)
+}
+
+// ---------------------------------------------------------------------------
+// Picker filter (row 12) — case-insensitive substring over the fields that
+// identify a pane. herdr's omni fuzzy-matches its own index; venule's parity
+// scope is substring (documented divergence). An empty filter matches every
+// pane (the picker opens showing all).
+// ---------------------------------------------------------------------------
+
+// Fold ASCII uppercase to lowercase. Byte-wise folding is UTF-8 safe:
+// continuation bytes are >= 128 and never in the A-Z range.
+priv fn lower_ascii(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i = 0
+    while i < n {
+        let b = s.byte(i)
+        let f = if b >= 65 && b <= 90 { b + 32 } else { b }
+        std.text.push_scalar(mut out, f.to_u32())
+        i = i + 1
+    }
+    out
+}
+
+priv fn picker_matches(panes: Vec<client.api.PaneRef>, filter: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let lf = lower_ascii(filter)
+    for i in 0..panes.len() {
+        if lf.is_empty() { out.push(i); continue }
+        let p = panes[i]
+        let hay = lower_ascii("${p.pane_id} ${p.tab_id} ${p.title} ${p.label} ${p.agent}")
+        if hay.contains(lf) { out.push(i) }
+    }
+    out
+}
+
+test "picker filter matches case-insensitively over pane fields" {
+    let p1 = client.api.PaneRef { pane_id: "w6:p1", tab_id: "w6:t1", workspace_id: "w6", title: "zsh", label: "EcoRay", agent: "", display_agent: "", agent_title: "", agent_status: "idle", agent_profile: "", needs_input: false, focused: true }
+    let p2 = client.api.PaneRef { pane_id: "w9:p42", tab_id: "w9:t1", workspace_id: "w9", title: "bash", label: "Personal", agent: "claude", display_agent: "", agent_title: "", agent_status: "working", agent_profile: "", needs_input: false, focused: false }
+    let ps: Vec<client.api.PaneRef> = Vec.new()
+    ps.push(p1)
+    ps.push(p2)
+    let all = picker_matches(ps, "")
+    assert all.len() == 2
+    let m4 = picker_matches(ps, "P4")
+    assert m4.len() == 1 && m4[0] == 1
+    let by_label = picker_matches(ps, "ecoray")
+    assert by_label.len() == 1 && by_label[0] == 0
+    let by_agent = picker_matches(ps, "CLAUDE")
+    assert by_agent.len() == 1 && by_agent[0] == 1
+    let none = picker_matches(ps, "zzz")
+    assert none.len() == 0
 }

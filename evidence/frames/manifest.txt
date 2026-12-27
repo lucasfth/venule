@@ -1,5 +1,7 @@
-attach-01-80x24.txt sel=[1/8] size=80x24
-attach-02-80x24.txt sel=[2/8] size=80x24
-attach-03-80x24.txt sel=[3/8] size=80x24
-attach-04-80x24.txt sel=[2/8] size=80x24
-attach-05-110x34.txt sel=[2/8] size=110x34
+picker-01-100x30.txt sel=[1/8] size=100x30
+picker-02-100x30.txt sel=[1/8] size=100x30
+picker-03-100x30.txt sel=[1/8] size=100x30
+picker-04-100x30.txt sel=[1/8] size=100x30
+picker-05-100x30.txt sel=[1/3] size=100x30
+picker-06-100x30.txt sel=[1/3] size=100x30
+picker-07-100x30.txt sel=[7/8] size=100x30

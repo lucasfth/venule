@@ -1,0 +1,30 @@
+┌─ venule · w6:p1 · [1/8] · lucasfreytorreshanson@lucas-ma ────────────────────────────────────────┐
+│ ➜ home    main   [WARN] - (starship::utils): Executing command "/Users/lucasfreytorreshans  │
+│ on/.nix-profile/bin/git" timed out.                                                              │
+│ [WARN] - (starship::utils): You can set command_timeout in your config to a higher value to all  │
+│ ow longer-running commands to keep executing.                                                    │
+│ ➜ home    main                                                                              │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ q:quit s:view n/p:cycle · [1/8] w6:p1 · 100x30 ─────────────────────────────────────────────────┘

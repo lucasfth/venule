@@ -1,0 +1,914 @@
+namespace client.config
+
+// ---------------------------------------------------------------------------
+// client.config — config.toml parsing parity (ACCEPTANCE row 10).
+//
+// Blood 0.0.25 has no TOML API, so this is a minimal parser scoped to the
+// client-relevant subset of herdr's config.toml. The inventory comes from
+// herdr-src (src/config/model.rs: KeysConfig + BindingConfig +
+// CommandKeybindConfig; src/config/keybinds.rs: parse_binding_string) and
+// from the canonical ~/config/configs/herdr/config.toml, which the live
+// server also reads via ~/.config/herdr/config.toml.
+//
+// HONORED SUBSET (what parse() accepts):
+//   - '#' comments to end of line (outside quotes) and blank lines
+//   - [table] headers and [[array-of-table]] headers with bare,
+//     dot-separated segments (a.b.c)
+//   - `key = value` with bare or dotted keys
+//   - basic strings "..." with the escapes \" \\ \n \t \r
+//   - literal strings '...' (no escapes)
+//   - true / false
+//   - i64 integers (optional sign)
+//   - arrays of strings, single- or multi-line (bracket continuation)
+//   - arrays of arrays of strings (matrix — the ui.sidebar.spaces.rows
+//     shape in the canonical config)
+//
+// REFUSED (fail with ConfigError.Parse { line, message }):
+//   floats, multi-line strings (""" / '''), inline tables {..}, dates,
+//   mixed-type arrays, non-string array elements, escapes beyond the five
+//   above, quoted key/table segments, unterminated strings/arrays,
+//   lines without '='.
+//
+// BOUNDARY (documented simplifications):
+//   - duplicate keys are tolerated; accessors return the FIRST match
+//   - generic [[x]] tables with several elements merge their entries in
+//     file order under the same path; only [[keys.command]] is assembled
+//     into structure (CommandBind), matching what the client consumes
+//   - CommandBind width/height are parsed-and-ignored (venule runs no
+//     popups); keys.command entries also appear in `entries` for
+//     diagnostics
+//
+// The client (keymaps, row 9) consumes: keys.prefix, the [keys]
+// BindingConfig fields (string or array-of-string — normalized to
+// Vec<str> by keybind_overrides), and [[keys.command]]. Everything else
+// (onboarding, terminal.*, theme.*, ui.*) parses into `entries` for
+// tests/diagnostics; venule does not act on it yet.
+// ---------------------------------------------------------------------------
+
+pub enum TomlValue {
+    Str(str)
+    Int(i64)
+    Bool(bool)
+    StrList(Vec<str>)
+    StrMatrix(Vec<Vec<str>>)
+}
+
+pub struct ConfigEntry {
+    pub path: str // dot-joined full path, e.g. "ui.sidebar_min_width"
+    pub value: TomlValue
+}
+
+// One [[keys.command]] entry (herdr-src CommandKeybindConfig; width/height
+// parsed-and-ignored — venule runs no popup sizes).
+pub struct CommandBind {
+    pub keys: Vec<str> // BindingConfig normalized (herdr: string or array)
+    pub action_type: str // "shell" default (herdr CommandKeybindType)
+    pub command: str
+    pub description: str
+}
+
+pub struct ParsedConfig {
+    pub entries: Vec<ConfigEntry>
+    pub commands: Vec<CommandBind>
+}
+
+pub enum ConfigError {
+    Parse { line: u64, message: str }
+}
+
+// --- Scanner helpers (byte-level; UTF-8 continuation bytes never match the
+// ASCII delimiters below, so quote/bracket tracking is UTF-8 safe) --------
+
+priv fn is_bare_key(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() {
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45
+        if !ok { return false }
+    }
+    true
+}
+
+// Byte index of the first '#' outside quotes, or s.len() when there is none.
+priv fn comment_start(s: str) -> u64 {
+    let in_single = false
+    let in_double = false
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = s.byte(i)
+        if in_double {
+            if c == 92 { i = i + 1 }
+            else if c == 34 { in_double = false }
+        } else if in_single {
+            if c == 39 { in_single = false }
+        } else {
+            if c == 34 { in_double = true }
+            else if c == 39 { in_single = true }
+            else if c == 35 { return i }
+        }
+        i = i + 1
+    }
+    n
+}
+
+// Bracket depth of s outside quotes (multi-line array continuation check).
+priv fn depth_of(s: str) -> i64 {
+    let d: i64 = 0
+    let in_single = false
+    let in_double = false
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = s.byte(i)
+        if in_double {
+            if c == 92 { i = i + 1 }
+            else if c == 34 { in_double = false }
+        } else if in_single {
+            if c == 39 { in_single = false }
+        } else {
+            if c == 34 { in_double = true }
+            else if c == 39 { in_single = true }
+            else if c == 91 { d = d + 1 }
+            else if c == 93 { d = d - 1 }
+        }
+        i = i + 1
+    }
+    d
+}
+
+// Byte index of the first '=' outside quotes (the key = value split).
+priv fn find_eq(s: str) -> Option<u64> {
+    let in_single = false
+    let in_double = false
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = s.byte(i)
+        if in_double {
+            if c == 92 { i = i + 1 }
+            else if c == 34 { in_double = false }
+        } else if in_single {
+            if c == 39 { in_single = false }
+        } else {
+            if c == 34 { in_double = true }
+            else if c == 39 { in_single = true }
+            else if c == 61 { return .Some(i) }
+        }
+        i = i + 1
+    }
+    .None
+}
+
+// Split array contents on top-level commas (outside quotes and brackets);
+// empty pieces (trailing commas) are dropped.
+priv fn split_top_level(contents: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let in_single = false
+    let in_double = false
+    let depth: i64 = 0
+    let n = contents.len()
+    let i: u64 = 0
+    while i < n {
+        let c = contents.byte(i)
+        if in_double {
+            if c == 92 { i = i + 1 }
+            else if c == 34 { in_double = false }
+        } else if in_single {
+            if c == 39 { in_single = false }
+        } else {
+            if c == 34 { in_double = true }
+            else if c == 39 { in_single = true }
+            else if c == 91 { depth = depth + 1 }
+            else if c == 93 { depth = depth - 1 }
+            else if c == 44 && depth == 0 {
+                let piece = contents[start..i].trim()
+                if !piece.is_empty() { out.push(piece) }
+                start = i + 1
+            }
+        }
+        i = i + 1
+    }
+    let last = contents[start..].trim()
+    if !last.is_empty() { out.push(last) }
+    out
+}
+
+// --- Value parsing --------------------------------------------------------
+
+// Basic string at t[0] == '"': returns (decoded, index after the close).
+// Non-ASCII runs are copied verbatim (byte-wise push_scalar would
+// re-encode each byte as a codepoint and corrupt UTF-8).
+priv fn parse_basic_string(t: str, line_no: u64) -> Result<(str, u64), ConfigError> {
+    let out = ""
+    let n = t.len()
+    let i: u64 = 1
+    while i < n {
+        let c = t.byte(i)
+        if c == 34 { return .Ok((out, i + 1)) }
+        if c == 92 {
+            if i + 1 >= n { return .Err(.Parse { line: line_no, message: "unterminated escape in string" }) }
+            let e = t.byte(i + 1)
+            if e == 34 { std.text.push_scalar(mut out, 34) }
+            else if e == 92 { std.text.push_scalar(mut out, 92) }
+            else if e == 110 { std.text.push_scalar(mut out, 10) }
+            else if e == 116 { std.text.push_scalar(mut out, 9) }
+            else if e == 114 { std.text.push_scalar(mut out, 13) }
+            else { return .Err(.Parse { line: line_no, message: "unsupported escape in string (subset: \\\" \\\\ \\n \\t \\r)" }) }
+            i = i + 2
+            continue
+        }
+        if c >= 128 {
+            let j = i + 1
+            while j < n && (t.byte(j) & 192) == 128 { j = j + 1 }
+            out.push(t[i..j].clone())
+            i = j
+            continue
+        }
+        std.text.push_scalar(mut out, c.to_u32())
+        i = i + 1
+    }
+    .Err(.Parse { line: line_no, message: "unterminated string" })
+}
+
+// A whole string value (basic or literal), with trailing-content check.
+priv fn parse_string_value(text: str, line_no: u64) -> Result<str, ConfigError> {
+    let t = text.trim()
+    if t.is_empty() { return .Err(.Parse { line: line_no, message: "empty value" }) }
+    let first = t.byte(0)
+    if first == 34 {
+        let (s, next) = parse_basic_string(t, line_no)?
+        let rest = t[next..].trim()
+        if !rest.is_empty() { return .Err(.Parse { line: line_no, message: "trailing content after string" }) }
+        return .Ok(s)
+    }
+    if first == 39 {
+        let n = t.len()
+        let i: u64 = 1
+        while i < n {
+            if t.byte(i) == 39 {
+                let rest = t[i + 1..].trim()
+                if !rest.is_empty() { return .Err(.Parse { line: line_no, message: "trailing content after string" }) }
+                return .Ok(t[1..i].clone())
+            }
+            if t.byte(i) >= 128 {
+                let j = i + 1
+                while j < n && (t.byte(j) & 192) == 128 { j = j + 1 }
+                i = j
+                continue
+            }
+            i = i + 1
+        }
+        return .Err(.Parse { line: line_no, message: "unterminated literal string" })
+    }
+    .Err(.Parse { line: line_no, message: "expected a string" })
+}
+
+// One array element, which must be a string (honored-subset boundary).
+priv fn parse_array_element(text: str, line_no: u64) -> Result<str, ConfigError> {
+    let t = text.trim()
+    let first = if t.is_empty() { 0 } else { t.byte(0) }
+    if first != 34 && first != 39 {
+        return .Err(.Parse { line: line_no, message: "array elements must be strings (honored subset; ints/bools/inline tables unsupported)" })
+    }
+    parse_string_value(t, line_no)
+}
+
+priv fn parse_array(contents: str, line_no: u64) -> Result<TomlValue, ConfigError> {
+    let elements = split_top_level(contents)
+    if elements.len() == 0 { return .Ok(.StrList(Vec.new())) }
+    let all_strings = true
+    let all_nested = true
+    let strs: Vec<str> = Vec.new()
+    let matrix: Vec<Vec<str>> = Vec.new()
+    for e in 0..elements.len() {
+        let el = elements[e]
+        if el.starts_with("[") {
+            all_strings = false
+            if !el.ends_with("]") { return .Err(.Parse { line: line_no, message: "unterminated nested array" }) }
+            let inner = el[1..el.len() - 1]
+            let subs = split_top_level(inner)
+            let row: Vec<str> = Vec.new()
+            for s in 0..subs.len() {
+                row.push(parse_array_element(subs[s], line_no)?)
+            }
+            matrix.push(row)
+        } else {
+            all_nested = false
+            strs.push(parse_array_element(el, line_no)?)
+        }
+    }
+    if !all_strings && !all_nested {
+        return .Err(.Parse { line: line_no, message: "mixed-type array (honored subset: all-strings or all-string-rows)" })
+    }
+    if all_nested { return .Ok(.StrMatrix(matrix)) }
+    .Ok(.StrList(strs))
+}
+
+priv fn parse_value(text: str, line_no: u64) -> Result<TomlValue, ConfigError> {
+    let t = text.trim()
+    if t.is_empty() { return .Err(.Parse { line: line_no, message: "empty value" }) }
+    let first = t.byte(0)
+    if first == 34 || first == 39 {
+        let s = parse_string_value(t, line_no)?
+        return .Ok(.Str(s))
+    }
+    if t == "true" { return .Ok(.Bool(true)) }
+    if t == "false" { return .Ok(.Bool(false)) }
+    if first == 91 {
+        if !t.ends_with("]") { return .Err(.Parse { line: line_no, message: "unterminated array" }) }
+        let contents = t[1..t.len() - 1]
+        return parse_array(contents, line_no)
+    }
+    // Integer subset: optional sign then digits only (no underscores,
+    // no floats). Shape-check first so an unsupported value becomes a
+    // parse error instead of a silent default; after the shape check only
+    // i64 overflow can fail (19-digit edge -> 0; config ints are small).
+    let di = if t.starts_with("-") || t.starts_with("+") { 1 } else { 0 }
+    let dl = t.len()
+    let shape_ok = di + 1 <= dl
+    let k = di
+    while k < dl {
+        let c = t.byte(k)
+        if c < 48 || c > 57 { shape_ok = false }
+        k = k + 1
+    }
+    if !shape_ok {
+        return .Err(.Parse { line: line_no, message: "unsupported value: ${t} (subset: string, int, bool, string array)" })
+    }
+    let n = std.num.parse_i64(t) ?? 0
+    .Ok(.Int(n))
+}
+
+// --- The parser ------------------------------------------------------------
+
+
+pub fn parse(text: str) -> Result<ParsedConfig, ConfigError> {
+    let lines = text.lines()
+    let entries: Vec<ConfigEntry> = Vec.new()
+    let commands: Vec<CommandBind> = Vec.new()
+    let current_table: Vec<str> = Vec.new()
+
+    // [[array-of-table]] accumulation state
+    let arr_active = false
+    let arr_path = ""
+    let arr_entries: Vec<ConfigEntry> = Vec.new()
+    // [[keys.command]] partial bind
+    let cb_active = false
+    let cb_keys: Vec<str> = Vec.new()
+    let cb_type = ""
+    let cb_command = ""
+    let cb_desc = ""
+
+    let idx_end = lines.len()
+    let i: u64 = 0
+    while i < idx_end {
+        let line_no = i + 1
+        let raw_line = lines[i]
+        let cs = comment_start(raw_line)
+        let stripped = raw_line[0..cs].trim()
+        if stripped.is_empty() { i = i + 1; continue }
+
+        if stripped.starts_with("[[") {
+            if !stripped.ends_with("]]") {
+                return .Err(.Parse { line: line_no, message: "malformed [[array-of-table]] header" })
+            }
+            let inner = stripped[2..stripped.len() - 2].trim()
+            let segs = inner.split(".")
+            for s in 0..segs.len() {
+                if !is_bare_key(segs[s].trim()) {
+                    return .Err(.Parse { line: line_no, message: "invalid [[table header segment: ${inner} (bare dot-separated keys only)" })
+                }
+            }
+            // Commit the previous accumulation (inline: the locals are
+            // mutated in place; a helper would fight the borrow rules).
+            if arr_active {
+                if arr_path == "keys.command" && cb_active {
+                    if !cb_command.is_empty() || !cb_keys.is_empty() {
+                        let at = if cb_type.is_empty() { "shell" } else { cb_type.clone() }
+                        commands.push(CommandBind { keys: cb_keys.clone(), action_type: at, command: cb_command.clone(), description: cb_desc.clone() })
+                    }
+                }
+                for e in 0..arr_entries.len() { entries.push(arr_entries[e].clone()) }
+            }
+            arr_entries = Vec.new()
+            cb_keys = Vec.new()
+            cb_type = ""
+            cb_command = ""
+            cb_desc = ""
+            // Switch tables.
+            current_table = Vec.new()
+            for s in 0..segs.len() { current_table.push(segs[s].trim()) }
+            arr_active = true
+            arr_path = inner.clone()
+            cb_active = inner == "keys.command"
+            i = i + 1
+            continue
+        }
+
+        if stripped.starts_with("[") {
+            if !stripped.ends_with("]") {
+                return .Err(.Parse { line: line_no, message: "malformed [table] header" })
+            }
+            let inner = stripped[1..stripped.len() - 1].trim()
+            let segs = inner.split(".")
+            for s in 0..segs.len() {
+                if !is_bare_key(segs[s].trim()) {
+                    return .Err(.Parse { line: line_no, message: "invalid table header segment: ${inner} (bare dot-separated keys only)" })
+                }
+            }
+            // Commit the previous accumulation (see the [[ branch above).
+            if arr_active {
+                if arr_path == "keys.command" && cb_active {
+                    if !cb_command.is_empty() || !cb_keys.is_empty() {
+                        let at = if cb_type.is_empty() { "shell" } else { cb_type.clone() }
+                        commands.push(CommandBind { keys: cb_keys.clone(), action_type: at, command: cb_command.clone(), description: cb_desc.clone() })
+                    }
+                }
+                for e in 0..arr_entries.len() { entries.push(arr_entries[e].clone()) }
+            }
+            arr_active = false
+            arr_path = ""
+            arr_entries = Vec.new()
+            cb_active = false
+            cb_keys = Vec.new()
+            cb_type = ""
+            cb_command = ""
+            cb_desc = ""
+            current_table = Vec.new()
+            for s in 0..segs.len() { current_table.push(segs[s].trim()) }
+            i = i + 1
+            continue
+        }
+
+        // key = value
+        let eq_opt = find_eq(stripped)
+        match eq_opt {
+            .None => return .Err(.Parse { line: line_no, message: "expected key = value" }),
+            .Some(eq) => {
+                let key_part = stripped[0..eq].trim()
+                let value_text = stripped[eq + 1..].trim()
+                let kp = key_part.split(".")
+                for s in 0..kp.len() {
+                    if !is_bare_key(kp[s].trim()) {
+                        return .Err(.Parse { line: line_no, message: "invalid key: ${key_part}" })
+                    }
+                }
+                // Multi-line array continuation: keep appending lines
+                // (comment-stripped) until the brackets balance.
+                if value_text.starts_with("[") && depth_of(value_text) > 0 {
+                    let joined = value_text.clone()
+                    while depth_of(joined) > 0 && i + 1 < idx_end {
+                        i = i + 1
+                        let cont_raw = lines[i]
+                        let ccs = comment_start(cont_raw)
+                        let cont = cont_raw[0..ccs].trim()
+                        joined.push("\n")
+                        joined.push(cont)
+                    }
+                    if depth_of(joined) != 0 {
+                        return .Err(.Parse { line: line_no, message: "unterminated array (brackets never balance)" })
+                    }
+                    value_text = joined
+                }
+                let v = parse_value(value_text, line_no)?
+                // Full dotted path: current table + key segments.
+                let segs: Vec<str> = Vec.new()
+                for s in 0..current_table.len() { segs.push(current_table[s].clone()) }
+                for s in 0..kp.len() { segs.push(kp[s].trim()) }
+                let path = std.text.join(segs, ".")
+                // Entries under an active [[array-of-table]] accumulate in
+                // arr_entries and are committed into `entries` exactly once
+                // at the next header / EOF; outside arr tables, push direct.
+                if arr_active {
+                    arr_entries.push(ConfigEntry { path: path.clone(), value: v.clone() })
+                    if arr_path == "keys.command" && cb_active {
+                        let field = kp[kp.len() - 1].trim()
+                        match v {
+                            .Str(s) => {
+                                if field == "key" { cb_keys = Vec.new(); cb_keys.push(s.clone()) }
+                                else if field == "type" { cb_type = s.clone() }
+                                else if field == "command" { cb_command = s.clone() }
+                                else if field == "description" { cb_desc = s.clone() }
+                            }
+                            .StrList(l) => {
+                                if field == "key" {
+                                    cb_keys = Vec.new()
+                                    for s in 0..l.len() { cb_keys.push(l[s].clone()) }
+                                }
+                            }
+                            _ => ()
+                        }
+                    }
+                } else {
+                    entries.push(ConfigEntry { path, value: v })
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    // EOF commit (inline; moves are fine — nothing is reused after).
+    if arr_active {
+        if arr_path == "keys.command" && cb_active {
+            if !cb_command.is_empty() || !cb_keys.is_empty() {
+                let at = if cb_type.is_empty() { "shell" } else { cb_type.clone() }
+                commands.push(CommandBind { keys: cb_keys, action_type: at, command: cb_command, description: cb_desc })
+            }
+        }
+        for e in 0..arr_entries.len() { entries.push(arr_entries[e].clone()) }
+    }
+    .Ok(ParsedConfig { entries, commands })
+}
+
+// --- Loading ----------------------------------------------------------------
+
+pub fn load(path: str) -> Result<ParsedConfig, ConfigError> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    parse(text)
+}
+
+// The herdr client config path: $HOME/.config/herdr/config.toml (the
+// ~/.config/herdr/config.toml the live server reads; on this host a nix
+// symlink to ~/config/configs/herdr/config.toml). "" when HOME is unset —
+// callers fall back to defaults.
+pub fn default_path() -> str needs { std.sys.Env } {
+    let home = std.os.env("HOME") ?? ""
+    if home.is_empty() { "" } else { "${home}/.config/herdr/config.toml" }
+}
+
+// --- Typed accessors (first match wins; documented boundary) ---------------
+
+priv fn get_str(cfg: ParsedConfig, path: str, default: str) -> str {
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == path {
+            match entry.value {
+                .Str(s) => return s.clone(),
+                _ => return default.clone()
+            }
+        }
+    }
+    default.clone()
+}
+
+priv fn get_int(cfg: ParsedConfig, path: str, default: i64) -> i64 {
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == path {
+            match entry.value {
+                .Int(v) => return v,
+                _ => return default
+            }
+        }
+    }
+    default
+}
+
+priv fn get_bool(cfg: ParsedConfig, path: str, default: bool) -> bool {
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == path {
+            match entry.value {
+                .Bool(v) => return v,
+                _ => return default
+            }
+        }
+    }
+    default
+}
+
+priv fn get_str_matrix(cfg: ParsedConfig, path: str) -> Vec<Vec<str>> {
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == path {
+            match entry.value {
+                .StrMatrix(m) => return m.clone(),
+                _ => return Vec.new()
+            }
+        }
+    }
+    Vec.new()
+}
+
+// --- herdr defaults + BindingConfig normalization ---------------------------
+
+// The herdr-src default key table (src/config/model.rs
+// KeysConfig::default + DEFAULT_PREFIX), verbatim for the fields the
+// client parses. venule's action mapping (keymaps, row 9) decides which
+// of these become client actions; the rest are recognized-and-reported.
+pub fn default_keybinds() -> Vec<(str, str)> {
+    let v: Vec<(str, str)> = Vec.new()
+    v.push(("prefix", "ctrl+b"))
+    v.push(("help", "prefix+?"))
+    v.push(("settings", "prefix+s"))
+    v.push(("new_workspace", "prefix+shift+n"))
+    v.push(("new_worktree", "prefix+shift+g"))
+    v.push(("rename_workspace", "prefix+shift+w"))
+    v.push(("close_workspace", "prefix+shift+d"))
+    v.push(("workspace_picker", "prefix+w"))
+    v.push(("goto", "prefix+g"))
+    v.push(("navigate_workspace_up", "up"))
+    v.push(("navigate_workspace_down", "down"))
+    v.push(("navigate_pane_left", "h"))
+    v.push(("navigate_pane_down", "j"))
+    v.push(("navigate_pane_up", "k"))
+    v.push(("navigate_pane_right", "l"))
+    v.push(("detach", "prefix+q"))
+    v.push(("reload_config", "prefix+shift+r"))
+    v.push(("open_notification_target", "prefix+o"))
+    v.push(("new_tab", "prefix+c"))
+    v.push(("rename_tab", "prefix+shift+t"))
+    v.push(("previous_tab", "prefix+p"))
+    v.push(("next_tab", "prefix+n"))
+    v.push(("switch_tab", "prefix+1..9"))
+    v.push(("close_tab", "prefix+shift+x"))
+    v.push(("rename_pane", "prefix+shift+p"))
+    v.push(("edit_scrollback", "prefix+e"))
+    v.push(("copy_mode", "prefix+["))
+    v.push(("focus_pane_left", "prefix+h"))
+    v.push(("focus_pane_down", "prefix+j"))
+    v.push(("focus_pane_up", "prefix+k"))
+    v.push(("focus_pane_right", "prefix+l"))
+    v.push(("swap_pane_left", "prefix+shift+h"))
+    v.push(("swap_pane_down", "prefix+shift+j"))
+    v.push(("swap_pane_up", "prefix+shift+k"))
+    v.push(("swap_pane_right", "prefix+shift+l"))
+    v.push(("cycle_pane_next", "prefix+tab"))
+    v.push(("cycle_pane_previous", "prefix+shift+tab"))
+    v.push(("split_vertical", "prefix+v"))
+    v.push(("split_horizontal", "prefix+minus"))
+    v.push(("close_pane", "prefix+x"))
+    v.push(("zoom", "prefix+z"))
+    v.push(("resize_mode", "prefix+r"))
+    v.push(("toggle_sidebar", "prefix+b"))
+    v
+}
+
+// [keys] overrides from a parsed config: field -> binding strings.
+// BindingConfig is untagged (string OR array); both normalize to
+// Vec<str>. An empty list (e.g. `goto = []`) means the field is
+// DISABLED — herdr parity: a user value replaces the default binding.
+// keys.prefix is included here (keymaps splits it out); nested keys.*
+// paths (keys.indexed.*) and the [[keys.command]] array-of-table are
+// excluded (commands are structured separately).
+pub fn keybind_overrides(cfg: ParsedConfig) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = Vec.new()
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        let path = entry.path.clone()
+        if !path.starts_with("keys.") { continue }
+        let field = path[5..].clone()
+        if field.is_empty() || field.contains(".") || field == "command" { continue }
+        match entry.value {
+            .Str(s) => {
+                let m: Vec<str> = Vec.new()
+                m.push(s.clone())
+                out.push((field.clone(), m))
+            }
+            .StrList(l) => out.push((field.clone(), l.clone())),
+            _ => ()
+        }
+    }
+    out
+}
+
+// --- Fixture tests (ACCEPTANCE row 10: representative TOML + errors) -------
+
+// A representative TOML mirroring the canonical ~/config/configs/herdr/
+// config.toml: comments, bool/int/str scalars, nested tables, the
+// multi-line string matrix, an empty string array, string-array and
+// string bindings, ranges, and a [[keys.command]] entry. ($$ is Blood's
+// literal dollar; the TOML text carries plain $host_load / $HERDR_BIN_PATH.)
+priv fn fixture_canonical() -> str {
+    let lines: Vec<str> = Vec.new()
+    lines.push("# Herdr configuration — managed by nix/home-manager.")
+    lines.push("onboarding = false")
+    lines.push("")
+    lines.push("[terminal]")
+    lines.push("default_shell = \"zsh\"")
+    lines.push("")
+    lines.push("[theme]")
+    lines.push("name = \"catppuccin\"")
+    lines.push("")
+    lines.push("[ui]")
+    lines.push("sidebar_min_width = 26")
+    lines.push("prompt_new_tab_name = false")
+    lines.push("")
+    lines.push("[ui.sidebar.spaces]")
+    lines.push("row_gap = 0")
+    lines.push("rows = [")
+    lines.push("  [\"$$host_load\"],")
+    lines.push("  [\"$$host_storage\"],")
+    lines.push("  [\"state_icon\", \"workspace\"],")
+    lines.push("  [\"branch\", \"git_status\"],")
+    lines.push("]")
+    lines.push("")
+    lines.push("[ui.toast]")
+    lines.push("delivery = \"system\"")
+    lines.push("")
+    lines.push("[keys]")
+    lines.push("prefix = \"ctrl+b\"")
+    lines.push("goto = []")
+    lines.push("next_agent = \"prefix+ctrl+j\"")
+    lines.push("previous_agent = \"prefix+ctrl+k\"")
+    lines.push("focus_agent = \"prefix+ctrl+alt+1..9\"")
+    lines.push("copy_mode = [\"prefix+[\", \"prefix+alt+[\", \"prefix+alt+8\"]")
+    lines.push("split_vertical = \"prefix+|\"")
+    lines.push("split_horizontal = \"prefix+-\"")
+    lines.push("reload_config = \"prefix+r\"")
+    lines.push("detach = \"prefix+d\"")
+    lines.push("")
+    lines.push("[[keys.command]]")
+    lines.push("key = \"prefix+g\"")
+    lines.push("type = \"shell\"")
+    lines.push("command = '\"$$HERDR_BIN_PATH\" plugin pane open --plugin herdr-omni --entrypoint picker'")
+    lines.push("description = \"Open Herdr Omni\"")
+    std.text.join(lines, "\n")
+}
+
+test "parse a representative config mirrors the canonical herdr config.toml" {
+    provide { std.sys.SystemStdio } {
+        let cfg = match parse(fixture_canonical()) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+    // Scalars across tables.
+    assert get_bool(cfg, "onboarding", true) == false
+    assert get_str(cfg, "terminal.default_shell", "") == "zsh"
+    assert get_str(cfg, "theme.name", "") == "catppuccin"
+    assert get_int(cfg, "ui.sidebar_min_width", 0) == 26
+    assert get_bool(cfg, "ui.prompt_new_tab_name", true) == false
+    assert get_int(cfg, "ui.sidebar.spaces.row_gap", -1) == 0
+    assert get_str(cfg, "ui.toast.delivery", "") == "system"
+    // The multi-line string matrix (bracket continuation).
+    let rows = get_str_matrix(cfg, "ui.sidebar.spaces.rows")
+    assert rows.len() == 4
+    assert rows[0].len() == 1 && rows[0][0] == "$$host_load"
+    assert rows[2].len() == 2 && rows[2][0] == "state_icon" && rows[2][1] == "workspace"
+    // keys.prefix + BindingConfig normalization (string and array forms).
+    let ov = keybind_overrides(cfg)
+    assert has_override(ov, "prefix", "ctrl+b")
+    assert count_override(ov, "goto") == 1 && count_values(ov, "goto") == 0 // empty array -> present, disabled
+    assert has_override(ov, "copy_mode", "prefix+alt+8")
+    assert has_override(ov, "detach", "prefix+d")
+    assert has_override(ov, "reload_config", "prefix+r")
+    assert has_override(ov, "split_vertical", "prefix+|")
+    assert has_override(ov, "focus_agent", "prefix+ctrl+alt+1..9")
+    // Entry accounting: 8 non-keys + 10 keys overrides + 4 command fields
+    // = 22, each exactly once (arr-table entries are not double-pushed).
+    assert cfg.entries.len() == 22
+    // The [[keys.command]] entry is assembled into structure.
+    assert cfg.commands.len() == 1
+    let cb = cfg.commands[0]
+    assert cb.keys.len() == 1 && cb.keys[0] == "prefix+g"
+    assert cb.action_type == "shell"
+    assert cb.command.contains("herdr-omni")
+    assert cb.command.contains("$$HERDR_BIN_PATH")
+    assert cb.description == "Open Herdr Omni"
+    }
+}
+
+test "parse honors escapes, literal strings, ints and comments" {
+    provide { std.sys.SystemStdio } {
+        let src = "a = \"q\\\"w\\\\e\\n\\t\\r\"\nb = 'lit $$eral $ { \"x' # comment\n[c]\nd = -42\ne = true # trailing comment\nf = [\"x\", \"y\",] # trailing comma\n"
+        let cfg = match parse(src) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+    assert get_str(cfg, "a", "") == "q\"w\\e\n\t\r"
+    assert get_str(cfg, "b", "") == "lit $$eral $ { \"x"
+    assert get_int(cfg, "c.d", 0) == -42
+    assert get_bool(cfg, "c.e", false) == true
+    let f = get_str_list_fixture(cfg, "c.f")
+    assert f.len() == 2 && f[0] == "x" && f[1] == "y"
+    }
+}
+
+test "parse rejects the unsupported subset with line numbers" {
+    // Unterminated string.
+    let (l1, m1) = parse_err("x = \"abc\n")
+    assert l1 == 1 && m1.contains("unterminated string")
+    // Missing '='.
+    let (l2, m2) = parse_err("just a line\n")
+    assert l2 == 1 && m2.contains("key = value")
+    // Unsupported value (float).
+    let (l3, m3) = parse_err("a = 1\nb = 2.5\n")
+    assert l3 == 2 && m3.contains("unsupported value")
+    // Unterminated multi-line array.
+    let (l4, m4) = parse_err("rows = [\n  \"a\",\n")
+    assert l4 == 1 && m4.contains("unterminated array")
+    // Mixed-type array.
+    let (l5, m5) = parse_err("x = [\"a\", [\"b\"]]\n")
+    assert l5 == 1 && m5.contains("mixed-type")
+    // Non-string array element.
+    let (l6, m6) = parse_err("x = [1, 2]\n")
+    assert l6 == 1 && m6.contains("must be strings")
+    // Malformed table header.
+    let (l7, m7) = parse_err("[unclosed\n")
+    assert l7 == 1 && m7.contains("malformed")
+    // Unsupported escape.
+    let (l8, m8) = parse_err("x = \"a\\qb\"\n")
+    assert l8 == 1 && m8.contains("escape")
+}
+
+test "herdr default keybinds match herdr-src model.rs" {
+    let d = default_keybinds()
+    assert find_default(d, "prefix") == "ctrl+b"
+    assert find_default(d, "goto") == "prefix+g"
+    assert find_default(d, "rename_tab") == "prefix+shift+t"
+    assert find_default(d, "next_tab") == "prefix+n"
+    assert find_default(d, "previous_tab") == "prefix+p"
+    assert find_default(d, "toggle_sidebar") == "prefix+b"
+    assert find_default(d, "detach") == "prefix+q"
+    assert find_default(d, "reload_config") == "prefix+shift+r"
+    assert find_default(d, "switch_tab") == "prefix+1..9"
+    assert find_default(d, "copy_mode") == "prefix+["
+    assert find_default(d, "cycle_pane_next") == "prefix+tab"
+    assert find_default(d, "cycle_pane_previous") == "prefix+shift+tab"
+    assert find_default(d, "split_horizontal") == "prefix+minus"
+    assert find_default(d, "navigate_pane_left") == "h"
+    assert find_default(d, "focus_pane_left") == "prefix+h"
+    // The table is total for the client-parsed fields.
+    assert d.len() == 43
+}
+
+test "keybind_overrides normalizes BindingConfig string and array forms" {
+    provide { std.sys.SystemStdio } {
+        let src = "[keys]\nprev_str = \"prefix+x\"\nprev_list = [\"prefix+y\", \"prefix+z\"]\ndisabled = []\nnested.skip = \"prefix+w\"\nremote = \"ctrl+v\"\n"
+        let cfg = match parse(src) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+    let ov = keybind_overrides(cfg)
+    assert has_override(ov, "prev_str", "prefix+x")
+    assert has_override(ov, "prev_list", "prefix+z")
+    assert count_override(ov, "disabled") == 1 // present, empty -> disabled
+    assert count_values(ov, "disabled") == 0
+    // Dotted keys nest under keys.* (not a top-level field) and are
+    // skipped by the field scan; remote_image_paste is a String binding
+    // and normalizes like any other.
+    assert has_override(ov, "remote", "ctrl+v")
+    assert count_override(ov, "nested") == 0
+    }
+}
+
+// --- Test helpers (priv: used by the tests above only) ----------------------
+
+priv fn panic_cfg(e: ConfigError) -> client.config.ParsedConfig needs { std.sys.Stdio } {
+    match e {
+        .Parse { line, message } => {
+            std.sys.Stdio.eprintln("fixture parse failed at line ${line}: ${message}")
+            client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+        }
+    }
+}
+
+priv fn parse_err(src: str) -> (u64, str) {
+    match parse(src) {
+        .Ok(_) => (0, "expected a parse error"),
+        .Err(.Parse { line, message }) => (line, message)
+    }
+}
+
+priv fn has_override(ov: Vec<(str, Vec<str>)>, field: str, binding: str) -> bool {
+    for o in 0..ov.len() {
+        let (f, vals) = ov[o]
+        if f == field {
+            for v in 0..vals.len() {
+                if vals[v] == binding { return true }
+            }
+            return false
+        }
+    }
+    false
+}
+
+priv fn count_override(ov: Vec<(str, Vec<str>)>, field: str) -> u64 {
+    let n: u64 = 0
+    for o in 0..ov.len() {
+        let (f, _) = ov[o]
+        if f == field { n = n + 1 }
+    }
+    n
+}
+
+priv fn count_values(ov: Vec<(str, Vec<str>)>, field: str) -> u64 {
+    for o in 0..ov.len() {
+        let (f, vals) = ov[o]
+        if f == field { return vals.len() }
+    }
+    0
+}
+
+priv fn get_str_list_fixture(cfg: ParsedConfig, path: str) -> Vec<str> {
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == path {
+            match entry.value {
+                .StrList(l) => return l.clone(),
+                _ => return Vec.new()
+            }
+        }
+    }
+    Vec.new()
+}
+
+priv fn find_default(d: Vec<(str, str)>, field: str) -> str {
+    for x in 0..d.len() {
+        let (f, v) = d[x]
+        if f == field { return v.clone() }
+    }
+    "<missing>"
+}

@@ -57,7 +57,7 @@ pub fn frame(rows: u64, cols: u64, sel: u64, total: u64, input: FrameInput) -> s
     let status = if note_short.is_empty() {
         "q:quit s:view n/p:cycle · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
     } else {
-        "ERR ${note_short} · q:quit n/p · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
+        "${note_short} · q:quit n/p · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
     }
     if rows == 1 { return cell(status, cols, "─") }
     let title_short = cell(input.title, 30, "")
@@ -104,4 +104,76 @@ test "frame is a rows x cols bordered grid" {
     assert lines[1].ends_with("│")
     assert lines[1].contains("alpha")
     assert lines[2].contains("beta")
+}
+
+// ---------------------------------------------------------------------------
+// picker view (P3b row 12) — the omni-style picker frame. herdr's omni is a
+// server-side overlay; venule renders the picker as a dedicated view:
+// filter prompt on top, pre-formatted item lines (built by client.main:
+// cursor mark + "[i/n] pane_id · tab_id · title"), status hint at the
+// bottom. Same rows x cols invariant as frame().
+// ---------------------------------------------------------------------------
+
+pub fn picker_frame(filter: str, items: Vec<str>, rows: u64, cols: u64) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let prompt = "> ${filter}_"
+    if rows == 1 { return cell(prompt, cols, " ") }
+    let body: Vec<str> = Vec.new()
+    body.push(border_row("┌", "┐", "venule · omni", cols))
+    if rows >= 3 {
+        let inner = if cols >= 4 { cols - 3 } else { 0 }
+        let prow = ""
+        if cols >= 4 { prow.push("│ ") }
+        prow.push(cell(prompt, inner, " "))
+        if cols >= 4 { prow.push("│") }
+        body.push(prow)
+        let item_rows = rows - 3
+        for i in 0..item_rows {
+            let row = ""
+            if cols >= 4 { row.push("│ ") }
+            if i < items.len() { row.push(cell(items[i], inner, " ")) }
+            else { row.push(std.text.repeat(" ", inner)) }
+            if cols >= 4 { row.push("│") }
+            body.push(row)
+        }
+    }
+    body.push(border_row("└", "┘", "type to filter · enter select · esc cancel", cols))
+    std.text.join(body, "\r\n")
+}
+
+test "picker frame is a rows x cols panel with prompt and items" {
+    let items: Vec<str> = Vec.new()
+    items.push("▸ [1/2] w9:p42 · w9:t1 · bash")
+    items.push("  [2/2] w9:p43 · w9:t1 · zsh")
+    let f = picker_frame("p4", items, 6, 60)
+    let lines = f.split("\r\n")
+    assert lines.len() == 6
+    let ok = true
+    for l in lines {
+        let n: u64 = 0
+        for _ in l.chars() { n = n + 1 }
+        if n != 60 { ok = false }
+    }
+    assert ok
+    assert lines[0].starts_with("┌")
+    assert lines[0].contains("omni")
+    assert lines[1].starts_with("│")
+    assert lines[1].contains("> p4_")
+    assert lines[2].contains("w9:p42")
+    assert lines[3].contains("w9:p43")
+    assert lines[5].starts_with("└")
+    assert lines[5].contains("esc cancel")
+    // Empty filter + no items still yields the exact rows x cols shape.
+    let empty: Vec<str> = Vec.new()
+    let f2 = picker_frame("", empty, 6, 60)
+    assert f2.split("\r\n").len() == 6
+    assert f2.split("\r\n")[1].contains("> _")
+}
+
+test "picker frame degrades on tiny sizes" {
+    let items: Vec<str> = Vec.new()
+    items.push("x")
+    assert picker_frame("a", items, 1, 20) == cell("> a_", 20, " ")
+    assert picker_frame("a", items, 2, 20).split("\r\n").len() == 2
+    assert picker_frame("a", items, 0, 20) == ""
 }

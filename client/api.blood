@@ -142,3 +142,151 @@ pub fn workspace_list() -> Vec<WorkspaceRef> needs { std.sys.Unix, std.sys.Net }
     }
     out
 }
+
+// --- Tab lifecycle (P3b rows 9/11: new_tab/close_tab bindings + rename) ----
+//
+// Response shapes verified against herdr-src (src/api/schema/response.rs:
+// ResponseResult is serde-tagged "type" snake_case) and the live schema:
+//   tab.create -> {"type":"tab_created","tab":{...},"root_pane":{...}}
+//   tab.list   -> {"type":"tab_list","tabs":[...]}
+//   tab.get    -> {"type":"tab_info","tab":{...}}
+//   tab.rename / tab.close -> {"type":"ok"} (errors via check_error)
+// TabRenameParams {tab_id, label} — both required (herdr api schema).
+
+pub struct TabRef {
+    pub tab_id: str
+    pub label: str
+    pub focused: bool
+    pub pane_count: i64
+}
+
+// Minimal JSON string escaping for user-supplied labels (quotes, backslash
+// and the common controls). Labels typed in the rename prompt are printable
+// text; other control characters are not escaped (documented boundary).
+priv fn json_escape(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
+// tab.list -> every tab the server knows about (label verification).
+priv fn tab_list() -> Vec<TabRef> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let text = call("{\"id\":\"venule-tab-list\",\"method\":\"tab.list\",\"params\":{}}\n")?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let tabs = result.field("tabs")?
+    let out: Vec<TabRef> = Vec.new()
+    for _i in 0..4096 {
+        match tabs.next_elem()? {
+            .Some(t) => {
+                out.push(TabRef {
+                    tab_id: t.str_or("tab_id", "")?,
+                    label: t.str_or("label", "")?,
+                    focused: t.bool_or("focused", false)?,
+                    pane_count: t.i64_or("pane_count", 0)?
+                })
+            }
+            .None => break
+        }
+    }
+    out
+}
+
+// tab.create {label, focus} -> (tab_id, root pane_id). focus:false keeps
+// Lucas's focus (preservation rule); herdr defaults focus to false as well.
+// Failures propagate via the fails row (callers use ?? / ? — the P2 pattern).
+pub fn tab_create(label: str, focus: bool) -> (str, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let focus_json = if focus { "true" } else { "false" }
+    let label_json = json_escape(label)
+    let req = "{\"id\":\"venule-tab-create\",\"method\":\"tab.create\",\"params\":{\"label\":\"${label_json}\",\"focus\":${focus_json}}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let tab = result.field("tab")?
+    let tab_id = tab.str_or("tab_id", "")?
+    let root = result.field("root_pane")?
+    let pane_id = root.str_or("pane_id", "")?
+    (tab_id, pane_id)
+}
+
+// tab.rename {tab_id, label} — the row-11 rename flow's API call. true when
+// the server answered ok; transport/server failures use the fails row.
+pub fn tab_rename(tab_id: str, label: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let tab_json = json_escape(tab_id)
+    let label_json = json_escape(label)
+    let req = "{\"id\":\"venule-tab-rename\",\"method\":\"tab.rename\",\"params\":{\"tab_id\":\"${tab_json}\",\"label\":\"${label_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// tab.close {tab_id} — the row-9 close_tab binding + scratch cleanup.
+pub fn tab_close(tab_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let tab_json = json_escape(tab_id)
+    let req = "{\"id\":\"venule-tab-close\",\"method\":\"tab.close\",\"params\":{\"tab_id\":\"${tab_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// --- Live lifecycle test (ACCEPTANCE row 11 API proof; needs the running
+// server — the preservation rule holds: focus:false scratch, renamed,
+// closed, verified gone, counts match before/after).
+
+test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let before_pl = pane_list()?
+        let before_panes = before_pl.len()
+        let before_tl = tab_list()?
+        let before_tabs = before_tl.len()
+        let created = tab_create("venule-rename-probe", false)?
+        let tab_id = created.0.clone()
+        std.sys.Stdio.eprintln("scratch tab created: ${tab_id} pane ${created.1}")
+        let renamed = tab_rename(tab_id, "venule-renamed-by-venule")?
+        assert renamed
+        let after = tab_list()?
+        let found = "<missing>"
+        for t in 0..after.len() {
+            if after[t].tab_id == tab_id { found = after[t].label.clone() }
+        }
+        assert found == "venule-renamed-by-venule"
+        let closed = tab_close(tab_id)?
+        assert closed
+        let final_tl = tab_list()?
+        let still = false
+        for t in 0..final_tl.len() {
+            if final_tl[t].tab_id == tab_id { still = true }
+        }
+        assert !still
+        assert final_tl.len() == before_tabs
+        let final_pl = pane_list()?
+        assert final_pl.len() == before_panes
+        std.sys.Stdio.eprintln("scratch tab renamed, closed and verified gone")
+    }
+}
+
+// --- json_escape fixture (no server needed) --------------------------------
+
+test "json_escape escapes the rename-label hazards" {
+    assert json_escape("plain") == "plain"
+    assert json_escape("say \"hi\"") == "say \\\"hi\\\""
+    assert json_escape("back\\slash") == "back\\\\slash"
+    assert json_escape("tab\there") == "tab\\there"
+    assert json_escape("new\nline") == "new\\nline"
+    assert json_escape("é fine") == "é fine"
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "client"
+    entry: "client.main"
+    ffi: Ffi {
+        symbols: ["std_unix_*", "std_net_*", "venule_term_*"]
+        common: Link { c_sources: ["host_term.c"] }
+    }
+}

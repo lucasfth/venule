@@ -1,0 +1,35 @@
+namespace client.host
+
+// ---------------------------------------------------------------------------
+// host/terminal — the host-terminal side of venule (P2).
+//
+// The C shim (host_term.c) provides what Blood 0.0.25's stdlib lacks: raw
+// mode, SIGWINCH resize flag, non-blocking key poll, size query, unbuffered
+// writes. The service is provided at main/test only (effect layers live at
+// the root — PROGRESS.md "Blood implementation notes").
+// ---------------------------------------------------------------------------
+
+pub extern service HostTerm {
+    fn term_init() -> i32 = "venule_term_init"
+    fn term_restore() -> i32 = "venule_term_restore"
+    fn term_poll_key(mut buf: [u8], timeout_ms: i32) -> i32 = "venule_term_poll_key"
+    fn term_resize_check() -> i32 = "venule_term_resize_check"
+    fn term_size() -> i64 = "venule_term_size"
+    fn term_write(data: [u8]) -> i32 = "venule_term_write"
+}
+
+// Terminal size as (rows, cols); 24x80 fallback when the ioctl fails.
+pub fn size_rows_cols() -> (u64, u64) needs { HostTerm } {
+    let v: i64 = HostTerm.term_size()
+    if v < 0 {
+        (24u64, 80u64)
+    } else {
+        ((v / 4294967296).to_u64(), (v % 4294967296).to_u64())
+    }
+}
+
+// Write raw bytes to stdout (the render path); returns bytes written.
+pub fn write(s: str) -> i64 needs { HostTerm } {
+    let n = HostTerm.term_write(std.bytes.of_str(s))
+    if n < 0 { -1 } else { n.to_i64() }
+}

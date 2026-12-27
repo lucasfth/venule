@@ -1,0 +1,34 @@
+┌─ venule · w6:pG · [2/8] · lucasfreytorreshanson@lucas-ma ──────────────────────────────────────────────────┐
+│ ➜ home    main ✘  [WARN] - (starship::utils): Executing command "/Users/lucasfreytorreshans            │
+│ on/.nix-profile/bin/git" timed out.                                                                        │
+│ [WARN] - (starship::utils): You can set command_timeout in your config to a higher value to all            │
+│ ow longer-running commands to keep executing.                                                              │
+│ ➜ home    main ✘                                                                                       │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+│                                                                                                            │
+└─ q:quit n/p:cycle · [2/8] w6:pG · 110x34 ──────────────────────────────────────────────────────────────────┘

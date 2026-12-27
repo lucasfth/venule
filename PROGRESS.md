@@ -5,6 +5,53 @@
 Supersedes the earlier "Not implemented / not passed" sections, which described
 an interrupted first worker run. This document records verified results only.
 
+
+## P2 status — client runtime implemented and proven, 2026-12-27
+
+The Blood client runtime (`client/`) is implemented; ACCEPTANCE rows 1–5 are
+proven against the live server (see ACCEPTANCE.md "P2 evidence" and
+`evidence/`). The client is read-only (pane.list + pane.read), so the
+preservation rule is verified by before/after inventory: 8 panes, identical
+pane_id sets, focus preserved (w9:p1Q), zero leaks.
+
+Modules delivered (per ARCHITECTURE.md):
+
+- `client/api.blood` — api/client: connect→send→recv→close per call (the
+  herdr-probe api() pattern verbatim), typed `std.json.Cursor` parsing with
+  owned-value extraction, envelope + server-error handling.
+- `client/host_term.c` + `client/host.blood` — host/terminal: raw mode
+  (tcgetattr/cfmakeraw/tcsetattr + restore), SIGWINCH resize flag,
+  non-blocking key poll, TIOCGWINSZ size query, unbuffered writes. Adapted
+  from terminal-probe's pty_probe.c WITHOUT the inner PTY/shell (the server
+  holds the real PTYs; venule renders server pane screens to the host tty).
+- `client/render.blood` — renderer: bordered cell grid from pane.read
+  (top border + title, side-bordered content rows, bottom border + status
+  line). CRLF row separator; best-effort codepoint width (P3 adds
+  display-width handling for CJK/emoji).
+- `client/main.blood` — attach runtime + minimal ui: pane selection (CLI arg
+  pane_id or 1-based index, else the first pane; n/p cycle), 10Hz redraw,
+  q/Ctrl+C quit (exit 0), SIGWINCH clear+re-render, alternate screen +
+  defer-based cleanup on every exit path. No sidebar/keymaps/config yet (P3).
+- `client/term_check.blood` — dev harness main proving raw mode + quit key +
+  resize flag under a PTY (step-b verification).
+
+New Blood 0.0.25 gaps found and worked around:
+
+- C-style octal escapes do not parse (`"\033"` is NUL + "33"); use `"\x1b"`.
+- Package file names must match the namespace's last segment
+  (`term_check.blood` <-> `client.term_check`), else "expected exactly one
+  build entry".
+- `std.json.Cursor` borrows its response buffer: parse-and-extract within one
+  function scope; never return a Cursor across a function boundary.
+- Full-width lines + bare LF hit the terminal's deferred-wrap (LF preserves
+  the column), so each line started at the previous line's end column; join
+  frame rows with CRLF (verified with a minimal xterm-model emulator).
+
+Tooling: `harness/pty_harness.py` (staged PTY run: feed keys after render,
+alarm guard, TIOCSWINSZ+SIGWINCH resize, `--raw` capture) and
+`harness/render_capture.py` (replay raw PTY bytes into cell grids, emit
+distinct frames + manifest for readable evidence).
+
 ## Toolchain
 
 - Blood 0.0.25 (store vintage #e480e909), installed by the upstream installer
@@ -136,7 +183,11 @@ connect → send → recv → close.
 ## Residual blockers
 
 - **P0: none.** Both probes passed with evidence.
-- Carried into P2 design: real-terminal SIGWINCH path, Unicode/TOML
-  verification, concurrent polling strategy.
+- **P2: none.** Runtime implemented and proven (see P2 status above). The
+  real-terminal SIGWINCH path and the polling strategy (10Hz redraw) are
+  verified; the client is read-only and the preservation rule is proven.
+- Carried into P3: display-width handling for CJK/emoji (codepoint-width
+  best-effort today), TOML parsing (config.toml parity), Unicode edge
+  cases, and the agent sidebar / keymaps / config (rows 6–12).
 - Pre-alpha caveat: Blood 0.0.25 API drift is real (`let mut` removed
   mid-project); pin the toolchain and rerun the probes on upgrade.

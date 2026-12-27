@@ -1,0 +1,42 @@
+namespace client.term_check
+
+// Dev harness main (P2 step b): verify the host_term shim end to end —
+// raw mode on, SIGWINCH resize flag, non-blocking key poll, restore on exit.
+// Quit with 'q' (no Enter required — proves raw mode) or Ctrl+C.
+// Exit codes: 0 quit key seen, 1 no quit within the 10s budget, 2 init failed.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { client.host.HostTerm } {
+        let rc = client.host.HostTerm.term_init()
+        if rc != 0 {
+            std.sys.Stdio.eprintln("term_check: term_init rc=${rc} (a tty is required)")
+            return 2
+        }
+        let (rows0, cols0) = client.host.size_rows_cols()
+        std.sys.Stdio.eprintln("term_check: raw mode on at ${cols0}x${rows0}")
+        client.host.write("\x1b[2J\x1b[Hvenule term-check — press q to quit\n")
+        let key_buf: Vec<u8> = Vec.filled(256, 0)
+        let quit = false
+        for _tick in 0..100 {
+            if client.host.HostTerm.term_resize_check() != 0 {
+                let (r, c) = client.host.size_rows_cols()
+                std.sys.Stdio.eprintln("term_check: resize handled ${c}x${r}")
+            }
+            let n = client.host.HostTerm.term_poll_key(mut key_buf, 100)
+            if n > 0 {
+                for b in key_buf.slice(0, n.to_u64()) {
+                    if b == 113 { quit = true } // 'q'
+                    if b == 3 { quit = true } // Ctrl+C (raw mode delivers 0x03)
+                }
+            }
+            if quit { break }
+        }
+        client.host.HostTerm.term_restore()
+        client.host.write("\r\n")
+        if quit {
+            std.sys.Stdio.eprintln("term_check: quit key seen; terminal restored")
+            return 0
+        }
+        std.sys.Stdio.eprintln("term_check: no quit key within 10s")
+        return 1
+    }
+}

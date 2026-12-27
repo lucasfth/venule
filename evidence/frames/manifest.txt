@@ -1,0 +1,5 @@
+attach-01-80x24.txt sel=[1/8] size=80x24
+attach-02-80x24.txt sel=[2/8] size=80x24
+attach-03-80x24.txt sel=[3/8] size=80x24
+attach-04-80x24.txt sel=[2/8] size=80x24
+attach-05-110x34.txt sel=[2/8] size=110x34

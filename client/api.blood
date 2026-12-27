@@ -1,0 +1,86 @@
+namespace client.api
+
+// ---------------------------------------------------------------------------
+// api/client — venule's herdr API client (P2).
+//
+// Protocol contract (verified live in Phase 0, see PROGRESS.md "Probe B"):
+//   - newline-delimited JSON over ~/.config/herdr/herdr.sock
+//   - ONE request per connection: the server closes after each response,
+//     so every call reconnects (connect -> send -> recv -> close)
+//   - requests MUST be "\n"-terminated
+//   - success envelope {"id":...,"result":{...}}; failure
+//     {"id":...,"error":{"code":...,"message":...}}
+//   - pane_id / tab_id are strings like "w9:p4D" / "w9:tS"
+//
+// Ownership note: std.json.Cursor borrows the response buffer, so cursors
+// never cross a function boundary; every public fn owns the full pipeline
+// locally and returns owned str/Vec values.
+// ---------------------------------------------------------------------------
+
+pub enum ApiError {
+    Server { code: str, message: str }
+}
+
+// Raw transport: one request, one connection. Reuses the herdr-probe api()
+// pattern verbatim (PROGRESS.md: recv_upto returns available data once the
+// server closes; a single call suffices for responses under the buffer size).
+fn call(request: str) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd: std.os.Fd = std.sys.Unix.connect("/Users/lucasfreytorreshanson/.config/herdr/herdr.sock")?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(request))?
+    let bytes = std.bytes.Bytes.new()
+    let _: u64 = std.sys.Net.recv_upto(fd, mut bytes, 262144)?
+    bytes.to_str()?
+}
+
+// Fail with .Server when the envelope carries {"error":{code,message}}.
+fn check_error(cursor: std.json.Cursor) fails { std.json.Bad, client.api.ApiError } {
+    if cursor.get_field("error")? is .Some(err) {
+        fail .Server { code: err.str_or("code", "?")?, message: err.str_or("message", "?")? }
+    }
+}
+
+pub struct PaneRef {
+    pub pane_id: str
+    pub tab_id: str
+    pub title: str
+    pub focused: bool
+}
+
+// pane.list -> every pane the server knows about, in server order.
+pub fn pane_list() -> Vec<PaneRef> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let text = call("{\"id\":\"venule-list\",\"method\":\"pane.list\",\"params\":{}}\n")?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let panes = result.field("panes")?
+    let out: Vec<PaneRef> = Vec.new()
+    // Bounded iteration; .None ends the array (no sleep/poll API needed).
+    for _i in 0..4096 {
+        match panes.next_elem()? {
+            .Some(p) => {
+                out.push(PaneRef {
+                    pane_id: p.str_or("pane_id", "")?,
+                    tab_id: p.str_or("tab_id", "")?,
+                    title: p.str_or("terminal_title_stripped", "")?,
+                    focused: p.bool_or("focused", false)?
+                })
+            }
+            .None => break
+        }
+    }
+    out
+}
+
+// pane.read source=visible -> the pane's current screen text.
+pub fn pane_read(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let req = "{\"id\":\"venule-read\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"visible\",\"format\":\"text\",\"lines\":${lines},\"strip_ansi\":true}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let read = result.field("read")?
+    read.str_or("text", "")?
+}

@@ -1,0 +1,105 @@
+namespace client
+
+// ---------------------------------------------------------------------------
+// client.main — venule P2 attach runtime.
+//
+// pane.list -> select a pane (CLI arg: pane_id or 1-based index, else the
+// first pane) -> render its screen (pane.read source=visible) as a bordered
+// cell grid -> periodic redraw -> quit key exits cleanly with code 0 ->
+// SIGWINCH re-renders at the new size.
+//
+// Selection (documented choice): an optional CLI argument picks the initial
+// pane — an exact pane_id ("w6:p1") or a 1-based index ("3"); with no
+// argument the first pane is selected. n/p cycle next/previous.
+//
+// Key map (P2 minimal; Ctrl+B tables, keymaps and config are P3):
+//   q or Ctrl+C  quit          n  next pane          p  previous pane
+//
+// Exit codes: 0 quit; 2 host terminal init failed (not a tty); 3 no panes.
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv } {
+        let rc = client.host.HostTerm.term_init()
+        if rc != 0 {
+            std.sys.Stdio.eprintln("venule: host terminal init failed (rc ${rc}; a tty is required)")
+            return 2
+        }
+        // Cleanup runs on every exit path (return, ?, fail, break).
+        defer client.host.HostTerm.term_restore()
+        defer client.host.write("\x1b[?25h\x1b[?1049l\x1b[0m")
+        // Alternate screen, hide cursor, clear, home.
+        client.host.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
+
+        let panes = client.api.pane_list() ?? Vec.new()
+        if panes.len() == 0 {
+            std.sys.Stdio.eprintln("venule: no panes to attach to (pane.list failed or the server has none)")
+            return 3
+        }
+        let total = panes.len()
+        let sel = initial_selection(panes)
+        let (rows, cols) = client.host.size_rows_cols()
+
+        // Initial render so the grid appears immediately.
+        render_once(panes, sel, rows, cols)
+
+        let key_buf: Vec<u8> = Vec.filled(256, 0)
+        let quit = false
+        let need_clear = false
+        loop {
+            // SIGWINCH -> re-query size; clear+redraw only if it changed.
+            if client.host.HostTerm.term_resize_check() != 0 {
+                let (r, c) = client.host.size_rows_cols()
+                if r != rows || c != cols {
+                    rows = r
+                    cols = c
+                    need_clear = true
+                }
+            }
+            // Non-blocking key poll; the 100ms timeout doubles as the tick.
+            let n = client.host.HostTerm.term_poll_key(mut key_buf, 100)
+            if n > 0 {
+                let keys = key_buf.slice(0, n.to_u64())
+                for b in keys {
+                    if b == 113 { quit = true } // q
+                    if b == 3 { quit = true } // Ctrl+C (raw mode delivers 0x03)
+                    if b == 110 { sel = (sel + 1) % total } // n -> next
+                    if b == 112 { sel = if sel == 0 { total - 1 } else { sel - 1 } } // p -> prev
+                }
+            }
+            if quit { break }
+            if need_clear {
+                client.host.write("\x1b[2J")
+                need_clear = false
+            }
+            render_once(panes, sel, rows, cols)
+        }
+        return 0
+    }
+}
+
+// Pick the initial pane: CLI arg pane_id or 1-based index, else the first.
+fn initial_selection(panes: Vec<client.api.PaneRef>) -> u64 needs { std.sys.Env } {
+    let argv = std.os.args()
+    if argv.len() > 0 {
+        let arg = argv[0]
+        for i in 0..panes.len() {
+            if panes[i].pane_id == arg { return i }
+        }
+        let n = std.num.parse_u64(arg) ?? 0
+        if n >= 1 && n <= panes.len() { return n - 1 }
+    }
+    0
+}
+
+// Read the selected pane's screen and write one home + overwrite frame.
+fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+    let pane = panes[sel]
+    let screen = client.api.pane_read(pane.pane_id, rows) ?? ""
+    let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: "" }
+    let frame = client.render.frame(rows, cols, sel, panes.len(), input)
+    let out = ""
+    out.push("\x1b[H")
+    out.push(frame)
+    let _: i64 = client.host.write(out)
+}

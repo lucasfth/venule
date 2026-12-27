@@ -1,0 +1,106 @@
+namespace client.render
+
+// ---------------------------------------------------------------------------
+// renderer — builds venule's host-terminal frame from a pane screen (P2).
+//
+// Layout (rows x cols):
+//   row 0              top border:      ┌─ <title> ────────┐
+//   rows 1 .. rows-2   content:         │ <screen line>    │  (rows-2 rows)
+//   row  rows-1        bottom + status: └─ <status> ──────┘
+//
+// Every row is exactly `cols` codepoints wide, so \x1b[H home + overwrite
+// leaves no artifacts and a resize just rebuilds at the new size. Width is
+// best-effort: one codepoint counts as one column — exact for ASCII and
+// box-drawing (width 1 in Western terminals); CJK/emoji misalign until the
+// P3 cell grid lands display-width handling.
+// ---------------------------------------------------------------------------
+
+// The first `width` codepoints of s, pad-filled to exactly width codepoints.
+fn cell(s: str, width: u64, pad: str) -> str {
+    let out = ""
+    let count = 0
+    for c in s.chars() {
+        if count >= width { break }
+        std.text.push_scalar(mut out, c)
+        count = count + 1
+    }
+    if count < width { out.push(std.text.repeat(pad, width - count)) }
+    out
+}
+
+// "┌─ label ─────┐" / "└─ label ─────┘": label first (truncated to fit),
+// filler to the right; exactly cols wide.
+fn border_row(open: str, close: str, label: str, cols: u64) -> str {
+    if cols < 6 { return std.text.repeat("─", cols) }
+    let head = ""
+    head.push(open)
+    head.push("─ ")
+    head.push(label)
+    head.push(" ")
+    let out = cell(head, cols - 1, "─")
+    out.push(close)
+    out
+}
+
+pub struct FrameInput {
+    pub pane_id: str
+    pub title: str
+    pub screen: str
+    pub note: str
+}
+
+pub fn frame(rows: u64, cols: u64, sel: u64, total: u64, input: FrameInput) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let idx = sel + 1
+    let note_short = cell(input.note, 40, "")
+    let status = if note_short.is_empty() {
+        "q:quit n/p:cycle · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
+    } else {
+        "ERR ${note_short} · q:quit n/p · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
+    }
+    if rows == 1 { return cell(status, cols, "─") }
+    let title_short = cell(input.title, 30, "")
+    let title_label = "venule · ${input.pane_id} · [${idx}/${total}] · ${title_short}"
+    let content_rows = if rows >= 3 { rows - 2 } else { 0 }
+    let inner_w = if cols >= 4 { cols - 2 } else { cols }
+    let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
+    let lines = input.screen.lines()
+    let body: Vec<str> = Vec.new()
+    body.push(border_row("┌", "┐", title_label, cols))
+    for i in 0..content_rows {
+        let row = ""
+        if cols >= 4 { row.push("│ ") }
+        if i < lines.len() {
+            row.push(cell(lines[i], content_w, " "))
+        } else {
+            row.push(std.text.repeat(" ", content_w))
+        }
+        if cols >= 4 { row.push("│") }
+        body.push(row)
+    }
+    body.push(border_row("└", "┘", status, cols))
+    std.text.join(body, "\r\n")
+}
+
+test "frame is a rows x cols bordered grid" {
+    let f = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "" })
+    let lines = f.split("\r\n")
+    assert lines.len() == 6
+    let ok = true
+    for l in lines {
+        let n: u64 = 0
+        for _ in l.chars() { n = n + 1 }
+        if n != 60 { ok = false }
+    }
+    assert ok
+    assert lines[0].starts_with("┌")
+    assert lines[0].ends_with("┐")
+    assert lines[5].starts_with("└")
+    assert lines[5].ends_with("┘")
+    assert lines[5].contains("[2/4]")
+    assert lines[5].contains("60x6")
+    assert lines[1].starts_with("│")
+    assert lines[1].ends_with("│")
+    assert lines[1].contains("alpha")
+    assert lines[2].contains("beta")
+}

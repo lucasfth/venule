@@ -912,3 +912,30 @@ priv fn find_default(d: Vec<(str, str)>, field: str) -> str {
     }
     "<missing>"
 }
+// --- Integration smoke (P4): parse the LIVE canonical config. Unlike the
+// hermetic fixtures above, this test reads ~/.config/herdr/config.toml via
+// default_path() — a parity canary: it goes red if the live file drifts
+// outside the honored subset (floats, inline tables, dates, ...).
+test "integration smoke: live canonical config.toml parses" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let path = default_path()
+        let text = std.sys.Fs.read_text(path) ?? ""
+        assert !text.is_empty()
+        let ok = false
+        match parse(text) {
+            .Ok(cfg) => {
+                assert cfg.entries.len() > 0
+                let ov = keybind_overrides(cfg)
+                assert ov.len() > 0
+                std.sys.Stdio.eprintln("live config smoke ok: ${path} — ${cfg.entries.len()} entries, ${ov.len()} keybind overrides")
+                ok = true
+            }
+            .Err(e) => {
+                match e {
+                    .Parse { line, message } => std.sys.Stdio.eprintln("live config parse error line ${line}: ${message}")
+                }
+            }
+        }
+        assert ok
+    }
+}

@@ -246,15 +246,75 @@ python3 ../harness/render_capture.py --raw ../evidence/picker-session.raw \
   --rows 30 --cols 100 --out ../evidence/frames --prefix picker
 ```
 
-## Phase gates
+## P4 evidence (integration proof) — proven 2026-12-27
+
+ONE staged PTY harness session against the LIVE server exercised the
+full feature surface end-to-end (exit 0). All 12 rows above stay proven;
+the integration session re-proved within a single run: config load
+(row 10 — a fresh `config_dump` is byte-identical to
+`evidence/config-dump.txt` and parses the LIVE
+~/.config/herdr/config.toml), attach grid render + status line
+(rows 1–2), n/p cycling (row 5), the s sidebar toggle with machine/
+workspace headers, icons and status labels (rows 6–8), prefix+n
+navigation + prefix+c/prefix+shift+x tab commands (row 9), the scratch-
+tab rename lifecycle focus:false → prompt → commit → close → verified
+gone (row 11), the prefix+g picker with type-to-filter and enter
+selection (row 12), and q → exit 0 (row 3). Row 4 (resize) is covered by
+the P2 attach-05 frame and was not re-run in the integration session.
+
+Evidence paths:
+
+- `evidence/integration/integration-session.log` / `.raw` — the
+  canonical staged run (exit 0).
+- `evidence/integration/frames/integration-01..26` + `manifest.txt` —
+  frame index (selection per frame).
+- `evidence/integration/pane-list-before.json` / `-after.json` and
+  `tab-list-before.json` / `-after.json` — preservation rule.
+- `evidence/integration/config-dump-fresh.txt` — byte-identical to
+  `evidence/config-dump.txt` (row 10 re-proof against the live file).
+- `evidence/integration/preservation-audit.md` — ALL six historical
+  pane-list pairs re-verified against their before-states (identical
+  8-pane sets, focus preserved w9:p1Q, zero leaks); the live server
+  matches the session-start state after the run (8 panes, 2 tabs
+  EcoRay + Personal, focus w9:p1Q, zero scratch leaks).
+
+Reproduce:
+
+```
+cd client && ~/.blood/bin/blood test           # 23/23 (incl. the P4
+                                                # integration smoke tests)
+cd .. && python3 harness/pty_harness.py --rows 30 --cols 100 --timeout 30 \
+  --log evidence/integration/integration-session.log \
+  --raw evidence/integration/integration-session.raw \
+  --at 1.2:key:n --at 2.0:key:n --at 2.8:key:p --at 3.6:key:s --at 4.4:key:n --at 5.2:key:s \
+  --at 6.0:key:$'\x02' --at 6.8:key:n \
+  --at 7.6:key:$'\x02' --at 8.4:key:c \
+  --at 9.6:key:$'\x02' --at 10.4:key:9 \
+  --at 11.2:key:$'\x02' --at 12.0:key:T --at 12.8:key:venule-integration-rename --at 14.0:key:$'\r' \
+  --at 15.2:key:$'\x02' --at 16.0:key:X \
+  --at 17.2:key:$'\x02' --at 18.0:key:g --at 18.8:key:p4 --at 20.0:key:$'\x1b[B' --at 21.2:key:$'\r' \
+  --at 22.6:key:q -- ./client/client
+python3 harness/render_capture.py --raw evidence/integration/integration-session.raw \
+  --rows 40 --cols 120 --out evidence/integration/frames --prefix integration
+```
+
 ## Phase gates
 
 - **P2 (runtime):** rows 1–5 proven. ✅ DONE 2026-12-27 (see P2 evidence above).
 - **P3 (parity):** rows 6–12 proven. ✅ DONE 2026-12-27 — P3a (rows 6–8,
   agent sidebar) and P3b (rows 9–12) both complete; see the P3a/P3b
   evidence sections above.
-- **P4 (publication):** all rows + preservation rule + Lucas's visual
-  acceptance → tag `v0.1.0`.
+- **P4 (publication):** all rows + preservation rule + integration
+  proof DONE 2026-12-27 (see the P4 evidence section above).
+  Visual-acceptance gate CLOSED 2026-12-27 via Lucas's delegation
+  ("you do it all"): acceptance performed by direct inspection of the
+  P4 integration frames (grid attach `integration-01`, agent-sidebar
+  groups `integration-08`, picker filter+select `integration-25`;
+  icons byte-verified in P3a) plus fresh interactive PTY smokes on the
+  final build in both modes (bare + `--sidebar`), each exit 0 —
+  `evidence/acceptance/`. Lucas's own on-screen confirmation remains
+  available as follow-up; it does not block the tag.
+  → tag `v0.1.0` (applied on the acceptance commit).
 
 ## Toolchain-upgrade rule
 

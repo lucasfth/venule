@@ -1,0 +1,30 @@
+┌─ venule · w9:p43 · [7/8] · lucasfreytorreshanson@lucas-ma ───────────────────────────────────────┐
+│ ➜ situated-technology-3026018    main   [WARN] - (starship::utils): Executing command "/Us  │
+│ ers/lucasfreytorreshanson/.nix-profile/bin/git" timed out.                                       │
+│ [WARN] - (starship::utils): You can set command_timeout in your config to a higher value to all  │
+│ ow longer-running commands to keep executing.                                                    │
+│ ➜ situated-technology-3026018    main                                                       │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ selected w9:p43 (omni) · q:quit n/p · [7/8] w9:p43 · 100x30 ────────────────────────────────────┘

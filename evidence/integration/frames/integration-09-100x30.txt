@@ -1,0 +1,30 @@
+┌─ venule · w6:pB · [3/8] · lucasfreytorreshanson@lucas-ma ────────────────────────────────────────┐
+│ ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCm0tfbi3Pr50enp0IwqsNYURmamltgGivQY84poon96bMt4ckKSgSYAHc  │
+│ jCLUYWYLZkCgiX3eHQys1+rM0Yc7n/uov02NX4VQy7lDpToMXJ4tXRl7N/hpUeYKwPBJYlzwmJigmpWEhleAr+OVqcS+yNx  │
+│ ZPmPTAWxKmgQqyUFiMlAtO62t2K6Jlw9bOCIBPQW3MWu7iAQzMhC7Q33o+bW7EG7IRT8ehd01qtBNcqbI9xVq1jECJLq/5D  │
+│ FrgEc41m9QJu1bJCYPlt9NDy6IhtOGVts/xqdx7t0Q00YZ60GBThKbA2s/XH1OQAGtKMF+3MWb7Nv6vKvnAlUnkKi+XjHFH  │
+│ iu6nGh2KINkPNqywjfapFWNmBNf8jU+2ZU542IJj2ESdS6unsqYV6Oel7ZT+W0KwYgvYenqIhECbbKGgap0hh9zib5Tr5tt  │
+│ DRBqE567aglwwpWbWwtXyyrug1dT922d8H393SxC6j2txR5DJUixS4S+7o9s53s5aGu95ohIQQZ+2J5T3/hZ9451sFAAirN  │
+│ O2W0ArNYviC+kc5FWcCaNC/HxYBSeLsJ0ncyB67SLrO4TTSwc8y1ma1zIDc6lksMXIOMldbSDTz4sth+gdr9aV+qw+MoKlF  │
+│ 0Not7L1cN1Rx7oH/krhQEnS8ohB0l+q9zeEf58zTD+vaamAkRMLWaLQgw==                                      │
+│ ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCy7ps8dpa73rMKVozjaj+zLjd0jIrulF9pvw3jQhZeB7dVqUNuDdoFref  │
+│ UF8svzu4MvyymZCISlBb6E0WHgMkCeYgofRMsAWyBStNLpjEezadgeSxOwxvzJdLvx5W2uiPWKolqX1ftlQcvVfHmf6rYAZ  │
+│ Xsvwm2adJtMFXXUdvErhhFWMzf5RdV7rNns+9u9KDa2mbUgWZ3EZFjgQw0kKPHBu0jrq4U/NgI5CGAUBcMq2fYkNEEJamFF  │
+│ hPpR9EnxwU2RiJPi2Jn/l5GgYOBbHvhad5rNC4ZNW78nyGfeEcTb0cBqcIo6hnrLxnKQ+MCiZQB1d9VfuS4h12FqxK5syRP  │
+│ 6mayIU8SGLT3ikCXHbxZ9jwWnbkR0UcX3LnLg8vNxzH4JKUmgDPW01gCEx44DsGzM4hNhTUGX+sXQ3W11+aGH7YktqbmtT6  │
+│ S6pkOOKxezrtQxTshTiApAm6IbamLOgPUDtw6QUjbr8d0m8mwJem8p25QCg5DcxPRQJTGZGUSeOHw6jryGQ7Hh1n5Le66HY  │
+│ jd7hIkXdh5fR75BfpYFzgfGhdyzZwKGS6n2qGHGBkfifmWTE6e81oQBLSrx4sDBHWBFa6ql58nOnCipcpUGvNwiEOA1R6FS  │
+│ ZB7aOtB4VMR5YsKVQEwpjTlgYffVh/xAlT16DQWX0U+L4PxRI1C9aHffQ==                                      │
+│ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID3czyQed4gtpz05kPeHKHFHOgc+aAWJ+bPPkzbRhDff loki-hermes-ag  │
+│ ent                                                                                              │
+│ ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBKYELorKlL7LmSr74G6OkbD  │
+│ 5H9hKI5jOgOiZpnaUgWKKrZUsNqt2FyvNGm725kASi3MOab8126ZDq6NaRl8aPjY= #SSH ID - @lucasfth            │
+│                                                                                                  │
+│ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIx/olzTSHza3oFDzr5LPnZM2HKe+D8XW58u1Sis1F5b gimle           │
+│ ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHvIOp+eIotPjvXiq5wpt0O  │
+│ 883cetmckctOcnCOVThTUbnTlCK+9ZG/VlvyyXw7NB7glnLj5Bxm4GfOs23gDpTw= #SSH ID - @klaus-access        │
+│ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHCDbfnUmQ1WrZX6UadkIEsmq+yexnD0ifnvFZHerx6A plato-air-to-g  │
+│ ateway                                                                                           │
+│ ➜ ~ ➜ Read from remote host 100.102.113.36: Connection reset by peer                             │
+│ Connection to 100.102.113.36 closed.                                                             │
+└─ q:quit s:view n/p:cycle · [3/8] w6:pB · 100x30 ─────────────────────────────────────────────────┘

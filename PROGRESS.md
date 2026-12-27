@@ -185,6 +185,80 @@ sets, focus preserved; the picker is read-only. `blood test` 21/21
 (3 new picker fixtures), lint 0 warnings. P3b is complete: rows 9–12 all
 proven, so P3 (parity, rows 6–12) is DONE.
 
+## P4 status — integration proof + preservation audit complete, tag-ready, 2026-12-27
+
+Integration receipt: ONE staged PTY harness session against the LIVE server
+(0.9.5, never restarted) exercised the full feature surface in sequence,
+exit 0. Evidence under `evidence/integration/` (session log + raw,
+frames integration-01..26 + manifest, tab.list/pane.list before/after,
+fresh config dump, preservation-audit.md). Feature-by-feature:
+
+- Config load: `blood run client.config_dump` re-run vs the LIVE
+  ~/.config/herdr/config.toml — exit 0, byte-identical to the committed
+  row-10 evidence (`config-dump-fresh.txt` == `config-dump.txt`); the
+  session's status frames carry the same startup note (10 keybind
+  overrides from the live path).
+- Attach (grid render): bordered live-pane grid + status line
+  (integration-01..02).
+- n/p cycling: [1/8]→[2/8]→[3/8]→[2/8] (integration-03..05).
+- s sidebar toggle: machine header (lucas-macbook-pro), workspace
+  sub-headers, icon column, status labels; selection moves with n in the
+  sidebar and back to the grid (integration-06..10).
+- Ctrl+B prefix operations: prefix+n navigation → [4/8]
+  (integration-11..12); prefix+c creates tab w9:t1A unfocused → [4/9]
+  (integration-13..14); prefix+shift+x closes it → [8/8]
+  (integration-21..22). Two tab commands + one navigation, as required.
+- Picker (prefix+g → the live config's omni command binding): opens
+  listing all panes, filter "p4" narrows to 3, down moves the cursor,
+  enter selects w9:p43 → grid [7/8] with "selected w9:p43 (omni)"
+  (integration-23..26).
+- Tab rename on the scratch tab: focus:false (prefix+c) → prefix+shift+t
+  prompt → "venule-integration-rename" committed via tab.rename →
+  closed (prefix+shift+x) → verified gone in the after inventory
+  (w9:t1A absent; pane count back to 8). The status note renders
+  truncated ("...venule-integration-ren") — render.blood caps the
+  status-line note at 40 chars for display; the prompt frames show the
+  full label and the commit uses the same in-memory label.
+- Quit: q → exit 0, alternate-screen restore emitted.
+
+Preservation audit (`evidence/integration/preservation-audit.md`): all
+six historical pane-list pairs (P2 attach, P3a sidebar, P3b keymap/
+rename/picker, P4 integration) verified against their before-states —
+identical 8-pane sets, focus preserved (w9:p1Q), zero leaks; every
+historical before-file matches the session-start set. The live server
+matches the session-start state after the run: 8 panes, 2 tabs (EcoRay +
+Personal), focus w9:p1Q, zero scratch leaks. The server was never
+restarted; no pane killed/resized/refocused.
+
+Test suite: `blood test` 23/23 (21 carried + 2 new P4 integration
+smoke tests: live-config parse canary in config.blood, envelope-
+parsing fixtures in api.blood). `blood check` clean; `blood lint` exit 0
+with the two pre-existing advice-level sidebar items (intentional
+parity mirrors, documented in `evidence/sidebar-evidence.md`).
+
+Known divergences (documented, intentional — not parity failures):
+
+- The picker is a case-insensitive SUBSTRING filter over pane fields,
+  not herdr's server-side fuzzy omni (row-12 boundary: venule runs no
+  plugin host).
+- The automatic-rename plugin (NAME_TABS policy) is server-side herdr
+  behavior and was NOT ported; it keeps applying to the herdr server
+  regardless of the client (row-11 boundary).
+- CJK/emoji display width is codepoint-best-effort (carried since P2;
+  also affects sidebar title truncation).
+- Status-line notes are display-truncated at 40 chars (render.blood);
+  committed data is never truncated.
+
+Tag readiness: clean rebuild from scratch (built binaries removed,
+`blood build`), exit-0 smoke re-run, no secrets and no `.refs/`
+leakage in tracked files (`.refs/` gitignored; verified via
+`git ls-files`). Gate: Lucas's visual acceptance of the running TUI.
+Tag command (NOT run — supervisor tags after Lucas's confirmation):
+
+```
+git tag -a v0.1.0 -m "venule v0.1.0 — Blood herdr client parity (all 12 acceptance rows proven against the live server)"
+```
+
 ## Toolchain
 ## Toolchain
 

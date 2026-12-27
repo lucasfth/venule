@@ -290,3 +290,49 @@ test "json_escape escapes the rename-label hazards" {
     assert json_escape("new\nline") == "new\\nline"
     assert json_escape("é fine") == "é fine"
 }
+// --- Integration smoke (P4): envelope-parsing fixtures (hermetic).
+// The success/error envelope shapes every api() caller depends on.
+
+priv fn envelope_error_code(text: str) -> str fails { std.json.Bad, client.api.ApiError } {
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    ""
+}
+
+priv fn envelope_error_message(text: str) -> str fails { std.json.Bad } {
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    if cursor.get_field("error")? is .Some(err) {
+        err.str_or("message", "")?
+    } else {
+        ""
+    }
+}
+
+test "envelope parsing fixtures: success passes, error fails with code+message" {
+    provide { std.sys.SystemStdio } {
+        let ok_text = "{\"id\":\"venule-smoke\",\"result\":{\"type\":\"tab_list\",\"tabs\":[]}}"
+        let err_text = "{\"id\":\"venule-smoke\",\"error\":{\"code\":\"invalid_request\",\"message\":\"bad param\"}}"
+        // Success envelope: check_error passes (the helper returns "").
+        let ok_code = envelope_error_code(ok_text) ?? "UNEXPECTED_FAIL"
+        assert ok_code == ""
+        // Error envelope: check_error fails (the ?? default fires).
+        let err_code = envelope_error_code(err_text) ?? "NO_FAIL"
+        assert err_code == "NO_FAIL"
+        // Error tokens are extractable exactly as check_error consumes them.
+        let err_msg = envelope_error_message(err_text)?
+        assert err_msg == "bad param"
+        let ok_msg = envelope_error_message(ok_text)?
+        assert ok_msg == ""
+        // Success envelope: the result payload is reachable.
+        let ok_type = "<missing>"
+        let raw = std.bytes.of_str(ok_text)
+        let cursor = std.json.Cursor.new(raw)
+        check_error(cursor)?
+        let result = cursor.field("result")?
+        ok_type = result.str_or("type", "")?
+        assert ok_type == "tab_list"
+        std.sys.Stdio.eprintln("envelope smoke ok")
+    }
+}

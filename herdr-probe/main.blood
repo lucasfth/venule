@@ -1,0 +1,79 @@
+namespace herdr_probe
+
+// venule Probe B: full scratch-terminal lifecycle against the live herdr server.
+//
+// Protocol facts established by Phase 0 discovery (see PROGRESS.md):
+//   - Transport: newline-delimited JSON over the local Unix socket
+//     ~/.config/herdr/herdr.sock (0600, local-user trust boundary).
+//   - The server closes the connection after each response: ONE request per
+//     connection. Every api() call therefore reconnects.
+//   - pane_id / tab_id are strings like "w9:p4C" / "w9:tR".
+//   - pane.read requires source in {visible, recent, recent_unwrapped,
+//     detection}; format in {text, ansi}.
+//   - Error responses arrive as {"id":...,"error":{"code":...,"message":...}}.
+
+fn api(request: str) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let fd: std.os.Fd = std.sys.Unix.connect("/Users/lucasfreytorreshanson/.config/herdr/herdr.sock")?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(request))?
+    let bytes = std.bytes.Bytes.new()
+    let _: u64 = std.sys.Net.recv_upto(fd, mut bytes, 262144)?
+    bytes.to_str()?
+}
+
+// Value after the first occurrence of `marker`, up to the next double quote.
+fn extract_after(resp: str, marker: str) -> str {
+    let parts = resp.split(marker)
+    let tail = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let id_parts = tail.split("\"")
+    if id_parts.len() > 0 { id_parts[0].clone() } else { "" }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live } {
+    // STEP 1 — before inventory
+    let before = api("{\"id\":\"vb1\",\"method\":\"pane.list\",\"params\":{}}\n")?
+    let before_count = before.split("\"pane_id\":\"").len() - 1
+    std.sys.Stdio.eprintln("STEP1 pane.list BEFORE: panes=${before_count}")
+    std.sys.Stdio.eprintln("STEP1 raw: ${before}")
+
+    // STEP 2 — create an unfocused scratch tab; response carries tab + root pane ids
+    let tc = api("{\"id\":\"vtc\",\"method\":\"tab.create\",\"params\":{\"label\":\"venule-blood-lifecycle\",\"focus\":false}}\n")?
+    std.sys.Stdio.eprintln("STEP2 tab.create raw: ${tc}")
+    let tab_id = extract_after(tc, "\"tab_id\":\"")
+    let pane_id = extract_after(tc, "\"pane_id\":\"")
+    std.sys.Stdio.eprintln("STEP2 parsed: tab_id=${tab_id} pane_id=${pane_id}")
+
+    // STEP 3 — send one line of text (pty line-buffers it; the shell runs it once ready)
+    let st_req = "{\"id\":\"vst\",\"method\":\"pane.send_text\",\"params\":{\"pane_id\":\"${pane_id}\",\"text\":\"echo venule-scratch-ok\\r\"}}\n"
+    let st = api(st_req)?
+    std.sys.Stdio.eprintln("STEP3 send_text: ${st}")
+
+    // STEP 4 — poll pane.read until the marker is on screen (no sleep API in Blood 0.0.25;
+    // each api() call is a fresh connection, so polling is the natural wait)
+    let hits: u64 = 0
+    for i in 0..300 {
+        let rd_req = "{\"id\":\"vr${i}\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"visible\",\"format\":\"text\",\"lines\":20,\"strip_ansi\":true}}\n"
+        let rd = api(rd_req)?
+        if rd.contains("venule-scratch-ok") {
+            std.sys.Stdio.eprintln("STEP4 marker visible after ${i} poll(s)")
+            std.sys.Stdio.eprintln("STEP4 read payload: ${rd}")
+            hits = 1
+            break
+        }
+    }
+    if hits == 0 { std.sys.Stdio.eprintln("STEP4 MARKER NOT FOUND after 300 polls") }
+
+    // STEP 5 — close the scratch tab
+    let cl_req = "{\"id\":\"vcl\",\"method\":\"tab.close\",\"params\":{\"tab_id\":\"${tab_id}\"}}\n"
+    let cl = api(cl_req)?
+    std.sys.Stdio.eprintln("STEP5 tab.close: ${cl}")
+
+    // STEP 6 — after inventory; scratch must be gone and counts must match
+    let after = api("{\"id\":\"vb2\",\"method\":\"pane.list\",\"params\":{}}\n")?
+    let after_count = after.split("\"pane_id\":\"").len() - 1
+    let gone = after.split(tab_id).len() == 1
+    std.sys.Stdio.eprintln("STEP6 pane.list AFTER: panes=${after_count} | scratch_gone=${gone} | counts_match=${before_count == after_count}")
+    std.sys.Stdio.eprintln("STEP6 raw: ${after}")
+    }
+}

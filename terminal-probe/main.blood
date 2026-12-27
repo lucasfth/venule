@@ -1,0 +1,22 @@
+namespace terminal_probe
+
+extern service PtyProbe {
+    fn run() -> i32 = "venule_pty_probe"
+}
+
+pub fn greet() -> str {
+    "hello from terminal_probe\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet())?
+    provide { PtyProbe } {
+        let status: i32 = PtyProbe.run()
+        if status != 0 { std.sys.Stdio.eprintln("PTY probe needs an interactive tty; status ${status}") }
+        status.to_u8()
+    }
+}
+
+test "greets" {
+    assert greet() == "hello from terminal_probe\n"
+}

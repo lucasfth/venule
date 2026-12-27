@@ -1,0 +1,5 @@
+Package {
+    name: "herdr_probe"
+    entry: "herdr_probe.main"
+    ffi: Ffi { symbols: ["std_unix_*", "std_net_*"] }
+}

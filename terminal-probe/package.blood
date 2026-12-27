@@ -1,0 +1,8 @@
+Package {
+    name: "terminal_probe"
+    entry: "terminal_probe.main"
+    ffi: Ffi {
+        symbols: ["venule_pty_probe"]
+        common: Link { c_sources: ["pty_probe.c"] }
+    }
+}

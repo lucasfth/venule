@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p7J ─────────────────────────────────────────────────────┐
+│▸➜ config    main ⇡12   { seq 1 120 | sed s/^/VLINE-/; echo "SNIPER-ALPHA│
+│ E absent here"; }                                                            │
+│ VLINE-1                                                                      │
+│ VLINE-2                                                                      │
+│ VLINE-3                                                                      │
+│ VLINE-4                                                                      │
+│ VLINE-5                                                                      │
+│ VLINE-6                                                                      │
+│ VLINE-7                                                                      │
+│ VLINE-8                                                                      │
+│ VLINE-9                                                                      │
+│ VLINE-10                                                                     │
+│ VLINE-11                                                                     │
+│ VLINE-12                                                                     │
+│ VLINE-13                                                                     │
+│ VLINE-14                                                                     │
+│ VLINE-15                                                                     │
+│ VLINE-16                                                                     │
+│ VLINE-17                                                                     │
+│ VLINE-18                                                                     │
+│ VLINE-19                                                                     │
+│ VLINE-20                                                                     │
+└─ [COPY] r1/187 · SNIPER 2/6 · esc:clear q:exit v:vis V:line y:copy ──────────┘

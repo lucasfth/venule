@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p7J ─────────────────────────────────────────────────────┐
+│ VLINE-100                                                                    │
+│ VLINE-101                                                                    │
+│ VLINE-102                                                                    │
+│ VLINE-103                                                                    │
+│ VLINE-104                                                                    │
+│ VLINE-105                                                                    │
+│ VLINE-106                                                                    │
+│ VLINE-107                                                                    │
+│ VLINE-108                                                                    │
+│ VLINE-109                                                                    │
+│ VLINE-110                                                                    │
+│ VLINE-111                                                                    │
+│ VLINE-112                                                                    │
+│ VLINE-113                                                                    │
+│ VLINE-114                                                                    │
+│ VLINE-115                                                                    │
+│ VLINE-116                                                                    │
+│ VLINE-117                                                                    │
+│ VLINE-118                                                                    │
+│ VLINE-119                                                                    │
+│ VLINE-120                                                                    │
+│▸SNIPER-ALPHA marker one                                                      │
+└─ [COPY] r123/187 · SNIPER 4/6 · esc:clear q:exit v:vis V:line y:copy ────────┘

@@ -179,8 +179,14 @@ New state next to the P6b copy fields, reset on EVERY copy-mode entry
 ```
 search_prompt: bool          // prompt open
 search_prompt_fwd: bool      // prompt direction (true = "/")
-search_query: str            // committed query ("" = no search state)
-search_fwd: bool             // last search direction
+search_marker: str           // "/" or "?" (prompt chrome)
+search_typed: str            // PROMPT buffer — fresh on every open
+                             // (herdr: TextEditor::default() per prompt;
+                             // distinct from the committed query)
+search_query: str            // committed query ("" = no search state;
+                             // set when a search result is applied)
+search_fwd: bool             // last FRESH search direction (repeats
+                             // never update it — herdr §1.4)
 search_active: bool          // query non-empty (herdr: !search_query.is_empty())
 search_matches: Vec<client.search.Match>  // the windowed matches
 search_total: u64

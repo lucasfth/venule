@@ -714,3 +714,92 @@ modifier-only key drop and retained-selection copy have no venule analogue
 (raw-mode decoder delivers neither); direct config bindings firing is
 covered by the unit test, and Lucas's live config has zero direct bindings
 so nothing fires by default — exactly herdr's behavior.
+
+## P6d status — SEARCH parity implemented and proven, 2026-12-28
+
+Mission: venule P6d — SEARCH parity. Closes the gap the P6b worker deferred
+("/ ? n N search", DESIGN-p6b-copy-mode.md "Deferred" list): Lucas needs to
+find text (errors, paths, tokens) in pane output/scrollback.
+
+Grounding (`.refs/herdr-src` rev 2ecf19a9, v0.9.5, read-only; recorded in
+`DESIGN-p6d-search.md`): herdr's search is COPY MODE ONLY — `/` and `?` are
+hardcoded commands in `route_copy_mode_key` (src/client/shell/copy_mode.rs:
+229-232), there is no search field in the config model, no search binding in
+the Terminal-mode dispatch arm, and ZERO search content in
+src/protocol/wire.rs (search is the `pane.copy_search` API-schema method,
+src/api/schema.rs:178). There is no live/in-pane search in herdr's Terminal
+mode, so venule's scope is copy mode only — matching herdr, not inventing.
+
+Herdr's search semantics (all reproduced, DESIGN §1.3-§1.8): literal
+substring (the query is regex-escaped); case-insensitive UNLESS the query
+contains an uppercase char; strict point-wise origins (forward: first match
+START after the origin; backward: last match END before it); wrap-around
+(forward → match 0, backward → the last match); a centered ≤1024-match
+window with the EXACT total; n repeats in the last direction, N flipped —
+repeats origin at the current match's END/START iff the cursor sits on it;
+the prompt is a fresh editor per open (enter submits, empty query is a
+no-op, esc closes the prompt only); Esc in copy mode clears selection AND
+search state together (staying in copy mode) or exits when neither exists;
+the cursor jumps to the match and the view reveals it; two-tier highlight
+(non-current: surface1 bg; current: accent bg + bold); the mode bar shows
+the `i/N` match count (or `0/0`); `y`/Enter with no selection but a current
+match copies THE MATCH (exit_copy_mode(true) fallback, copy_mode.rs:818-831).
+
+Venule design (DESIGN §2): the search runs CLIENT-SIDE over the P6b
+snapshot (≤1000 lines from pane.read source=recent) — herdr's server-side
+coordinates (absolute rows + content_revision) have no venule analogue, and
+P6b already established the snapshot model. New module `client/search.blood`
+reproduces herdr's algorithm exactly (literal match, uppercase rule, strict
+origins, wrap, centered window, exact total) with fixture tests;
+`client/main.blood` gains the prompt state machine + `/ ? n N` routing +
+the esc-clear chain + the y-match fallback inside the existing copy branch
+(P6a/P6b/P6c dispatch untouched); `client/render.blood` renders the prompt
+line, the `i/N` / `not found` status segment, herdr's dynamic exit hint,
+and the two-tier highlight (basic SGR approximation: `\x1b[43m`/`\x1b[49m`
+non-current, `\x1b[1;43m`/`\x1b[22;49m` current — documented divergence
+from herdr's palette; per-cell priority mirrors herdr's compositing order:
+current match > selection > non-current match). Documented divergences:
+ASCII-only uppercase detection (herdr is Unicode-aware); physical snapshot
+lines vs herdr's logical soft-wrapped lines; the ≤1000-line scope;
+"not found" wording vs herdr's `0/0`; synchronous search (no deferral
+queue — herdr's exists for the async server round-trip). One consistency
+fix carried by the restructure: the characterwise selection highlight's
+last column now matches the copied text (P6b rendered ac..cc-1 while
+selection_text slices ac..=cc).
+
+Proof (STEP 3, `evidence/search/search.md`): one Blood PTY harness run
+against the live server, scripted scratch only (focus:false tab w9:t3Y /
+pane w9:p7J), exit 0. The seeded snapshot carries 6 SNIPER-ALPHA matches
+at known codepoint columns. Proven in-run: the `/` and `?` prompts with
+herdr's footer text (frames 06-07, 25-26); the first hit jumps the cursor
+to the match row with `SNIPER 1/6` + the dynamic `esc:clear` hint (frame
+08); n/N cycle 1/6→2/6→3/6→2/6 (frames 09-11) and across rows 4/6→5/6→6/6
+with the view jumping (frames 18-23); forward WRAP to 1/6 (frame 24);
+backward WRAP to 6/6 (frame 27); `NOMATCHXYZ not found` with the cursor
+unmoved (frame 30); Esc clears the search state and stays in copy mode
+(frame 31); `y` copies the current match — pbpaste = `SNIPER-ALPHA\n`
+(frame 12 note `yanked search match`); fresh search state on re-entry
+(frame 14). Highlighting is byte-verified in the raw capture (246
+`\x1b[43m…\x1b[49m` + 291 `\x1b[1;43m…\x1b[22;49m` segments, every one
+wrapping the matched text — the harness vt model is codepoint-only, the
+P6b evidence pattern).
+
+Preservation audit: before/after pane inventories — 8 panes before and
+after, identical pane_id sets, focus w9:p1Q throughout, scratch tab w9:t3Y
+closed and verified gone, zero leaks, server never restarted (herdr-core
+pid 1672 up 48 days). Every API call carries an explicit pane_id.
+
+Test suite: `blood test` 50/50 (37 carried + 10 new client.search fixture
+tests + 3 new copy-frame search tests). `blood check` ok; `blood lint`
+exit 0 (the three pre-existing advice items + one new bool_param_flag
+advice on client.search.search_window — its forward/has_prev bools mirror
+herdr's own search_window parameters); `blood build` ok. Harness untouched:
+`blood test` 16/16.
+
+Deferred gaps (documented, not implemented): mouse; the search prompt's
+arrow/ctrl-u/ctrl-k editor keys (herdr's TextEditor offers them; venule's
+label space delivers printable/bs/enter/esc); word/paragraph motion
+(w b e W B E { } — still deferred from P6b, server-delegated
+pane.copy_motion); block selection (herdr has none); the full-history
+search scope (venule searches the ≤1000-line snapshot — herdr searches the
+full retained history server-side).

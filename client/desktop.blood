@@ -62,6 +62,7 @@ pub struct DesktopInput {
     pub sel_idx: u64
     pub total: u64
     pub sel_pane_id: str
+    pub mobile_header: str // P10/UG15: the mobile header line ("" = the tab bar)
 }
 
 // The focused workspace's tabs as rendered segments: " label " each (herdr's
@@ -258,7 +259,13 @@ pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
     }
     let segs = tab_segments(input.tabs, input.focused_workspace_id, cols)
     let body: Vec<str> = Vec.new()
-    body.push(tab_bar_row(segs, cols))
+    // P10/UG15: the mobile layout replaces the tab-bar row with the mobile
+    // header (herdr render_mobile_header — mobile.rs:50-73).
+    if input.mobile_header.len() > 0 {
+        body.push(client.render.cell(input.mobile_header, cols, " "))
+    } else {
+        body.push(tab_bar_row(segs, cols))
+    }
     if rows == 2 {
         // No surface area: tab bar + mode bar.
         body.push(mode_bar_row(input.mode_label, input.hint, cols))
@@ -366,7 +373,7 @@ test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w6:t1", workspace_id: "w6", number: 1, label: "EcoRay", custom_label: false, zoomed: false, focused: false, agent_status: "idle" })
-    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q" }
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q", mobile_header: "" }
     let f = desktop_frame(8, 40, input)
     let lines = f.split("\r\n")
     assert lines.len() == 8
@@ -393,7 +400,7 @@ test "desktop_frame renders the zoom suffix, mode segment and the placeholder" {
     let surf = client.endpoint.SurfaceState { has: false, boot_id: "", projection_revision: 0, surface_revision: 0, width: 0, height: 0, cells: Vec.new(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: true, focused: true, agent_status: "working" })
-    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q" }
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", mobile_header: "" }
     let f = desktop_frame(6, 40, input)
     let lines = f.split("\r\n")
     assert lines.len() == 6
@@ -511,7 +518,7 @@ test "desktop_frame keeps CJK surface rows exactly cols cells wide" {
         cells.push(client.endpoint.PopupCell { symbol: syms[k].clone(), fg: 0, bg: 0, modifier: 0, skip: false })
     }
     let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 20, height: 2, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
-    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q" }
+    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", mobile_header: "" }
     let f = desktop_frame(5, 20, input)
     let lines = f.split("\r\n")
     assert lines.len() == 5

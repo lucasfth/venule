@@ -298,6 +298,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let announcement_active = false
         let announcement_scroll: u64 = 0
         let announcement_dismissed = ""
+        let announcement_dismissed = ""
+        // P10/UG15 (DESIGN-p10 §2): the mobile switcher overlay state
+        // (herdr's Navigate mode on mobile — mobile.rs:363-440).
+        let mobile_switcher_active = false
+        let mobile_switcher_sel: u64 = 0
+        let mobile_switcher_scroll: u64 = 0
         // P10/UG11 (DESIGN-p10 §2): the worktree overlay state (create/
         // open/remove — herdr worktrees.rs:26-160).
         let wt_create_active = false
@@ -455,8 +461,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_row: u64 = 0
         let mouse_last_col: u64 = 0
 
+        // P10/UG15: the mobile header + switcher frame ("" when the mobile
+        // layout is inactive or the switcher is closed).
+        let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+        let mobile_switcher = ""
+        if mobile_switcher_active {
+            let (msf, msc) = mobile_switcher_frame_for(cfg, ep_session.snapshot, mobile_switcher_sel, mobile_switcher_scroll, rows, cols)
+            mobile_switcher = msf
+            mobile_switcher_scroll = msc
+        }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs, mobile_hdr, mobile_switcher)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -1106,6 +1121,70 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     quit = true
                                 }
                             }
+                            need_clear = true
+                        }
+                        continue
+                    }
+                    // --- P10/UG15: the mobile switcher overlay (herdr's
+                    // Navigate mode on mobile — mobile.rs:363-440,
+                    // actions.rs:151-159). j/k select, enter activates,
+                    // esc closes; the overlay is modal (herdr parity). ---
+                    if mobile_switcher_active {
+                        let sitems = client.mobilelayout.switcher_items(
+                            ep_session.snapshot.workspaces.clone(),
+                            ep_session.snapshot.focused_workspace_id.clone(),
+                            ep_session.snapshot.tabs.clone(),
+                            ep_session.snapshot.agents.clone(),
+                            client.config.ui_status_indicators(cfg)
+                        )
+                        if label == "esc" {
+                            mobile_switcher_active = false
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, mobile_switcher_sel, 1)
+                        } else if label == "k" || label == "up" {
+                            mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, mobile_switcher_sel, -1)
+                        } else if label == "enter" {
+                            if mobile_switcher_sel < sitems.len() {
+                                let sit = sitems[mobile_switcher_sel].clone()
+                                if sit.kind == "workspace" {
+                                    let wok = client.api.workspace_focus(sit.target.clone()) ?? false
+                                    if wok { note = "focused workspace ${sit.target}" } else { note = "ERR workspace.focus failed" }
+                                } else if sit.kind == "agent" {
+                                    let pok = client.api.pane_focus(sit.target.clone()) ?? false
+                                    if pok { note = "focused pane ${sit.target}" } else { note = "ERR pane.focus failed" }
+                                } else if sit.target == "new_workspace" {
+                                    let src_ws = ep_session.snapshot.focused_workspace_id.clone()
+                                    let wc = client.api.workspace_create(src_ws, true) ?? ("", "", "")
+                                    if wc.0.is_empty() {
+                                        note = "ERR workspace.create failed"
+                                    } else {
+                                        note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
+                                        panes = client.api.pane_list() ?? Vec.new()
+                                        workspaces = client.api.workspace_list() ?? Vec.new()
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                        total = panes.len()
+                                        if total > 0 && sel >= total { sel = total - 1 }
+                                    }
+                                } else if sit.target == "new_tab" {
+                                    let ids = client.api.tab_create("venule", false) ?? ("", "")
+                                    if ids.0.is_empty() {
+                                        note = "ERR tab.create failed"
+                                    } else {
+                                        note = "created tab ${ids.0} (unfocused)"
+                                        panes = client.api.pane_list() ?? Vec.new()
+                                        workspaces = client.api.workspace_list() ?? Vec.new()
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                        total = panes.len()
+                                        if total > 0 && sel >= total { sel = total - 1 }
+                                    }
+                                } else if sit.target == "menu" {
+                                    menu_active = true
+                                    menu_sel = 0
+                                }
+                                note_ticks = 30
+                            }
+                            mobile_switcher_active = false
                             need_clear = true
                         }
                         continue
@@ -2705,16 +2784,34 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 }
                                 .WorkspacePicker => {
                                     // herdr (actions.rs:151-159): the preview
-                                    // starts at the FOCUSED workspace.
-                                    navigate_active = true
-                                    let fws = ep_session.snapshot.focused_workspace_id.clone()
-                                    let nws: u64 = 0
-                                    for i in 0..workspaces.len() {
-                                        if workspaces[i].workspace_id == fws { nws = i }
+                                    // starts at the FOCUSED workspace. On
+                                    // mobile (cols <= the threshold) the
+                                    // picker IS the switcher overlay
+                                    // (mobile.rs:363-440).
+                                    if client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
+                                        mobile_switcher_active = true
+                                        mobile_switcher_sel = 0
+                                        mobile_switcher_scroll = 0
+                                        let sitems = client.mobilelayout.switcher_items(
+                                            ep_session.snapshot.workspaces.clone(),
+                                            ep_session.snapshot.focused_workspace_id.clone(),
+                                            ep_session.snapshot.tabs.clone(),
+                                            ep_session.snapshot.agents.clone(),
+                                            client.config.ui_status_indicators(cfg)
+                                        )
+                                        mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                        note = "switcher — j/k select · enter activate · esc close"
+                                    } else {
+                                        navigate_active = true
+                                        let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                        let nws: u64 = 0
+                                        for i in 0..workspaces.len() {
+                                            if workspaces[i].workspace_id == fws { nws = i }
+                                        }
+                                        navigate_ws = if nws < workspaces.len() { nws } else { 0 }
+                                        navigate_pane = 0
+                                        note = "navigate — up/down ws · h/j/k/l pane · enter focus · esc cancel"
                                     }
-                                    navigate_ws = if nws < workspaces.len() { nws } else { 0 }
-                                    navigate_pane = 0
-                                    note = "navigate — up/down ws · h/j/k/l pane · enter focus · esc cancel"
                                     note_ticks = 80
                                     need_clear = true
                                 }
@@ -3161,7 +3258,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 } else {
                     eff_hint0
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs)
+                // P10/UG15: the mobile header + switcher frame.
+                let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+                let mobile_switcher = ""
+                if mobile_switcher_active {
+                    let (msf, msc) = mobile_switcher_frame_for(cfg, ep_session.snapshot, mobile_switcher_sel, mobile_switcher_scroll, rows, cols)
+                    mobile_switcher = msf
+                    mobile_switcher_scroll = msc
+                }
+                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs, mobile_hdr, mobile_switcher)
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
                 // view; the card is written on top via cursor positioning when
@@ -3235,10 +3340,77 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
 
 // Render one frame: the sidebar view, the P7 TILED DESKTOP (tab bar +
 // server-rendered pane surface + mode bar), or — when the endpoint never
+// P10/UG15: the mobile header line (herdr render_header_status —
+// mobile.rs:75-145): the focused workspace's status icon + label + the
+// compact tab status, with the 10-column switch button (herdr
+// MOBILE_BUTTON_WIDTH). "" when the mobile layout is inactive (or the
+// sidebar owns the frame — herdr's mobile has no sidebar).
+priv fn mobile_header_for(cfg: client.config.ParsedConfig, cols: u64, sidebar_mode: bool, snap: client.endpoint.Snapshot) -> str {
+    if sidebar_mode || !client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
+        return ""
+    }
+    let indicators = client.config.ui_status_indicators(cfg)
+    let icon = "○"
+    let label = "no workspace"
+    let ws_id = ""
+    let active_tab = ""
+    let found = false
+    for w in snap.workspaces {
+        if w.workspace_id == snap.focused_workspace_id {
+            found = true
+            label = w.label.clone()
+            icon = client.agentpanel.status_icon(w.agent_status.clone(), indicators)
+            ws_id = w.workspace_id.clone()
+            active_tab = w.active_tab_id.clone()
+        }
+    }
+    let tab_labels: Vec<str> = Vec.new()
+    let active = 0u64
+    let i2 = 0u64
+    for t in snap.tabs {
+        if t.workspace_id == ws_id {
+            tab_labels.push(t.label.clone())
+            if t.tab_id == active_tab { active = i2 }
+            i2 = i2 + 1
+        }
+    }
+    let ts = if found { client.mobilelayout.compact_tab_status(tab_labels, active) } else { "tab 1" }
+    client.mobilelayout.header_line(icon, label, ts, cols)
+}
+
+// P10/UG15: the mobile switcher frame + the scroll-follow offset (herdr
+// render_mobile_switcher — mobile.rs:363-440; the selection stays inside
+// the scroll window).
+priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.endpoint.Snapshot, sel: u64, scroll: u64, rows: u64, cols: u64) -> (str, u64) {
+    let sitems = client.mobilelayout.switcher_items(
+        snap.workspaces.clone(),
+        snap.focused_workspace_id.clone(),
+        snap.tabs.clone(),
+        snap.agents.clone(),
+        client.config.ui_status_indicators(cfg)
+    )
+    let viewport = if rows > 3 { rows - 3 } else { rows }
+    let sc = if sel < scroll {
+        sel
+    } else if sel >= scroll + viewport {
+        sel - viewport + 1
+    } else {
+        scroll
+    }
+    (client.mobilelayout.switcher_frame(sitems, sel, sc, rows, cols), sc)
+}
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, remote_secs: Vec<client.remotes.MachineSection>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
+    // P10/UG15: the mobile switcher overlay replaces the whole frame
+    // (cursor home first — the capture/VT contract snapshots on home).
+    if mobile_switcher.len() > 0 {
+        out.push("\x1b[H")
+        out.push(mobile_switcher)
+        let _: i64 = client.host.write(out)
+        return
+    }
     out.push("\x1b[H")
     if panes.len() == 0 {
         out.push(client.render.cell("no panes — q to quit", cols, " "))
@@ -3287,7 +3459,8 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
             hint: hint.clone(),
             sel_idx: sel,
             total: panes.len(),
-            sel_pane_id: pane.pane_id.clone()
+            sel_pane_id: pane.pane_id.clone(),
+            mobile_header: mobile_hdr.clone()
         }
         let frame = client.desktop.desktop_frame(rows, cols, din)
         out.push(frame)

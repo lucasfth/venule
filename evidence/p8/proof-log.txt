@@ -1,0 +1,47 @@
+=== P8 WORKSPACE + NAVIGATION + OVERLAYS PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+host grid: 100x30 · client --config evidence/p8/proof-config.toml
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p47 workspaces=2 focused-ws-label='[2] personal' server_pid=1672
+  ok   — baseline pane count 8
+  ok   — baseline focus + focused workspace label captured
+
+--- PTY proof run (harness/pty_harness) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit cleanly)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 96
+  ok   — at least 10 distinct frames replayed
+
+--- frame content checks ---
+  ok   — workspace create noted (8 frames)
+  ok   — workspace rename noted x2 (13 frames)
+  ok   — pane rename noted (1 frames)
+  ok   — clear_pane noted (1 frames)
+  ok   — confirm-close dialog rendered (2 frames)
+  ok   — confirm CANCEL path noted (1 frames)
+  ok   — workspace close (confirmed) noted (8 frames)
+  ok   — Navigate mode view rendered (1 frames)
+  ok   — Navigate cancel noted (6 frames)
+  ok   — workspace-scoped next/prev focus noted (9 frames)
+  ok   — last_pane noted (5 frames)
+  ok   — edit_scrollback noted (4 frames)
+  ok   — Help overlay rendered (1 frames)
+  ok   — Settings overlay rendered (2 frames)
+  ok   — reload_config server report noted (1 frames)
+  ok   — tiled tab bar survives (P7) (65 hits)
+
+--- post-run inventory + preservation ---
+  closing proof-added pane w6:pJ (edit_scrollback editor / concurrent scratch)
+  panes=8 focus=w9:p47 workspaces=2 server_pid=1672 venule-labelled-workspaces=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p47 -> w9:p47)
+  ok   — workspace set preserved (2=2)
+  ok   — server never restarted (pid 1672 -> 1672)
+  ok   — zero scratch leaks (no venule-labelled workspaces)
+  ok   — workspace label restored ('[2] personal' -> '[2] personal')
+
+RESULT: PASS — workspace actions, Navigate mode, workspace-scoped nav, pane utilities, reload report and the help/settings overlays all proven; preservation holds.

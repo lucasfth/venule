@@ -1,0 +1,30 @@
+┌─ venule · settings ──────────────────────────────────────────────────────────────────────────────┐
+│ [0;7;39;49m theme [0m  indicators   sound   toast   integrations                                               │
+│ ▸ catppuccin ✓                                                                                   │
+│   catppuccin-latte                                                                               │
+│   terminal                                                                                       │
+│   tokyo-night                                                                                    │
+│   tokyo-night-day                                                                                │
+│   dracula                                                                                        │
+│   nord                                                                                           │
+│   gruvbox                                                                                        │
+│   gruvbox-light                                                                                  │
+│   one-dark                                                                                       │
+│   one-light                                                                                      │
+│   solarized                                                                                      │
+│   solarized-light                                                                                │
+│   kanagawa                                                                                       │
+│   kanagawa-lotus                                                                                 │
+│   rose-pine                                                                                      │
+│   rose-pine-dawn                                                                                 │
+│   vesper                                                                                         │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ 1-5 sections · space acts · esc close                                                           ┘

@@ -1,0 +1,30 @@
+# P8 proof scratch config — mirrors Lucas's live config shape (same [keys]
+# overrides) PLUS the four bindings his config leaves unset (audit Appendix
+# A: clear_pane/last_pane/next_workspace/previous_workspace default UNSET;
+# the proof must exercise them). The live config is NOT modified; this file
+# only configures VENULE's key table via --config (the herdr server keeps
+# reading ~/.config/herdr/config.toml).
+onboarding = false
+
+[theme]
+name = "catppuccin"
+
+[ui]
+prompt_new_tab_name = false
+
+[keys]
+prefix = "ctrl+b"
+goto = []
+next_agent = "prefix+ctrl+j"
+previous_agent = "prefix+ctrl+k"
+focus_agent = "prefix+ctrl+alt+1..9"
+copy_mode = ["prefix+[", "prefix+alt+[", "prefix+alt+8"]
+split_vertical = "prefix+|"
+split_horizontal = "prefix+-"
+reload_config = "prefix+r"
+detach = "prefix+d"
+# P8 proof additions (unset in the live config):
+clear_pane = "prefix+shift+k"
+last_pane = "prefix+shift+o"
+next_workspace = "prefix+]"
+previous_workspace = "prefix+alt+p"

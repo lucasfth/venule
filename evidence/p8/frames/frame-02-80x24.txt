@@ -1,0 +1,24 @@
+(waiting for workspace snapshot)                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+waiting for server pane surface (endpoint degraded?) — pane input still forwards
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+config: 14 keybind overrides from /Users/lucasfreytorreshanson/Desktop/code/venu

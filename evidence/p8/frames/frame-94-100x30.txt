@@ -1,0 +1,30 @@
+┌─ venule · settings ──────────────────────────────────────────────────────────────────────────────┐
+│  theme   indicators  [0;7;39;49m sound [0m  toast   integrations                                               │
+│ sounds (done/blocked): ON                                                                        │
+│ (space/enter toggles)                                                                            │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ 1-5 sections · space acts · esc close                                                           ┘

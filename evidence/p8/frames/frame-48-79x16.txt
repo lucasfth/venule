@@ -1,0 +1,16 @@
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                                                                               
+                     ┌─ confirm close ────────────────────────────────────────┐
+                     │close workspace wN (config)?                            │
+                     └─ y close · n/esc cancel                                ┘

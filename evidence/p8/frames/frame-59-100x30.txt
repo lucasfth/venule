@@ -1,0 +1,30 @@
+┌─ venule · navigate ──────────────────────────────────────────────────────────────────────────────┐
+│   [1] ecoray · w6                                                                                │
+│ [0;7;39;49m▸ [2] personal · w9 (focused)                                                                    [0m│
+│ [0;7;39;49m   ▸ w9:p1Q · π - no i am only interested in the herdr tui and maybe rewritten in blood - config [0m│
+│      w9:p42 · π - remove nook from config and ensure all packages are updated to newest versions │
+│      w9:p43 · lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technology-3026018          │
+│      w9:p47 · π - Seesm like you got stuck - config                                              │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└─ up/down ws · h/j/k/l pane · enter focus · esc cancel                                            ┘

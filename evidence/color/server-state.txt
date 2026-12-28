@@ -1,0 +1,2 @@
+  PID STARTED                          ELAPSED COMMAND
+25951 Tue Dec  1 12:58:11 2026     26-22:30:41 /Users/lucasfreytorreshanson/.local/libexec/herdr-patched

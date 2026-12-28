@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p95 ─────────────────────────────────────────────────────┐
+│▸➜ config    main ⇕⇡12⇣4   printf '\033[0m\033[38;5;1mRED16\033[0m \033[0│
+│ 8mTRUE24BG\033[0m\n'                                                         │
+│ RED16 STYLED C256FG SEARCHME TRUE24BG                                        │
+│ ➜ config    main ⇕⇡12⇣4                                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ [COPY] r1/4 · SEARCHME 1/2 · esc:clear q:exit v:vis V:line y:copy ──────────┘

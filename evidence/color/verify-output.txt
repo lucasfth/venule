@@ -1,0 +1,37 @@
+PASS before: 8 panes, focus w9:p1Q — 8 panes focus=['w9:p1Q']
+PASS after: identical pane_id set — w6:p1 w6:pB w6:pE w6:pG w9:p1Q w9:p42 w9:p43 w9:p47
+PASS after: focus w9:p1Q — ['w9:p1Q']
+PASS mid: scratch pane present (9 panes) — w6:p1 w6:pB w6:pE w6:pG w9:p1Q w9:p42 w9:p43 w9:p47 w9:p95
+PASS tabs: before/after 2, mid 3 (w9:t5H scratch) — before=['w6:t1', 'w9:t1'] mid=['w6:t1', 'w9:t1', 'w9:t5H'] after=['w6:t1', 'w9:t1']
+PASS server pid 25951 bracketed — 25951 Tue Dec  1 12:58:11 2026     26-22:30:41 /Users/lucasfreytorreshanson/.loc -> 25951 Tue Dec  1 12:58:11 2026     26-22:34:36 /Users/lucasfreytorreshanson/.loc
+PASS raw: herdr-style SGR runs present — 13059 runs
+PASS raw: legacy highlight shapes preserved — 7m=322 27m=322
+PASS raw: RED16 rendered as '\x1b[0;38;5;1;49m' — count=408
+PASS raw: STYLED rendered as '\x1b[0;1;4;39;49m' — count=408
+PASS raw: C256FG rendered as '\x1b[0;38;5;204;49m' — count=408
+PASS raw: SEARCHME rendered as '\x1b[0;39;48;5;22m' — count=283
+PASS raw: TRUE24BG rendered as '\x1b[0;39;48;2;0;0;128m' — count=408
+PASS raw: selection composed over red (REVERSED+fg idx1) — count=59
+PASS raw: selection composed over bold+underline cell
+PASS raw: selection composed over 24-bit bg (bg preserved)
+PASS raw: current match REPLACES pane bg (yellow+bold over bg-22)
+PASS raw: non-current match over colored cell (yellow bg)
+PASS raw: legacy selection on default cell (space)
+PASS frames: mono and color key sets identical — 24 vs 24
+PASS frames: SGR-stripped color == monochrome byte-for-byte — mismatches=[]
+PASS frames: grid-view frame 11 RED16 run — got='\x1b[0;38;5;1;49m'
+PASS frames: grid-view frame 11 STYLED run — got='\x1b[0;1;4;39;49m'
+PASS frames: grid-view frame 11 C256FG run — got='\x1b[0;38;5;204;49m'
+PASS frames: grid-view frame 11 SEARCHME run — got='\x1b[0;39;48;5;22m'
+PASS frames: grid-view frame 11 TRUE24BG run — got='\x1b[0;39;48;2;0;0;128m'
+PASS frames: copy-view frame 14 RED16 run — got='\x1b[0;38;5;1;49m'
+PASS frames: copy-view frame 14 STYLED run — got='\x1b[0;1;4;39;49m'
+PASS frames: copy-view frame 14 C256FG run — got='\x1b[0;38;5;204;49m'
+PASS frames: copy-view frame 14 SEARCHME run — got='\x1b[0;39;48;5;22m'
+PASS frames: copy-view frame 14 TRUE24BG run — got='\x1b[0;39;48;2;0;0;128m'
+PASS frames: frame 17 non-current match over colored SEARCHME
+PASS frames: frame 18 current match bold+yellow over colored SEARCHME
+PASS frames: frame 19 linewise selection composed over colored row
+PASS frames: frame 19 status carries selection range + search total
+
+ALL CHECKS PASSED

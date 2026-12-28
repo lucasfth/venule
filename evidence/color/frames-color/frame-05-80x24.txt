@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/9] · π - no i am only interested in ───────────────────┐
+│ [0;38;2;126;136;142;49m+2 more · /subagents-fleet[0m                                                   │
+│  Todos                                                                       │
+│  ✓ venule P0: Blood toolchain + Probe A (PTY/raw-mode/render) + Probe B (herd│
+│  worker running  (0c564739-637f-410a-9f98-62420db16c21)                      │
+│  ✓ venule P1: repo scaffold (README/ARCHITECTURE/ACCEPTANCE, pinned versions)│
+│  (8e514d13-ed65-416e-b15d-85a492cb2ff6)                                      │
+│  ✓ venule P2: Blood client runtime — terminal I/O, cell renderer, herdr API c│
+│  pane grid  (81442284-9b7b-4f44-a79b-99a2aeb628e3)                           │
+│  ✓ venule P3: parity sweep — tabs/sidebar/keymaps/copy-mode/config.toml/plugi│
+│  agent-sidebar features  (f9df73ff-d52a-4a44-89fa-335875d8686f)              │
+│  ✓ venule P4: proof run against live herdr server, published + tagged, report│
+│  Lucas  (f5527cb9-6865-46b8-8188-3595c218e661)                               │
+│  ✓ venule P5: port harness Python (368 LOC) to Blood — pty_harness + render_c│
+│  (a3b28272-5b04-4e8b-b663-74adeb0acb07)                                      │
+│  ✓ venule P6a: input forwarding + responsive output (pass-through keystrokes │
+│  refresh-on-input) — worker 09cd24cc running  (3d752344-fdfe-4427-b8f0-b18ab1│
+│  ○ venule P6b: feature completeness — copy mode, search, zoom/split, full key│
+│  (6f657b55-2f64-425b-b76b-31ffeb4546fb)                                      │
+│  ✓ venule P6b: copy mode — scrollback navigation + selection + copy (OSC 52/p│
+│  (80a1697b-e2b3-4905-8890-aa0951725546)                                      │
+│  [0;38;2;157;165;169;49m... (widget truncated)[0m                                                      │
+│ [0;38;2;137;220;235;49m╭─ [0;1;38;2;137;220;235;49mNO[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mI[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mAM[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mONLY[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mINTERESTED[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mIN[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mTHE[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mHERDR[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mTUI[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mAND[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mMAYBE[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mREWRITTEN[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mIN[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mBLOOD[0;38;2;137;220;235;49m ────[0m│
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/9] w9:p1Q · 80x24 ┘

@@ -1,0 +1,26 @@
+{
+ "id": "p6f-post",
+ "result": {
+  "type": "tab_list",
+  "tabs": [
+   {
+    "tab_id": "w6:t1",
+    "workspace_id": "w6",
+    "number": 1,
+    "label": "EcoRay",
+    "focused": false,
+    "pane_count": 4,
+    "agent_status": "unknown"
+   },
+   {
+    "tab_id": "w9:t1",
+    "workspace_id": "w9",
+    "number": 1,
+    "label": "Personal",
+    "focused": true,
+    "pane_count": 4,
+    "agent_status": "working"
+   }
+  ]
+ }
+}

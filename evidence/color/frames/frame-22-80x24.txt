@@ -1,0 +1,24 @@
+┌─ venule · w9:p95 · [9/9] ·  ─────────────────────────────────────────────────┐
+│ ➜ config    main ⇕⇡12⇣4   printf '\033[0m\033[38;5;1mRED16\033[0m \033[0│
+│ 8mTRUE24BG\033[0m\n'                                                         │
+│ RED16 STYLED C256FG SEARCHME TRUE24BG                                        │
+│ ➜ config    main ⇕⇡12⇣4                                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [9/9] w9:p95 · 80x24 ┘

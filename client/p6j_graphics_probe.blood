@@ -1,0 +1,166 @@
+namespace client.p6j_graphics_probe
+
+// ---------------------------------------------------------------------------
+// client.p6j_graphics_probe — P6j item 1 diagnostic: kitty graphics scene
+// visibility through venule's real endpoint decode path.
+//
+// The P6j audit flagged the kitty graphics protocol (AUDIT §4). herdr's
+// server computes a SurfaceGraphicsScene per connection (placements +
+// only-the-new asset pixels; DeliveryCache, kitty_graphics/surface.rs:30)
+// and rides it on tag-13 PaneSurfaceFrame.graphics (wire.rs:1279) — tag-19
+// patches carry NO graphics field. Before P6j venule skipped the field;
+// P6j item 1 decodes it (endpoint.decode_graphics_scene). This probe proves
+// the live wire path end-to-end:
+//
+//   t+3s  pane.send_text: printf '\eGf=100,a=t,t=d,i=1,d=<1x1 PNG b64>\e\\'
+//         (a kitty transmit+display into the scratch pane's terminal)
+//   t+6s  pane.focus(<pre-run focus>)   — projection change -> full render
+//   t+7.5s pane.focus(<scratch pane>)   — back; the full render carries the
+//         scene for the image now in the pane's terminal state
+//   observe until t+14s, report the decoded summaries.
+//
+// Read-mostly against the server: one scratch tab (closed after) + focus
+// restore. Blood-only tooling (no Python).
+//
+// Usage: cd client && blood run client.p6j_graphics_probe
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        // --- remember the current focus for restore -------------------------
+        let before = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        let bi: u64 = 0
+        while bi < before.len() {
+            if before[bi].focused { focus_before = before[bi].pane_id.clone() }
+            bi = bi + 1
+        }
+        std.sys.Stdio.eprintln("PROBE focus_before=${focus_before}")
+
+        // --- scratch tab (focused, like the proof) ---------------------------
+        let created = client.api.tab_create("venule-p6j-gprobe", true) ?? ("", "")
+        let tab_id = created.0
+        let pane_id = created.1
+        if tab_id.is_empty() {
+            std.sys.Stdio.eprintln("PROBE tab create FAILED")
+            return 2
+        }
+        std.sys.Stdio.eprintln("PROBE tab=${tab_id} pane=${pane_id}")
+
+        // --- endpoint connection + hello -------------------------------------
+        let path = client.endpoint.client_socket_path()
+        let raw: i32 = -1
+        let _conn_err: Option<std.sys.IoError> = try {
+            {
+                let fd: i32 = client.endpoint.connect_raw(path)?
+                raw = fd
+                Option.None
+            }
+        } catch { e => Option.Some(e) }
+        if raw < 0 {
+            std.sys.Stdio.eprintln("PROBE connect failed")
+            return 2
+        }
+        let ep_fd: std.os.Fd = std.os.from_raw(raw)
+        defer std.sys.Net.close_quiet(move ep_fd)
+        let session: client.endpoint.Session = client.endpoint.new_session()
+        let hello_ok = client.endpoint.send_hello(ep_fd, 23, 80) ?? false
+        std.sys.Stdio.eprintln("PROBE hello=${hello_ok} (surface 80x23)")
+
+        // --- the timed observation loop --------------------------------------
+        let timer = std.time.Timer.start()
+        let ev_img = false
+        let ev_img2 = false
+        let ev_focus1 = false
+        let ev_focus2 = false
+        let last_surf_rev: u64 = 0
+        let frames: u64 = 0
+        let scene_frames: u64 = 0
+        let last_assets: u64 = 0
+        let last_pl_len: u64 = 0
+        let px: u64 = 0
+        let py: u64 = 0
+        let pcols: u64 = 0
+        let prows: u64 = 0
+        let pfp: u64 = 0
+        let deadline: u64 = 14_000_000_000
+        loop {
+            let now: u64 = timer.elapsed_ns()
+            if now > deadline { break }
+            let ms: u64 = now / 1_000_000
+            if !ev_img && now > 3_000_000_000 {
+                ev_img = true
+                // zsh printf format: \e -> ESC, \\ -> literal backslash (the
+                // kitty ST terminator). The graphics introducer is APC:
+                // ESC _ G (graphics_command.zig:133 "\x1b_G"); a=t is
+                // TRANSMIT-ONLY, a=T is transmit_and_display (line 230-237).
+                // The command shape is herdr's own emission idiom
+                // (server/headless/tests/native_graphics.rs:575): f=32 raw
+                // RGBA, i=/p= image+placement ids, s=/v= cell size, c=/r=
+                // source dims, q=2 quiet. /wAA/w== = ff 00 00 ff (one red
+                // pixel, base64-verified; the live pane answered
+                // "i=1,p=1;OK"). Earlier shapes failed: a hand-built f=100
+                // PNG -> "i=1;EINVAL: invalid data"; an f=24 a=T without
+                // p=/c=/r= produced no response at all.
+                // (An earlier probe run lost the CLOSING single quote — zsh
+                // sat at PS2 ("∙") and never executed the command.)
+                let cmd = "printf '\\e_Ga=T,f=32,t=d,i=1,p=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\\e\\\\'\r"
+                let ok = client.api.pane_send_text(pane_id, cmd) ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send kitty image (1x1 red RGBA, canonical) ok=${ok}")
+            }
+            if !ev_img2 && now > 3_500_000_000 {
+                ev_img2 = true
+                let ok2 = client.api.pane_send_text(pane_id, "echo GFX-EXEC-$?\r") ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send exec marker ok=${ok2}")
+            }
+            if !ev_focus1 && now > 6_000_000_000 {
+                ev_focus1 = true
+                let ok = client.api.pane_focus(focus_before) ?? false
+                std.sys.Stdio.eprintln("EV ${ms} focus away (${focus_before}) ok=${ok}")
+            }
+            if !ev_focus2 && now > 7_500_000_000 {
+                ev_focus2 = true
+                let ok = client.api.pane_focus(pane_id) ?? false
+                std.sys.Stdio.eprintln("EV ${ms} focus back ok=${ok}")
+            }
+            let derr: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+            if derr.is_some() {
+                std.sys.Stdio.eprintln("DRAIN-ERR ${ms} ${derr}")
+            }
+            if session.surface.surface_revision != last_surf_rev {
+                last_surf_rev = session.surface.surface_revision
+                frames = frames + 1
+                let na: u64 = session.surface.graphics_assets
+                let npl: u64 = session.surface.graphics_placements.len()
+                if na > 0 || npl > 0 { scene_frames = scene_frames + 1 }
+                std.sys.Stdio.eprintln("SURF ${ms} proj=${session.surface.projection_revision} surf=${session.surface.surface_revision} graphics assets=${na} placements=${npl}")
+                let gi: u64 = 0
+                while gi < npl {
+                    let pl = session.surface.graphics_placements[gi]
+                    px = pl.x
+                    py = pl.y
+                    pcols = pl.cols
+                    prows = pl.rows
+                    pfp = pl.fingerprint
+                    std.sys.Stdio.eprintln("PLACE ${ms} x=${pl.x} y=${pl.y} cols=${pl.cols} rows=${pl.rows} img=${pl.image_width}x${pl.image_height} fmt=${pl.format} dlen=${pl.data_len} fp=${pl.fingerprint} lpid=${pl.placement_id} z=${pl.z}")
+                    gi = gi + 1
+                }
+                if npl > 0 { last_assets = na; last_pl_len = npl }
+            }
+        }
+
+        // --- ground truth: the pane's TEXT state is unaffected ---------------
+        let truth = client.api.pane_read_ansi(pane_id, 20) ?? ""
+        std.sys.Stdio.eprintln("TRUTH pane.read: ${truth}")
+        std.sys.Stdio.eprintln("SUMMARY frames=${frames} scene_frames=${scene_frames} last_assets=${last_assets} last_placements=${last_pl_len} last_placement=(x=${px},y=${py},cols=${pcols},rows=${prows},fp=${pfp})")
+
+        // --- cleanup: close the tab, restore focus ---------------------------
+        if !focus_before.is_empty() {
+            let fok = client.api.pane_focus(focus_before) ?? false
+            std.sys.Stdio.eprintln("PROBE focus restore ${focus_before}: ${fok}")
+        }
+        let closed = client.api.tab_close(tab_id) ?? false
+        std.sys.Stdio.eprintln("PROBE tab close ${tab_id}: ${closed}")
+        return 0
+    }
+}

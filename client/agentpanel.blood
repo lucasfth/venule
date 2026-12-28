@@ -24,15 +24,11 @@ namespace client.agentpanel
 //     sidebar_status_text (agent_sidebar.rs:270-275, 385-393 —
 //     blocked/done/working/idle; Unknown maps to "idle").
 //   - agent label chain: display_agent -> name -> agent -> title
-//     (agent_sidebar.rs:262-266). Divergence (DESIGN-p10 §3.1): venule
-//     decodes null Option fields to "", so the chain takes the first
-//     NON-EMPTY value (herdr's Option::or would stop at Some("")).
+//   - agent label chain: display_agent -> name -> agent -> title
+//     (agent_sidebar.rs:262-266), preserving present empty values just like
 //
 // Grouping divergence (DESIGN-p10 §3.1): herdr's panel is a FLAT list;
-// venule's sidebar keeps its P3a machine/workspace group headers. Agents
-// group by workspace (first-appearance order over the ordered list); rows
-// within a group follow the ordered list. Selection stays 1:1: every row
-// carries pane_index into the FULL flat pane list.
+// this model's legacy sidebar path still groups rows by workspace.
 //
 // When the endpoint snapshot carries no agents (degraded endpoint),
 // build_sidebar_groups falls back to the P3a all-panes model unchanged.
@@ -72,12 +68,17 @@ pub fn status_text(status: str) -> str {
     return "unknown"
 }
 
-// herdr agent_sidebar.rs:385-393 — the fallback status text.
+// herdr agent_sidebar.rs:385-393 + client.patch (Lucas's LIVE herdr) — the
+// fallback status text. client.patch splits upstream's `Idle | Unknown =>
+// "idle"` into `Idle => "idle"` + `Unknown => "unknown"`, so an unknown-status
+// agent renders "unknown" (muted) — matching the live server, which reports
+// agent_status "unknown" for plain panes. Upstream's "idle" is NOT the target.
 pub fn sidebar_status_text(status: str) -> str {
     if status == "blocked" { return "blocked" }
     if status == "done" { return "done" }
     if status == "working" { return "working" }
-    return "idle" // Idle | Unknown -> "idle"
+    if status == "idle" { return "idle" }
+    return "unknown" // Unknown -> "unknown" (client.patch); unrecognized too
 }
 
 // herdr agent_sidebar.rs:270-275 — the row's status text: the server's
@@ -97,10 +98,10 @@ pub fn agent_state_text(a: client.endpoint.SnapshotAgent) -> str {
 // herdr agent_sidebar.rs:262-266 — the agent label chain (first non-empty;
 // DESIGN-p10 §3.1 divergence noted in the header).
 pub fn agent_label_chain(a: client.endpoint.SnapshotAgent) -> str {
-    if a.display_agent.trim().len() > 0 { return a.display_agent.clone() }
-    if a.name.trim().len() > 0 { return a.name.clone() }
-    if a.agent.trim().len() > 0 { return a.agent.clone() }
-    if a.title.trim().len() > 0 { return a.title.clone() }
+    if a.has_display_agent { return a.display_agent.clone() }
+    if a.has_name { return a.name.clone() }
+    if a.has_agent { return a.agent.clone() }
+    if a.has_title { return a.title.clone() }
     ""
 }
 
@@ -411,7 +412,10 @@ test "status priority and text tables match herdr" {
     assert sidebar_status_text("done") == "done"
     assert sidebar_status_text("working") == "working"
     assert sidebar_status_text("idle") == "idle"
-    assert sidebar_status_text("unknown") == "idle"
+    // client.patch (Lucas's LIVE herdr) splits upstream's Idle|Unknown=>idle:
+    // Unknown renders "unknown" (muted), not "idle". Do not revert to upstream.
+    assert sidebar_status_text("unknown") == "unknown"
+    assert sidebar_status_text("nonsense") == "unknown" // unrecognized -> unknown too
 }
 
 fn mk_agent(move pane_id: str, move status: str, seq: u64, move ws: str) -> client.endpoint.SnapshotAgent {
@@ -420,9 +424,13 @@ fn mk_agent(move pane_id: str, move status: str, seq: u64, move ws: str) -> clie
         workspace_id: ws,
         tab_id: "${ws}:t1",
         name: "",
+        has_name: false,
         display_agent: "",
+        has_display_agent: false,
         agent: "pi",
+        has_agent: true,
         title: "",
+        has_title: false,
         terminal_title: "",
         terminal_title_stripped: "",
         agent_status: status,
@@ -473,30 +481,28 @@ test "ordered ids: snapshot order, priority order, agent view filter" {
     assert v[1] == "w9:p1"
 }
 
-test "agent label chain and state text follow herdr" {
+test "agent label chain preserves present-empty Option values" {
     let a = mk_agent("w9:p1", "idle", 1, "w9")
-    a.agent = ""
-    // Fully empty identity -> "" (the chain is total).
-    assert agent_label_chain(a) == ""
-    a.agent = "pi"
-    // The chain falls through to the agent field.
-    assert agent_label_chain(a) == "pi"
-    a.display_agent = "huginn"
-    assert agent_label_chain(a) == "huginn"
     a.display_agent = ""
+    a.has_display_agent = true
     a.name = "session-name"
+    a.has_name = true
+    assert agent_label_chain(a) == ""
+    a.has_display_agent = false
     assert agent_label_chain(a) == "session-name"
-    a.name = ""
-    a.agent = ""
+    a.has_name = false
+    a.agent = "pi"
+    a.has_agent = true
+    assert agent_label_chain(a) == "pi"
+    a.has_agent = false
     a.title = "Some Task"
+    a.has_title = true
     assert agent_label_chain(a) == "Some Task"
-    // state text: the override wins; else sidebar_status_text.
     assert agent_state_text(a) == "idle"
     let labels: Vec<(str, str)> = Vec.new()
     labels.push(("idle", "⏳ 2 subagents (task)"))
     a.state_labels = labels
     assert agent_state_text(a) == "⏳ 2 subagents (task)"
-    // A blank override falls through (the trim guard).
     let blank: Vec<(str, str)> = Vec.new()
     blank.push(("idle", "   "))
     a.state_labels = blank
@@ -541,10 +547,12 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
     let agents: Vec<client.endpoint.SnapshotAgent> = Vec.new()
     let a1 = mk_agent("w9:p42", "working", 29, "w9")
     a1.display_agent = "huginn"
+    a1.has_display_agent = true
     a1.title = "Remove Nook"
     agents.push(a1)
     let a2 = mk_agent("w9:p1Q", "idle", 32, "w9")
     a2.display_agent = "huginn"
+    a2.has_display_agent = true
     a2.title = "Herdr Blood"
     a2.focused = true
     agents.push(a2)

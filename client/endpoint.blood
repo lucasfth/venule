@@ -196,9 +196,13 @@ pub struct SnapshotAgent {
     pub workspace_id: str
     pub tab_id: str
     pub name: str
+    pub has_name: bool
     pub display_agent: str
+    pub has_display_agent: bool
     pub agent: str
+    pub has_agent: bool
     pub title: str
+    pub has_title: bool
     pub terminal_title: str
     pub terminal_title_stripped: str
     pub agent_status: str // "idle" | "working" | "blocked" | "done" (wire deserializer; else unknown)
@@ -997,9 +1001,13 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
                             workspace_id: x.str_or("workspace_id", "")?,
                             tab_id: x.str_or("tab_id", "")?,
                             name: x.str_or("name", "")?,
+                            has_name: x.get_field("name")?.is_some(),
                             display_agent: x.str_or("display_agent", "")?,
+                            has_display_agent: x.get_field("display_agent")?.is_some(),
                             agent: x.str_or("agent", "")?,
+                            has_agent: x.get_field("agent")?.is_some(),
                             title: x.str_or("title", "")?,
+                            has_title: x.get_field("title")?.is_some(),
                             terminal_title: x.str_or("terminal_title", "")?,
                             terminal_title_stripped: x.str_or("terminal_title_stripped", "")?,
                             agent_status: x.str_or("agent_status", "")?,

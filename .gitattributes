@@ -1,0 +1,6 @@
+# GitHub's linguist has no .blood grammar, so the language bar counts the
+# Blood sources as "other" prose. This mapping makes the bar reflect the
+# repo's actual language: the client and harness tools are Blood, with C
+# FFI shims (client/host_term.c, harness/pty_shim.c, terminal-probe/
+# pty_probe.c) as the documented stdlib-gap workaround.
+*.blood linguist-language=Blood

@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:pT1 ─────────────────────────────────────────────────────┐
+│ PIN-17                                                                       │
+│ PIN-18                                                                       │
+│ PIN-19                                                                       │
+│ PIN-20                                                                       │
+│ PIN-21                                                                       │
+│ PIN-22                                                                       │
+│ PIN-23                                                                       │
+│ PIN-24                                                                       │
+│ PIN-25                                                                       │
+│ PIN-26                                                                       │
+│ PIN-27                                                                       │
+│ PIN-28                                                                       │
+│ PIN-29                                                                       │
+│ PIN-30                                                                       │
+│ PIN-31                                                                       │
+│ PIN-32                                                                       │
+│ PIN-33                                                                       │
+│ PIN-34                                                                       │
+│ PIN-35                                                                       │
+│ PIN-36                                                                       │
+│ PIN-37                                                                       │
+│▸[0;7;39;49mP[0mIN-38                                                                       │
+└─ [COPY] r39/39 · copy mode — /? search n/N q:exit · q:exit esc:back v:vis V:l┘

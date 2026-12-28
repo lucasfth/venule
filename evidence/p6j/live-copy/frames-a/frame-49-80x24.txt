@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:pT1 ─────────────────────────────────────────────────────┐
+│ LIVE-23                                                                      │
+│ LIVE-24                                                                      │
+│ LIVE-25                                                                      │
+│ LIVE-26                                                                      │
+│ LIVE-27                                                                      │
+│ LIVE-28                                                                      │
+│ LIVE-29                                                                      │
+│ LIVE-30                                                                      │
+│ LIVE-31                                                                      │
+│ LIVE-32                                                                      │
+│ LIVE-33                                                                      │
+│ LIVE-34                                                                      │
+│ LIVE-35                                                                      │
+│ LIVE-36                                                                      │
+│ LIVE-37                                                                      │
+│ LIVE-38                                                                      │
+│ LIVE-39                                                                      │
+│ LIVE-40                                                                      │
+│ LIVE-41                                                                      │
+│ LIVE-42                                                                      │
+│ LIVE-43                                                                      │
+│▸[0;7;39;49mL[0mIVE-44                                                                      │
+└─ [COPY] r45/45 · copy mode — /? search n/N q:exit · q:exit esc:back v:vis V:l┘

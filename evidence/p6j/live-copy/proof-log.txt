@@ -1,0 +1,43 @@
+=== P6j ITEM 2 LIVE SCROLLBACK DURING COPY MODE PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p47 server_pid=1716
+  ok   — baseline pane count 8
+
+--- scratch tab ---
+  scratch tab=w9:tP6 pane=w9:pT1
+  ok   — scratch tab created
+
+--- RUN A (tracking): PTY harness ---
+  harness exit=0
+  ok   — RUN A pty_harness exited 0 (client quit via prefix+d)
+--- RUN A frame replay ---
+  copy-mode frames: 30
+  ok   — RUN A: at least 4 copy-mode frames (view was live during output)
+  first copy frame LIVE window: 1..21   last: 34..54
+  ok   — RUN A: copy view followed the live output (max LIVE advanced >= 8 while in copy mode)
+  ok   — RUN A: the visible window slid to newer content (min LIVE advanced)
+
+--- RUN B (re-pin): PTY harness ---
+  harness exit=0
+  ok   — RUN B pty_harness exited 0 (client quit via prefix+d)
+--- RUN B frame replay ---
+  copy-mode frames: 37
+  ok   — RUN B: at least 6 copy-mode frames
+  ok   — RUN B: a top-pinned copy frame exists after 'g' (window at buffer top, contains PIN-1)
+  ok   — RUN B: tracking was live before 'g' (a pre-pin copy frame reached PIN >= 45)
+  last top-pinned frame max PIN: 21 (window stands while PIN-1..80 keeps emitting)
+  ok   — RUN B: the pinned window held (max PIN <= 30 — newer output did NOT slide in)
+  final copy frame max PIN: 73 (after 'G' — the loop kept emitting during the pin)
+  ok   — RUN B: after 'G' the view shows the newer content (max PIN >= 55 — output continued during the pin)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p47 server_pid=1716 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p47 -> w9:p47)
+  ok   — server never restarted (pid 1716 -> 1716)
+  ok   — zero scratch leaks (no venule-p6j-live label)
+
+RESULT: PASS — item 2 proven: the copy view updates live during copy mode (RUN A: the window follows the live output) and holds a scrolled window while output continues (RUN B: herdr re-pin semantics), with preservation intact.

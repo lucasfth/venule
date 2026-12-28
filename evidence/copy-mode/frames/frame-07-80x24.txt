@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p6M ─────────────────────────────────────────────────────┐
+│ VLINE-220                                                                    │
+│ VLINE-221                                                                    │
+│ VLINE-222                                                                    │
+│ VLINE-223                                                                    │
+│ VLINE-224                                                                    │
+│ VLINE-225                                                                    │
+│ VLINE-226                                                                    │
+│ VLINE-227                                                                    │
+│ VLINE-228                                                                    │
+│ VLINE-229                                                                    │
+│ VLINE-230                                                                    │
+│ VLINE-231                                                                    │
+│ VLINE-232                                                                    │
+│ VLINE-233                                                                    │
+│ VLINE-234                                                                    │
+│ VLINE-235                                                                    │
+│ VLINE-236                                                                    │
+│ VLINE-237                                                                    │
+│ VLINE-238                                                                    │
+│ VLINE-239                                                                    │
+│ VLINE-240                                                                    │
+│▸VLINE-241                                                                    │
+└─ [COPY] r242/302 · q:exit esc:back v:vis V:line y:copy ──────────────────────┘

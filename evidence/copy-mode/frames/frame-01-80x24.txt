@@ -1,0 +1,24 @@
+┌─ venule · w9:p6M · [9/9] · lucasfreytorreshanson@lucas-ma ───────────────────┐
+│ VLINE-278                                                                    │
+│ VLINE-279                                                                    │
+│ VLINE-280                                                                    │
+│ VLINE-281                                                                    │
+│ VLINE-282                                                                    │
+│ VLINE-283                                                                    │
+│ VLINE-284                                                                    │
+│ VLINE-285                                                                    │
+│ VLINE-286                                                                    │
+│ VLINE-287                                                                    │
+│ VLINE-288                                                                    │
+│ VLINE-289                                                                    │
+│ VLINE-290                                                                    │
+│ VLINE-291                                                                    │
+│ VLINE-292                                                                    │
+│ VLINE-293                                                                    │
+│ VLINE-294                                                                    │
+│ VLINE-295                                                                    │
+│ VLINE-296                                                                    │
+│ VLINE-297                                                                    │
+│ VLINE-298                                                                    │
+│ VLINE-299                                                                    │
+└─ q:quit s:view n/p:cycle · [9/9] w9:p6M · 80x24 ─────────────────────────────┘

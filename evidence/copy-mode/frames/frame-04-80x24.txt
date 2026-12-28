@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p6M ─────────────────────────────────────────────────────┐
+│ VLINE-280                                                                    │
+│ VLINE-281                                                                    │
+│ VLINE-282                                                                    │
+│ VLINE-283                                                                    │
+│ VLINE-284                                                                    │
+│ VLINE-285                                                                    │
+│ VLINE-286                                                                    │
+│ VLINE-287                                                                    │
+│ VLINE-288                                                                    │
+│ VLINE-289                                                                    │
+│ VLINE-290                                                                    │
+│ VLINE-291                                                                    │
+│ VLINE-292                                                                    │
+│ VLINE-293                                                                    │
+│ VLINE-294                                                                    │
+│ VLINE-295                                                                    │
+│ VLINE-296                                                                    │
+│ VLINE-297                                                                    │
+│ VLINE-298                                                                    │
+│ VLINE-299                                                                    │
+│ VLINE-300                                                                    │
+│▸➜ config    main ⇡12                                                    │
+└─ [COPY] r302/302 · q:exit esc:back v:vis V:line y:copy ──────────────────────┘

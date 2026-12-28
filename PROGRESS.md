@@ -565,3 +565,75 @@ macOS slave reports 0x0 until a resize lands (documented quirk #1 in
 evidence/harness-parity/; verified directly). The client rendered at its
 24x80 fallback; the input proof is size-independent. The Python original
 behaved identically (P5 parity was byte-identical at 24x80 defaults).
+behaved identically (P5 parity was byte-identical at 24x80 defaults).
+
+## P6b status — COPY MODE parity implemented and proven, 2026-12-29
+
+Mission: venule P6b — COPY MODE parity (scrollback navigation + selection +
+copy). P6a made venule type into panes; P6b lets Lucas scroll back through
+and copy pane/agent output — the next highest-value gap for the agent
+workflow.
+
+Design + grounding: `DESIGN-p6b-copy-mode.md` (repo root). It records herdr's
+copy mode (entry binding `prefix+[` default, the navigation/selection keymap,
+the visual anchor→cursor selection model, and the pbcopy-first / OSC-52-
+fallback clipboard order from herdr-src src/selection.rs:355-373), the
+ReadSource semantics (`recent` = the trailing N of scrollback + screen,
+server-capped at 1000 — herdr-src src/app/api_helpers.rs:112-137), and the
+venule dispatch design.
+
+Implementation (5 files, existing behavior preserved):
+
+- `client/keymaps.blood` — new `VenuleAction::CopyMode`; the `copy_mode`
+  field (herdr default `prefix+[`) now maps to it (was Recognized).
+- `client/api.blood` — `pane_read_recent(pane_id, lines)` over the existing
+  one-request-per-connection `call()` pattern (source=recent, capped 1000).
+- `client/clipboard.blood` (new) — `base64_encode`, `osc52_sequence` (herdr's
+  BEL format), and `pbcopy` via `std.sys.Process` (`spawn_stdin`). herdr's
+  local-macOS order: platform tool first, OSC 52 fallback.
+- `client/render.blood` — `copy_frame` (bordered scrollback view with COPY
+  chrome, cursor gutter, reverse-video selection, position/selection status)
+  plus pure `order_selection` / `selection_text` / `selection_counts`.
+- `client/main.blood` — a copy-mode key router (herdr parity: arrows + vi
+  hjkl, PageUp/Down + ctrl-b/f/u/d, g/G, 0/$/^/home/end, v/space + V
+  selection, y/enter copy, q/esc exit) over a source=recent snapshot taken
+  at entry; a copy-mode render branch; `std.sys.SystemProcess` wired in.
+
+Dispatch semantics: inside copy mode EVERY key is consumed by the copy
+router before the picker/rename/prefix/legacy/passthrough branches (herdr's
+route_copy_mode_key sees all keys). The selection is the ordered anchor→
+cursor range (herdr sync_copy_selection); moving the cursor extends it. Copy
+writes each selected row + \n to the clipboard via pbcopy, falling back to
+OSC 52, then exits to the live view with a `yanked N lines` / `copied N chars`
+note.
+
+Proof (STEP 3, `evidence/copy-mode/copy-mode.md`): one Blood PTY harness run
+against the live server, scripted scratch only (focus:false tab w9:t20 / pane
+w9:p6M, seeded over the NDJSON socket with `seq 1 300 | sed s/^/VLINE-/`).
+Fed ctrl+b [ (enter copy mode), G, pageup×3, V, j, j, y, q. Frames show the
+scrollback view (VLINE-220..241, above the live screen's 278..299), the 3-row
+selection (`r242-244 3L sel`), and the post-copy live view (`yanked 3 lines`);
+`pbpaste` equals `VLINE-241\nVLINE-242\nVLINE-243\n`. The raw capture carries
+198 `\x1b[7m`/`\x1b[27m` pairs (the reverse-video highlighting; the harness
+vt model is codepoint-only). Seeding went through the socket, not by typing,
+because venule's legacy aliases consume bare q/n/p/s before pass-through.
+
+Preservation audit: before/after pane+tab inventories identical — 8 panes,
+focus w9:p1Q, 2 tabs, scratch closed and verified gone, zero leaks, server
+never restarted. Copy mode is read-only over the server (pane.read); the only
+mutation is the clipboard write on y (the same side effect herdr's copy has).
+
+Test suite: `blood test` 35/35 (27 carried + 8 new: 3 clipboard, 1 api
+pane_read_recent, 4 render). `blood check` ok; `blood lint` exit 0 (three
+advice items: the two pre-existing sidebar ones plus a new bool_param_flag on
+order_selection); `blood build` ok. The two pre-existing live lifecycle tests
+were made scratch-aware — their concurrent `before` snapshots could capture
+the other test's venule-* scratch tab (a pre-existing race the third
+concurrent live test widened); they now exclude venule-* scratch from the
+identity preservation check. Harness untouched: `blood test` 16/16.
+
+Deferred gaps (DESIGN, documented not implemented): search-in-copy-mode
+(/ ? n N — herdr searches server-side over the full history), word/paragraph
+motion (w b e W B E { } — herdr delegates to pane.copy_motion), block
+selection (herdr has none), mouse, and live scrollback updates during copy
+mode (venule snapshots at entry; herdr live-updates via content_revision).

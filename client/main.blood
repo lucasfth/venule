@@ -3735,6 +3735,8 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
                     workspace_id: "",
                     workspace_label: sec.status,
                     rows: no_rows,
+                    workspace_icon: "",
+                    workspace_status: "",
                     host_load: "",
                     host_storage: "",
                     branch: "",

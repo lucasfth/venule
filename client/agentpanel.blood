@@ -190,6 +190,48 @@ fn pane_index_of(panes: Vec<client.api.PaneRef>, pane_id: str) -> i64 {
 // P3a SidebarGroup shape so the existing frame renderer, token attach and
 // selection mapping work unchanged. When the snapshot carries no agents,
 // falls back to client.sidebar.build_groups (the degraded-endpoint path).
+//
+// AUDIT item 3 (herdr spaces parity): one group per SNAPSHOT workspace in
+// snapshot order — herdr's spaces section iterates snapshot.workspaces
+// (endpoint_sidebar.rs render_expanded; sidebar.rs workspace_entries) and
+// renders EVERY workspace, agents or not: the host-summary token rows
+// ($host_load/$host_storage ride the first workspace; ["branch",
+// "git_status"] every workspace) and the ["state_icon","workspace"] icon
+// attach to those groups (attach_tokens / workspace_icon). Rows inside a
+// group stay AGENTS-ONLY (P10/UG17). Agents whose workspace is absent from
+// the snapshot keep the append behavior (degraded snapshot).
+fn agent_row_for(
+    panes: Vec<client.api.PaneRef>,
+    workspaces: Vec<client.api.WorkspaceRef>,
+    a: client.endpoint.SnapshotAgent,
+    want: str,
+    indicators: str
+) -> Option<client.sidebar.SidebarRow> {
+    let pidx = pane_index_of(panes, want)
+    if pidx < 0 { return Option.None }
+    let wlabel: str = ""
+    for x in 0..workspaces.len() {
+        if workspaces[x].workspace_id == a.workspace_id { wlabel = workspaces[x].label.clone() }
+    }
+    if wlabel.trim().len() == 0 { wlabel = a.workspace_id.clone() }
+    let label = agent_label_chain(a)
+    // Title fallback chain (venule P3a): the agent label first; when the
+    // label chain is empty, the pane title chain; then the workspace.
+    let title = label.clone()
+    if title.trim().len() == 0 {
+        let p = panes[pidx.to_u64()]
+        title = client.sidebar.resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel)
+    }
+    Option.Some(client.sidebar.SidebarRow {
+        pane_id: want.clone(),
+        pane_index: pidx.to_u64(),
+        icon: status_icon(a.agent_status, indicators),
+        title,
+        status_label: agent_state_text(a),
+        focused: a.focused
+    })
+}
+
 pub fn build_sidebar_groups(
     panes: Vec<client.api.PaneRef>,
     workspaces: Vec<client.api.WorkspaceRef>,
@@ -203,8 +245,50 @@ pub fn build_sidebar_groups(
     }
     let ordered = ordered_agent_ids(snap.agents.clone(), snap.agent_order.clone(), snap.agent_view_label, sort)
     let groups: Vec<client.sidebar.SidebarGroup> = Vec.new()
+    // Pass 1: one group per snapshot workspace, in snapshot order (herdr
+    // spaces order). Agent rows inside a group follow the UG17 ordering.
+    for w in 0..snap.workspaces.len() {
+        let sw = snap.workspaces[w]
+        let wid = sw.workspace_id.clone()
+        let wlabel: str = ""
+        for x in 0..workspaces.len() {
+            if workspaces[x].workspace_id == wid { wlabel = workspaces[x].label.clone() }
+        }
+        if wlabel.trim().len() == 0 { wlabel = sw.label.clone() }
+        let rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+        for want in ordered {
+            let found: Option<client.endpoint.SnapshotAgent> = Option.None
+            for a in snap.agents {
+                if a.pane_id == want && a.workspace_id == wid { found = Option.Some(a.clone()) }
+            }
+            let a = match found {
+                .Some(x) => x,
+                .None => { continue }
+            }
+            let row_opt = agent_row_for(panes, workspaces, a, want, indicators)
+            match row_opt {
+                .Some(r) => { rows.push(r) },
+                .None => { }
+            }
+        }
+        groups.push(client.sidebar.SidebarGroup {
+            machine: machine.clone(),
+            workspace_id: wid,
+            workspace_label: wlabel,
+            rows,
+            workspace_icon: status_icon(sw.agent_status, indicators),
+            workspace_status: sw.agent_status.clone(),
+            host_load: "",
+            host_storage: "",
+            branch: "",
+            git_ahead: 0,
+            git_behind: 0
+        })
+    }
+    // Pass 2 (defensive): agents whose workspace is absent from the
+    // snapshot keep the pre-AUDIT-3 append behavior (appended to an
+    // existing same-workspace group, or appended as a new group).
     for want in ordered {
-        // Find the agent record.
         let found: Option<client.endpoint.SnapshotAgent> = Option.None
         for a in snap.agents {
             if a.pane_id == want { found = Option.Some(a.clone()) }
@@ -213,42 +297,43 @@ pub fn build_sidebar_groups(
             .Some(x) => x,
             .None => { continue }
         }
-        let pidx = pane_index_of(panes, want)
-        if pidx < 0 { continue }
         let wid = a.workspace_id.clone()
-        let wlabel = workspace_label_for(workspaces, wid)
-        let label = agent_label_chain(a)
-        // Title fallback chain (venule P3a): the agent label first; when the
-        // label chain is empty, the pane title chain; then the workspace.
-        let title = label.clone()
-        if title.trim().len() == 0 {
-            let p = panes[pidx.to_u64()]
-            title = client.sidebar.resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel)
+        // Agents whose workspace IS in the snapshot were handled by
+        // pass 1 (snapshot order); pass 2 covers only the rest.
+        let in_snapshot = false
+        for w in 0..snap.workspaces.len() {
+            if snap.workspaces[w].workspace_id == wid { in_snapshot = true }
         }
-        let row = client.sidebar.SidebarRow {
-            pane_id: want.clone(),
-            pane_index: pidx.to_u64(),
-            icon: status_icon(a.agent_status, indicators),
-            title,
-            status_label: agent_state_text(a),
-            focused: a.focused
-        }
-        if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
-            let rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-            rows.push(row)
-            groups.push(client.sidebar.SidebarGroup {
-                machine: machine.clone(),
-                workspace_id: wid.clone(),
-                workspace_label: wlabel.clone(),
-                rows,
-                host_load: "",
-                host_storage: "",
-                branch: "",
-                git_ahead: 0,
-                git_behind: 0
-            })
-        } else {
-            groups[groups.len() - 1].rows.push(row)
+        if in_snapshot { continue }
+        let row_opt = agent_row_for(panes, workspaces, a, want, indicators)
+        match row_opt {
+            .None => { continue }
+            .Some(row) => {
+                let covered: i64 = -1
+                for g in 0..groups.len() {
+                    if groups[g].workspace_id == wid { covered = g.to_i64() }
+                }
+                if covered >= 0 {
+                    groups[covered.to_u64()].rows.push(row)
+                } else {
+                    let wlabel = workspace_label_for(workspaces, wid)
+                    let rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                    rows.push(row)
+                    groups.push(client.sidebar.SidebarGroup {
+                        machine: machine.clone(),
+                        workspace_id: wid,
+                        workspace_label: wlabel,
+                        rows,
+                        workspace_icon: "",
+                        workspace_status: "",
+                        host_load: "",
+                        host_storage: "",
+                        branch: "",
+                        git_ahead: 0,
+                        git_behind: 0
+                    })
+                }
+            }
         }
     }
     groups
@@ -584,6 +669,73 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
     let count: u64 = 0
     for g in g3 { count = count + g.rows.len() }
     assert count == 3
+}
+
+test "build_sidebar_groups keeps every snapshot workspace (AUDIT item 3 / herdr spaces parity)" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w6:p1", "w6", "shell")) // NOT an agent
+    panes.push(mk_pane("w9:p1Q", "w9", "Herdr Blood")) // agent
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w6", "[1] ecoray"))
+    wss.push(mk_ws("w9", "[2] personal"))
+    let agents: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    let a1 = mk_agent("w9:p1Q", "idle", 32, "w9")
+    a1.display_agent = "huginn"
+    a1.title = "Herdr Blood"
+    agents.push(a1)
+    let sws: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    sws.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 0, git_behind: 0, host_load: " 28%  8.8G", host_storage: "  40G    80%", worktree_linked: false, worktree_label: "" })
+    sws.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "working", branch: "main", git_ahead: 1, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "" })
+    let snap = client.endpoint.Snapshot {
+        boot_id: "b",
+        focused_workspace_id: "w9",
+        focused_tab_id: "w9:t1",
+        focused_pane_id: "w9:p1Q",
+        workspaces: sws.clone(),
+        tabs: Vec.new(),
+        commands: Vec.new(),
+        agents,
+        agent_order: Vec.new(),
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
+    }
+    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots")
+    // Snapshot order: w6 first (no agents -> header + tokens only), w9 second.
+    assert groups.len() == 2
+    assert groups[0].workspace_id == "w6"
+    assert groups[0].workspace_label == "[1] ecoray"
+    assert groups[0].rows.len() == 0
+    assert groups[0].workspace_icon == "·" // unknown -> dot
+    assert groups[0].workspace_status == "unknown"
+    assert groups[1].workspace_id == "w9"
+    assert groups[1].workspace_label == "[2] personal"
+    assert groups[1].rows.len() == 1
+    assert groups[1].rows[0].pane_id == "w9:p1Q"
+    assert groups[1].workspace_icon == "●" // working -> dot
+    // attach_tokens fills BOTH groups from the snapshot (host tokens ride
+    // the first workspace; branch/git_status every workspace).
+    let attached = client.sidebar.attach_tokens(groups, sws)
+    assert attached[0].host_load == " 28%  8.8G"
+    assert attached[0].host_storage == "  40G    80%"
+    assert attached[0].branch == "main"
+    assert attached[1].branch == "main"
+    assert attached[1].git_ahead == 1
 }
 
 test "agent_cycle wraps from the focused agent (herdr actions.rs:902-925)" {

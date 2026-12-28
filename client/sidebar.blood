@@ -112,6 +112,7 @@ pub struct SidebarRow {
     pub title: str
     pub status_label: str
     pub focused: bool
+    pub rendered_rows: Vec<str>
 }
 
 pub struct SidebarGroup {
@@ -159,14 +160,7 @@ pub fn build_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.W
         let p = panes[i]
         let wid = p.workspace_id
         let wlabel = workspace_label_for(workspaces, wid)
-        let row = SidebarRow {
-            pane_id: p.pane_id.clone(),
-            pane_index: i,
-            icon: product_icon(p.agent, p.display_agent, p.agent_profile),
-            title: resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel),
-            status_label: status_label(p.agent_status, p.needs_input, false),
-            focused: p.focused
-        }
+        let row = SidebarRow { pane_id: p.pane_id.clone(), pane_index: i, icon: product_icon(p.agent, p.display_agent, p.agent_profile), title: resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel), status_label: status_label(p.agent_status, p.needs_input, false), focused: p.focused, rendered_rows: Vec.new() }
         if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
             let rows: Vec<SidebarRow> = Vec.new()
             rows.push(row)
@@ -387,17 +381,46 @@ fn agent_row_line(row: SidebarRow, selected: bool, width: u64, p: client.theme.P
 // sidebar.rs:246-265); venule's text capture renders them muted with the
 // arrow glyphs (content parity; the color divergence is DESIGN-p6i). Empty
 // text -> empty string (the caller skips the push).
-fn token_row(text: str, width: u64, p: client.theme.Palette) -> str {
+// Configured host tokens use custom-token styling in herdr; branch and
+// git-status use the normal secondary/green/red palette styles.
+fn token_row(text: str, width: u64, p: client.theme.Palette, color: u64) -> str {
     if text.is_empty() { return "" }
-    let muted = client.theme.style_span(p.overlay0, p.sidebar_bg, 0)
-    if width < 4 { return span(client.render.cell("", width, " "), muted, false, false) }
+    if width < 4 { return span(client.render.cell("", width, " "), client.theme.style_span(color, p.sidebar_bg, 0), false, false) }
     let indent = "   "
     let max_t = if width > cp_len(indent) { width - cp_len(indent) } else { 0 }
     let t = client.render.cell(text, max_t, "")
     let line = ""
     line.push(indent)
     line.push(t)
-    span(client.render.cell(line, width, " "), muted, false, false)
+    span(client.render.cell(line, width, " "), client.theme.style_span(color, p.sidebar_bg, 0), false, false)
+}
+
+fn space_token_value(group: SidebarGroup, token: str) -> str {
+    if token == "state_icon" { return group.workspace_icon.clone() }
+    if token == "workspace" { return group.workspace_label.clone() }
+    if token == "branch" { return group.branch.clone() }
+    if token == "git_status" { return branch_git_text("", group.git_ahead, group.git_behind) }
+    if token == "$$host_load" { return group.host_load.clone() }
+    if token == "$$host_storage" { return group.host_storage.clone() }
+    ""
+}
+
+fn configured_space_rows(group: SidebarGroup, rows: Vec<Vec<str>>, width: u64, p: client.theme.Palette) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for ri in 0..rows.len() {
+        let line = ""
+        let has = false
+        for ti in 0..rows[ri].len() {
+            let token = rows[ri][ti]
+            let value = space_token_value(group, token)
+            if value.is_empty() { continue }
+            if has { line.push(" · ") }
+            line.push(value)
+            has = true
+        }
+        if has { out.push(token_row(line, width, p, p.overlay0)) }
+    }
+    out
 }
 
 // P6i item 3: the branch + git_status line text (herdr's ["branch",
@@ -424,7 +447,7 @@ fn branch_git_text(branch: str, ahead: i64, behind: i64) -> str {
 // client.render.frame (rows joined with CRLF; every row exactly cols
 // codepoints wide) so \x1b[H + overwrite leaves no artifacts. The hint
 // (P3b row 9) rides the status line: prefix indicator / transient notes.
-pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette) -> str {
+pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette, space_rows: Vec<Vec<str>>) -> str {
     if rows == 0 || cols == 0 { return "" }
     let idx = sel + 1
     let hint_short = client.render.cell(hint, 40, "")
@@ -455,21 +478,12 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
                 prev_machine = group.machine.clone()
             }
         }
-        // P6i item 3: host-summary tokens above the workspace line (herdr's
-        // ["$host_load"], ["$host_storage"] space rows; only the first
-        // workspace on a machine carries them).
-        let hl = token_row(group.host_load, content_w, p)
-        if !hl.is_empty() { lines.push(hl) }
-        let hs = token_row(group.host_storage, content_w, p)
-        if !hs.is_empty() { lines.push(hs) }
-        lines.push(workspace_header_line(group, content_w, p))
-        // P6i item 3: branch + git_status below the workspace line.
-        let bg = branch_git_text(group.branch, group.git_ahead, group.git_behind)
-        let bgline = token_row(bg, content_w, p)
-        if !bgline.is_empty() { lines.push(bgline) }
+        // Resolve configured [ui.sidebar.spaces].rows in source order.
+        let space_lines = configured_space_rows(group, space_rows, content_w, p)
+        for si in 0..space_lines.len() { lines.push(space_lines[si].clone()) }
         for r in 0..group.rows.len() {
             let row = group.rows[r]
-            lines.push(agent_row_line(row, row.pane_index == sel, content_w, p))
+            if row.rendered_rows.len() > 0 { for ar in 0..row.rendered_rows.len() { lines.push(client.render.cell(row.rendered_rows[ar], content_w, " ")) } } else { lines.push(agent_row_line(row, row.pane_index == sel, content_w, p)) }
         }
     }
     // Overflow: herdr scrolls; venule P3a truncates and notes the rest.
@@ -636,7 +650,18 @@ test "build_groups groups panes by workspace under the machine" {
 
 test "sidebar frame is a rows x cols panel with headers and selection" {
     let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
-    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "", client.theme.catppuccin())
+    let default_rows: Vec<Vec<str>> = Vec.new()
+    default_rows.push(Vec.new())
+    default_rows.push(Vec.new())
+    default_rows.push(Vec.new())
+    default_rows.push(Vec.new())
+    default_rows[0].push("$$host_load")
+    default_rows[1].push("$$host_storage")
+    default_rows[2].push("state_icon")
+    default_rows[2].push("workspace")
+    default_rows[3].push("branch")
+    default_rows[3].push("git_status")
+    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "", client.theme.catppuccin(), default_rows)
     let lines = f.split("\r\n")
     assert lines.len() == 14
     let ok = true
@@ -657,8 +682,8 @@ test "sidebar frame is a rows x cols panel with headers and selection" {
         joined.push("\n")
     }
     assert joined.contains("── testmachine ")
-    assert joined.contains("── [1] ecoray ")
-    assert joined.contains("── [2] personal ")
+    assert joined.contains("[1] ecoray")
+    assert joined.contains("[2] personal")
     // Exactly one row carries the selection marker, and it is the
     // selected pane's row: sel=1 is the fixture agent pane w9:pA
     // (session title "alpha session").
@@ -701,7 +726,7 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     // P6i: cp_len/row geometry measure display width — a CJK title counts
     // two cells per character, and every rendered row stays exactly `width`
     // cells wide (the rows x cols invariant, herdr's display_width model).
-    let row = SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "终端标题", status_label: "working", focused: false }
+    let row = SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "终端标题", status_label: "working", focused: false, rendered_rows: Vec.new() }
     // "终端标题" = 8 cells; the row geometry reserves icon+space+status.
     let line = agent_row_line(row, false, 40, client.theme.catppuccin())
     assert cp_len(visible(line)) == 40
@@ -714,9 +739,9 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     // The full sidebar frame with CJK content: every row exactly 72 cells.
     let groups: Vec<SidebarGroup> = Vec.new()
     let rows: Vec<SidebarRow> = Vec.new()
-    rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true })
+    rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true, rendered_rows: Vec.new() })
     groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "", client.theme.catppuccin())
+    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "", client.theme.catppuccin(), Vec.new())
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true
@@ -767,7 +792,18 @@ test "the sidebar frame renders host-summary token rows and keeps the width" {
     snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "" })
     let attached = attach_tokens(groups, snap)
     // Tall enough for both blocks' token rows (+ machine header, borders).
-    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "", client.theme.catppuccin())
+    let default_rows: Vec<Vec<str>> = Vec.new()
+    default_rows.push(Vec.new())
+    default_rows.push(Vec.new())
+    default_rows.push(Vec.new())
+    default_rows.push(Vec.new())
+    default_rows[0].push("$$host_load")
+    default_rows[1].push("$$host_storage")
+    default_rows[2].push("state_icon")
+    default_rows[2].push("workspace")
+    default_rows[3].push("branch")
+    default_rows[3].push("git_status")
+    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "", client.theme.catppuccin(), default_rows)
     let lines = f.split("\r\n")
     assert lines.len() == 16
     let ok = true

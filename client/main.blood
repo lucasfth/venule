@@ -201,7 +201,8 @@ priv fn sidebar_groups(
         machine,
         snap,
         client.config.ui_agent_panel_sort(cfg),
-        client.config.ui_status_indicators(cfg)
+        client.config.ui_status_indicators(cfg),
+        cfg
     )
 }
 
@@ -447,6 +448,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // client/shell/state.rs:1231-1237). The mode bar renders INSIDE
             // that area (over its bottom row), so only the tab bar is
             // subtracted here.
+            let sidebar_width = client.config.ui_sidebar_column(cfg, cols, sidebar_mode)
+            let main_cols = if cols > sidebar_width { cols - sidebar_width } else { cols }
             let surf_rows = if rows >= 2 { rows - 1 } else { rows }
             let hello_ok = if term_mode.len() > 0 {
                 // P10/UG16: the terminal mode opens with TerminalHello (tag
@@ -470,7 +473,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
                 tok
             } else {
-                client.endpoint.send_hello(ep_fd, surf_rows, cols) ?? false
+                client.endpoint.send_hello(ep_fd, surf_rows, main_cols) ?? false
             }
             if !hello_ok {
                 note = "endpoint hello failed — command bindings degrade"
@@ -565,7 +568,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher_scroll = msc
         }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -592,8 +595,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     // Before P7 a resize only re-rendered locally — the pane
                     // PTYs kept stale dimensions after every terminal resize.
                     if ep_raw >= 0 {
+                        let sidebar_width = client.config.ui_sidebar_column(cfg, cols, sidebar_mode)
+                        let main_cols = if cols > sidebar_width { cols - sidebar_width } else { cols }
                         let sr = if rows >= 2 { rows - 1 } else { rows }
-                        let _: Option<std.sys.IoError> = try { { client.endpoint.send_resize(ep_fd, cols, sr)?; Option.None } } catch { e => Option.Some(e) }
+                        let _: Option<std.sys.IoError> = try { { client.endpoint.send_resize(ep_fd, main_cols, sr)?; Option.None } } catch { e => Option.Some(e) }
                     }
                 }
             }
@@ -3560,7 +3565,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P10/UG16: the terminal mode renders the frame view; the
                 // client-shell view is suppressed.
                 if term_mode.len() == 0 {
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher)
+                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg)
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3699,7 +3704,7 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
 }
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     // P10/UG15: the mobile switcher overlay replaces the whole frame
     // (cursor home first — the capture/VT contract snapshots on home).
@@ -3716,54 +3721,33 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         return
     }
     let pane = panes[sel]
-    if sidebar_mode {
-        // P6i item 3: attach host-summary tokens from the endpoint snapshot
-        // before rendering (herdr's [ui.sidebar.spaces] rows: $host_load,
-        // $host_storage above the workspace line, branch + git_status below).
+    if sidebar_mode && !ep_tiled {
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        // P10/UG12: the saved-machine sections (herdr endpoints.rs:53-100 —
-        // Local first, then the catalog). venule does not auto-connect in
-        // P10, so remote sections carry their status (connecting/disabled)
-        // and no workspace rows; --remote <target> attaches explicitly.
         let groups3 = groups2
         for rs in 0..remote_secs.len() {
             let sec = remote_secs[rs].clone()
             if !sec.is_local {
                 let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                groups3.push(client.sidebar.SidebarGroup {
-                    machine: sec.label,
-                    workspace_id: "",
-                    workspace_label: sec.status,
-                    rows: no_rows,
-                    workspace_icon: "",
-                    workspace_status: "",
-                    host_load: "",
-                    host_storage: "",
-                    branch: "",
-                    git_ahead: 0,
-                    git_behind: 0
-                })
+                groups3.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
             }
         }
-        let frame = client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette)
-        out.push(frame)
+        out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)))
     } else if ep_tiled {
-        // P7: the tiled desktop view — all panes of the active workspace at
-        // once (the server renders the surface; venule blits it under the
-        // tab bar and over the mode bar).
-        let din = client.desktop.DesktopInput {
-            surface: sess_surface.clone(),
-            tabs: sess_tabs.clone(),
-            focused_workspace_id: sess_focused_ws.clone(),
-            mode_label: mode_label.clone(),
-            hint: hint.clone(),
-            sel_idx: sel,
-            total: panes.len(),
-            sel_pane_id: pane.pane_id.clone(),
-            palette: palette.clone(),
-            mobile_header: mobile_hdr.clone()
+        let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
+        let main_cols = if cols > sw { cols - sw } else { cols }
+        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
+        let groups3 = groups2
+        for rs in 0..remote_secs.len() {
+            let sec = remote_secs[rs].clone()
+            if !sec.is_local {
+                let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                groups3.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+            }
         }
-        let frame = client.desktop.desktop_frame(rows, cols, din)
+        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
+        let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone() }
+        let frame = client.desktop.desktop_frame(rows, main_cols, din)
+        let frame = if sw > 0 { client.desktop.compose_sidebar_frame(rows, cols, sb, sw, frame) } else { frame }
         out.push(frame)
     } else {
         // Endpoint degraded: the pre-P7 single-pane frame (pane.read).

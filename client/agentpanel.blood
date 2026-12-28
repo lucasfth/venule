@@ -200,46 +200,38 @@ fn pane_index_of(panes: Vec<client.api.PaneRef>, pane_id: str) -> i64 {
 // attach to those groups (attach_tokens / workspace_icon). Rows inside a
 // group stay AGENTS-ONLY (P10/UG17). Agents whose workspace is absent from
 // the snapshot keep the append behavior (degraded snapshot).
-fn agent_row_for(
-    panes: Vec<client.api.PaneRef>,
-    workspaces: Vec<client.api.WorkspaceRef>,
-    a: client.endpoint.SnapshotAgent,
-    want: str,
-    indicators: str
-) -> Option<client.sidebar.SidebarRow> {
+fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, tabs: Vec<client.endpoint.SnapshotTab>, a: client.endpoint.SnapshotAgent, want: str, indicators: str, machine: str, layout: Vec<Vec<str>>) -> Option<client.sidebar.SidebarRow> {
     let pidx = pane_index_of(panes, want)
     if pidx < 0 { return Option.None }
-    let wlabel: str = ""
-    for x in 0..workspaces.len() {
-        if workspaces[x].workspace_id == a.workspace_id { wlabel = workspaces[x].label.clone() }
-    }
-    if wlabel.trim().len() == 0 { wlabel = a.workspace_id.clone() }
+    let wlabel = workspace_label_for(workspaces, a.workspace_id)
     let label = agent_label_chain(a)
-    // Title fallback chain (venule P3a): the agent label first; when the
-    // label chain is empty, the pane title chain; then the workspace.
-    let title = label.clone()
-    if title.trim().len() == 0 {
-        let p = panes[pidx.to_u64()]
-        title = client.sidebar.resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel)
+    let title = if label.trim().len() > 0 { label.clone() } else { client.sidebar.resolve_title(panes[pidx.to_u64()].agent, panes[pidx.to_u64()].agent_title, panes[pidx.to_u64()].label, panes[pidx.to_u64()].title, wlabel) }
+    let tab_label = ""
+    for t in tabs { if t.tab_id == a.tab_id && t.custom_label { tab_label = t.label.clone() } }
+    let rendered: Vec<str> = Vec.new()
+    for ri in 0..layout.len() {
+        let line = ""
+        let has = false
+        for ti in 0..layout[ri].len() {
+            let token = layout[ri][ti]
+            let value = if token == "state_icon" { status_icon(a.agent_status, indicators) } else if token == "state_text" { agent_state_text(a) } else if token == "machine" { machine.clone() } else if token == "workspace" { wlabel.clone() } else if token == "tab" { tab_label.clone() } else if token == "pane" { a.title.clone() } else if token == "agent" { label.clone() } else if token == "terminal_title" { a.terminal_title.clone() } else if token == "terminal_title_stripped" { a.terminal_title_stripped.clone() } else { lookup_agent_token(a.tokens, token) }
+            if value.is_empty() { continue }
+            if has { line.push(" · ") }
+            line.push(value)
+            has = true
+        }
+        if has { rendered.push("   ${line}") }
     }
-    Option.Some(client.sidebar.SidebarRow {
-        pane_id: want.clone(),
-        pane_index: pidx.to_u64(),
-        icon: status_icon(a.agent_status, indicators),
-        title,
-        status_label: agent_state_text(a),
-        focused: a.focused
-    })
+    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: status_icon(a.agent_status, indicators), title, status_label: agent_state_text(a), focused: a.focused, rendered_rows: rendered })
 }
 
-pub fn build_sidebar_groups(
-    panes: Vec<client.api.PaneRef>,
-    workspaces: Vec<client.api.WorkspaceRef>,
-    machine: str,
-    snap: client.endpoint.Snapshot,
-    sort: str,
-    indicators: str
-) -> Vec<client.sidebar.SidebarGroup> {
+fn lookup_agent_token(tokens: Vec<(str, str)>, name: str) -> str {
+    let key = if name.starts_with("$$") { name[1..].clone() } else { name.clone() }
+    for pair in tokens { if pair.0 == key { return pair.1.clone() } }
+    ""
+}
+
+pub fn build_sidebar_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, machine: str, snap: client.endpoint.Snapshot, sort: str, indicators: str, cfg: client.config.ParsedConfig) -> Vec<client.sidebar.SidebarGroup> {
     if snap.agents.len() == 0 {
         return client.sidebar.build_groups(panes, workspaces, machine)
     }
@@ -265,7 +257,7 @@ pub fn build_sidebar_groups(
                 .Some(x) => x,
                 .None => { continue }
             }
-            let row_opt = agent_row_for(panes, workspaces, a, want, indicators)
+            let row_opt = agent_row_for(panes, workspaces, snap.tabs, a, want, indicators, machine, client.config.ui_sidebar_agent_rows(cfg))
             match row_opt {
                 .Some(r) => { rows.push(r) },
                 .None => { }
@@ -305,7 +297,7 @@ pub fn build_sidebar_groups(
             if snap.workspaces[w].workspace_id == wid { in_snapshot = true }
         }
         if in_snapshot { continue }
-        let row_opt = agent_row_for(panes, workspaces, a, want, indicators)
+        let row_opt = agent_row_for(panes, workspaces, snap.tabs, a, want, indicators, machine, client.config.ui_sidebar_agent_rows(cfg))
         match row_opt {
             .None => { continue }
             .Some(row) => {
@@ -535,6 +527,9 @@ fn mk_ws(move ws: str, move label: str) -> client.api.WorkspaceRef {
     }
 }
 
+fn empty_config() -> client.config.ParsedConfig {
+    client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+}
 test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
     let panes: Vec<client.api.PaneRef> = Vec.new()
     panes.push(mk_pane("w6:p1", "w6", "shell")) // NOT an agent
@@ -582,7 +577,7 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
         announcement_body: "",
         announcement_preview: false
     }
-    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots")
+    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots", empty_config())
     // The non-agent pane w6:p1 has NO row (herdr agents-only parity).
     assert groups.len() == 1
     assert groups[0].workspace_id == "w9"
@@ -626,7 +621,7 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
         announcement_body: "",
         announcement_preview: false
     }
-    let g2 = build_sidebar_groups(panes, wss, "mac", snap2, "priority", "symbols")
+    let g2 = build_sidebar_groups(panes, wss, "mac", snap2, "priority", "symbols", empty_config())
     assert g2[0].rows[0].pane_id == "w9:p42" // working(2) > idle(1)
     assert g2[0].rows[0].icon == "◐" // symbols indicator
     assert g2[0].rows[1].pane_id == "w9:p1Q"
@@ -661,7 +656,7 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
         announcement_body: "",
         announcement_preview: false
     }
-    let g3 = build_sidebar_groups(panes, wss, "mac", snap3, "spaces", "dots")
+    let g3 = build_sidebar_groups(panes, wss, "mac", snap3, "spaces", "dots", empty_config())
     let n_rows: u64 = 0
     for g in g3 {
         // every pane has a row in the fallback model
@@ -715,7 +710,7 @@ test "build_sidebar_groups keeps every snapshot workspace (AUDIT item 3 / herdr 
         announcement_body: "",
         announcement_preview: false
     }
-    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots")
+    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots", empty_config())
     // Snapshot order: w6 first (no agents -> header + tokens only), w9 second.
     assert groups.len() == 2
     assert groups[0].workspace_id == "w6"

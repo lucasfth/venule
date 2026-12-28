@@ -1127,6 +1127,42 @@ pub fn ui_accent(cfg: ParsedConfig) -> str {
     get_str(cfg, "ui.accent", "cyan")
 }
 
+// Supported string-row subset of herdr's [ui.sidebar.spaces]. Styled
+// inline token tables/rules are not present in the live config and remain
+// outside this parser's documented TOML subset.
+pub fn ui_sidebar_space_rows(cfg: ParsedConfig) -> Vec<Vec<str>> {
+    get_str_matrix(cfg, "ui.sidebar.spaces.rows")
+}
+
+pub fn ui_sidebar_agent_rows(cfg: ParsedConfig) -> Vec<Vec<str>> {
+    get_str_matrix(cfg, "ui.sidebar.agents.rows")
+}
+
+// Sidebar geometry from herdr UiConfig (model.rs defaults 26/18/36).
+pub fn ui_sidebar_min_width(cfg: ParsedConfig) -> u64 {
+    let v = get_int(cfg, "ui.sidebar_min_width", 18)
+    if v > 0 { v.to_u64() } else { 18u64 }
+}
+
+pub fn ui_sidebar_max_width(cfg: ParsedConfig) -> u64 {
+    let v = get_int(cfg, "ui.sidebar_max_width", 36)
+    if v > 0 { v.to_u64() } else { 36u64 }
+}
+
+pub fn ui_sidebar_width(cfg: ParsedConfig) -> u64 {
+    let v = get_int(cfg, "ui.sidebar_width", 26)
+    if v > 0 { v.to_u64() } else { 26u64 }
+}
+
+pub fn ui_sidebar_column(cfg: ParsedConfig, cols: u64, collapsed: bool) -> u64 {
+    let minw = ui_sidebar_min_width(cfg)
+    let maxw = ui_sidebar_max_width(cfg)
+    if collapsed { return 0 }
+    if cols <= ui_mobile_width_threshold(cfg) || cols <= minw { return 0 }
+    let requested = ui_sidebar_width(cfg)
+    let bounded = if requested < minw { minw } else { if requested > maxw { maxw } else { requested } }
+    if bounded < cols { bounded } else { 0 }
+}
 // --- P9 (UG7): host-integration config reads --------------------------------
 
 // ui.status_indicators — "dots" | "symbols" (herdr model.rs:111-126; default
@@ -1530,6 +1566,25 @@ test "P10 config reads: agent_panel_sort normalizes the alias; mobile threshold 
     }
 }
 
+test "sidebar column clamps width, honors mobile threshold, and collapses" {
+    provide { std.sys.SystemStdio } {
+        let cfg = ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+        assert ui_sidebar_column(cfg, 100, false) == 26
+        assert ui_sidebar_column(cfg, 80, false) == 26
+        assert ui_sidebar_column(cfg, 64, false) == 0
+        assert ui_sidebar_column(cfg, 18, false) == 0
+        assert ui_sidebar_column(cfg, 100, true) == 0
+        match parse("[ui]\nsidebar_min_width = 20\nsidebar_max_width = 30\nsidebar_width = 40\nmobile_width_threshold = 64\n") {
+            .Ok(c) => {
+                assert ui_sidebar_column(c, 100, false) == 30
+                assert ui_sidebar_column(c, 64, false) == 0
+                assert ui_sidebar_column(c, 65, false) == 30
+                assert ui_sidebar_column(c, 100, true) == 0
+            }
+            .Err(_) => assert false
+        }
+    }
+}
 test "P10 UG14 config reads: the experimental IME switches default off" {
     provide { std.sys.SystemStdio } {
         let empty = client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }

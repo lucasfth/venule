@@ -57,13 +57,13 @@ pub struct DesktopInput {
     pub surface: client.endpoint.SurfaceState
     pub tabs: Vec<client.endpoint.SnapshotTab>
     pub focused_workspace_id: str
-    pub mode_label: str // "" | "PREFIX" | "RESIZE" (the mode-bar segment)
-    pub hint: str // status hint / transient note (already default-filled)
+    pub mode_label: str // "" | "PREFIX" | "RESIZE"
+    pub hint: str
     pub sel_idx: u64
     pub total: u64
     pub sel_pane_id: str
-    pub palette: client.theme.Palette // P9 (UG6): the active theme palette for chrome
-    pub mobile_header: str // P10/UG15: the mobile header line ("" = the tab bar)
+    pub palette: client.theme.Palette
+    pub mobile_header: str
 }
 
 // The focused workspace's tabs as rendered segments: " label " each (herdr's
@@ -325,6 +325,22 @@ pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
     std.text.join(body, "\r\n")
 }
 
+// Compose sidebar and desktop as columns. The pane surface is cropped from
+// its left edge because the endpoint surface was declared at the reduced width.
+pub fn compose_sidebar_frame(rows: u64, cols: u64, sidebar: str, sidebar_width: u64, main: str) -> str {
+    if sidebar_width == 0 { return main.clone() }
+    let main_width = if cols > sidebar_width { cols - sidebar_width } else { 1u64 }
+    let slines = sidebar.split("\r\n")
+    let mlines = main.split("\r\n")
+    let out: Vec<str> = Vec.new()
+    for r in 0..rows {
+        let left = if r < slines.len() { slines[r].clone() } else { std.text.repeat(" ", sidebar_width) }
+        let right = if r < mlines.len() { mlines[r].clone() } else { std.text.repeat(" ", main_width) }
+        out.push("${left}${right}")
+    }
+    std.text.join(out, "\r\n")
+}
+
 // --- hit-testing (the P6h-deferred layout clicks, DESIGN-p6h §5.1-§5.2) ----
 //
 // Screen coordinates: row 0 = the tab bar; rows 1.. map to surface rows
@@ -387,6 +403,14 @@ pub fn split_ratio_permille(horizontal: bool, pointer: u64, grab_offset: u64, ar
 // tests
 // ---------------------------------------------------------------------------
 
+test "compose_sidebar_frame places sidebar before cropped desktop" {
+    let sidebar = "SIDE1\r\nSIDE2"
+    let main = "MAIN1\r\nMAIN2"
+    let composed = compose_sidebar_frame(2, 10, sidebar, 4, main)
+    assert composed.contains("SIDE1MAIN1")
+    assert composed.contains("SIDE2MAIN2")
+    assert compose_sidebar_frame(2, 10, sidebar, 0, main) == main
+}
 test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
     // A synthetic 40x6 surface: 2x2 of styled cells.
     let cells: Vec<client.endpoint.PopupCell> = Vec.new()

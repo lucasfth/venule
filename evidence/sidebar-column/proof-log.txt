@@ -1,0 +1,12 @@
+=== SIDEBAR COLUMN PROOF ===
+pre: focus=w9:p12Z zoomed=false server_pid=1716
+harness exit=0
+frames=7 post: focus=w9:p12Z server_pid=1716
+  ok   — PTY harness exited 0
+  ok   — at least three state frames captured
+  ok   — visible sidebar column captured
+  ok   — pane list identical before/after (zero scratch leaks)
+  ok   — focus preserved (w9:p12Z -> w9:p12Z)
+  ok   — herdr pid preserved (1716 -> 1716)
+  ok   — zoom state preserved (false -> false)
+RESULT: PASS — sidebar column visible/collapsed/expanded through prefix+b; live server preserved.

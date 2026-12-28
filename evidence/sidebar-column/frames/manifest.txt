@@ -1,0 +1,7 @@
+frame-01-100x30.txt size=100x30
+frame-02-100x30.txt size=100x30
+frame-03-100x30.txt size=100x30
+frame-04-100x30.txt size=100x30
+frame-05-100x30.txt size=100x30
+frame-06-74x30.txt sel=[7/8] size=74x30
+frame-07-100x30.txt sel=[7/8] size=100x30

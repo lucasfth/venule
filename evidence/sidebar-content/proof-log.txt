@@ -1,0 +1,4 @@
+client exit=0
+before focus=w9:p12Y pid=1716
+after focus=w9:p12Y pid=1716
+pane lists identical: no

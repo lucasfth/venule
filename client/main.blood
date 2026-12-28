@@ -96,6 +96,9 @@ pub struct LaunchArgs {
     pub config: str // --config <path> config.toml override ("" = default)
     pub toast: str // --toast <delivery> initial toast delivery ("" = system)
     pub remote: str // --remote <target> ssh bridge target ("" = local)
+    pub attach: str // --attach <terminal_id> direct terminal attach ("" off)
+    pub observe: str // --observe <target> read-only terminal observe ("" off)
+    pub control: str // --control <target> writable terminal control ("" off)
 }
 
 // Argument parsing: flags first, the first non-flag argument is the pane
@@ -107,6 +110,10 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
     let config = ""
     let toast = ""
     let remote = ""
+    let remote = ""
+    let attach = ""
+    let observe = ""
+    let control = ""
     let skip = false
     let i: u64 = 0
     while i < argv.len() {
@@ -128,11 +135,26 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
             if i + 1 < argv.len() { remote = argv[i + 1].clone() }
             skip = true
         }
+        // P10/UG16: --attach/--observe/--control — the terminal session
+        // modes (herdr terminal_sessions.rs:22-72; venule launch-flag
+        // divergence, DESIGN-p10 §3.6).
+        else if a == "--attach" {
+            if i + 1 < argv.len() { attach = argv[i + 1].clone() }
+            skip = true
+        }
+        else if a == "--observe" {
+            if i + 1 < argv.len() { observe = argv[i + 1].clone() }
+            skip = true
+        }
+        else if a == "--control" {
+            if i + 1 < argv.len() { control = argv[i + 1].clone() }
+            skip = true
+        }
         else if a.starts_with("--") { } // unknown flag: ignored
         else if pane.is_empty() { pane = a.clone() }
         i = i + 1
     }
-    LaunchArgs { pane, sidebar, config, toast, remote }
+    LaunchArgs { pane, sidebar, config, toast, remote, attach, observe, control }
 }
 
 // Load config.toml -> (parsed, note, ok). Unreadable/unparsable -> herdr
@@ -363,6 +385,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_split_drag = false
         let mouse_split_idx: u64 = 0
         let mouse_split_grab: u64 = 0
+
+        // P10/UG16 (DESIGN-p10 §3.6): the terminal session mode — decided
+        // BEFORE the endpoint handshake (the first message decides the
+        // connection type: TerminalHello -> TerminalPending, the only state
+        // that accepts Observe/Control/AttachTerminal).
+        let term_mode = ""
+        let term_prefix_pending = false
+        let term_last_seq: u64 = 0
+        let term_target = if args.attach.len() > 0 { args.attach.clone() } else if args.observe.len() > 0 { args.observe.clone() } else { args.control.clone() }
+        if ep_raw >= 0 && args.attach.len() > 0 { term_mode = "attach" } else if ep_raw >= 0 && args.observe.len() > 0 { term_mode = "observe" } else if ep_raw >= 0 && args.control.len() > 0 { term_mode = "control" }
         if ep_raw < 0 {
             if args.remote.len() > 0 {
                 note = "remote ${args.remote} — ssh bridge failed (check `ssh <target>`, host keys, ssh-agent)"
@@ -381,7 +413,30 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // that area (over its bottom row), so only the tab bar is
             // subtracted here.
             let surf_rows = if rows >= 2 { rows - 1 } else { rows }
-            let hello_ok = client.endpoint.send_hello(ep_fd, surf_rows, cols) ?? false
+            let hello_ok = if term_mode.len() > 0 {
+                // P10/UG16: the terminal mode opens with TerminalHello (tag
+                // 0) — the connection must be TerminalPending for the mode
+                // message (client_transport.rs:714-805 — the first message
+                // decides the connection type; the client-shell hello
+                // switches it to shell mode, which rejects
+                // Observe/Control/AttachTerminal with ServerShutdown).
+                let tok = client.endpoint.send_terminal_hello(ep_fd, cols, rows) ?? false
+                if tok {
+                    if term_mode == "attach" {
+                        let mok = client.endpoint.send_attach(ep_fd, term_target.clone(), false) ?? false
+                        if !mok { note = "ERR attach failed"; note_ticks = 40 }
+                    } else if term_mode == "observe" {
+                        let mok = client.endpoint.send_observe(ep_fd, term_target.clone()) ?? false
+                        if !mok { note = "ERR observe failed"; note_ticks = 40 }
+                    } else {
+                        let mok = client.endpoint.send_control(ep_fd, term_target.clone(), false) ?? false
+                        if !mok { note = "ERR control failed"; note_ticks = 40 }
+                    }
+                }
+                tok
+            } else {
+                client.endpoint.send_hello(ep_fd, surf_rows, cols) ?? false
+            }
             if !hello_ok {
                 note = "endpoint hello failed — command bindings degrade"
                 note_ticks = 40
@@ -444,6 +499,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // before prefix handling). Copy state is retained across it (herdr's
         // copy_or_terminal_mode resumes the copy view on exit).
         let resize_active = false
+
+        // P10/UG16: the terminal mode's hello + mode message ride the
+        // endpoint handshake above (the first message decides the
+        // connection type).
 
         // P6h/P7 mouse state (DESIGN-p6h-mouse.md §3.3, DESIGN-p7): the
         // partial-sequence carry, the copy-mode selection-drag flag +
@@ -510,6 +569,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // tag-14 parsing honours the current settings_toast.
             ep_session.toast_delivery = settings_toast.clone()
             let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut ep_session)?; Option.None } } catch { e => Option.Some(e) }
+            // P10/UG16: render a new terminal frame (a full redraw homes +
+            // clears; an incremental diff writes as-is — wire.rs:1336-1337).
+            if term_mode.len() > 0 && ep_session.term_seq != term_last_seq {
+                term_last_seq = ep_session.term_seq
+                let fv = client.attachmode.frame_view(ep_session.term_bytes.clone(), ep_session.term_full)
+                let _: i64 = client.host.write(fv)
+            }
             // P6i item 5: notification timing — decrement the visible toast's
             // deadline and promote the next queued notification (herdr
             // notification_policy deadline + promote_queued_notification).
@@ -947,6 +1013,64 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if ep_session.popup.active {
                         let pok = client.endpoint.popup_send_label(ep_fd, ep_session.popup.terminal_id, label)
                         if !pok { note = "popup input failed"; note_ticks = 20 }
+                        continue
+                    }
+                    // --- P10/UG16: the terminal mode (attach/observe/
+                    // control) consumes every key — herdr's
+                    // AttachEscapeState::filter_input (attach.rs:57-110).
+                    // ---
+                    if term_mode.len() > 0 {
+                        if term_mode == "observe" {
+                            // Read-only mirror (herdr terminal_sessions.rs:
+                            // 22-28): only the prefix+q detach path is live.
+                            if term_prefix_pending && label == "q" {
+                                let _ = client.endpoint.send_detach(ep_fd) ?? false
+                                // herdr's Detach closes the connection
+                                // (wire.rs:493-494) — the terminal mode
+                                // session ends (DESIGN-p10 §3.6).
+                                quit = true
+                            } else if !term_prefix_pending && label == "ctrl+b" {
+                                term_prefix_pending = true
+                            }
+                            continue
+                        }
+                        let (verdict, new_pending) = client.attachmode.filter_input(term_prefix_pending, label)
+                        term_prefix_pending = new_pending
+                        if verdict == "detach" {
+                            let _ = client.endpoint.send_detach(ep_fd) ?? false
+                            // herdr's Detach closes the connection (wire.
+                            // rs:493-494) — the terminal mode session ends.
+                            quit = true
+                        } else if verdict == "forward" || verdict == "forward_pair" {
+                            let bytes = if verdict == "forward_pair" {
+                                let pb = client.attachmode.prefix_bytes()
+                                let lb = client.attachmode.label_to_bytes(label)
+                                let bi: u64 = 0
+                                while bi < lb.len() { pb.push(lb[bi]); bi = bi + 1 }
+                                pb
+                            } else {
+                                client.attachmode.label_to_bytes(label)
+                            }
+                            let _ = client.endpoint.send_terminal_input(ep_fd, bytes) ?? false
+                        } else if verdict == "scroll_up" || verdict == "scroll_down" {
+                            // Semantic scroll (herdr AttachScroll) — venule
+                            // P10 scope maps it onto pane.scroll's absolute
+                            // offset (offset_from_bottom grows toward older
+                            // content).
+                            let pid = if total > 0 { panes[sel].pane_id.clone() } else { "" }
+                            if !pid.is_empty() {
+                                let si = client.api.pane_get_scroll(pid) ?? client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+                                let new_off = if verdict == "scroll_up" {
+                                    if si.offset + 3 < si.max_offset { si.offset + 3 } else { si.max_offset }
+                                } else {
+                                    if si.offset > 3 { si.offset - 3 } else { 0u64 }
+                                }
+                                if new_off != si.offset {
+                                    let _ = client.api.pane_scroll(pid, new_off) ?? false
+                                }
+                            }
+                        }
+                        // "none" — the bare prefix started the pending state.
                         continue
                     }
 
@@ -3266,7 +3390,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     mobile_switcher = msf
                     mobile_switcher_scroll = msc
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs, mobile_hdr, mobile_switcher)
+                // P10/UG16: the terminal mode renders the frame view; the
+                // client-shell view is suppressed.
+                if term_mode.len() == 0 {
+                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs, mobile_hdr, mobile_switcher)
+                }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
                 // view; the card is written on top via cursor positioning when

@@ -1,0 +1,213 @@
+namespace client.attachmode
+
+// ---------------------------------------------------------------------------
+// client.attachmode — venule P10/UG16: attach / observe / control modes
+// (DESIGN-p10 §1 UG16, §2, §3.6).
+//
+// herdr grounding:
+//   - client/terminal_sessions.rs:22-72 — observe (read-only, one JSON
+//     envelope per frame) and control (writable; stdin JSON lines
+//     terminal.input/terminal.resize/terminal.scroll/detach).
+//   - client/attach.rs:17-110 — AttachEscapeState::filter_input: the
+//     prefix (0x02) pending state; prefix+q detaches; prefix+b forwards the
+//     literal prefix; bracketed paste passes through; scroll keys become
+//     semantic AttachScroll; everything else forwards raw.
+//   - protocol/wire.rs:470-545,1326-1338 — ClientMessage::Input {data},
+//     Detach, AttachTerminal {terminal_id, takeover}, ObserveTerminal
+//     {target}, ControlTerminal {target, takeover}; ServerMessage::Terminal
+//     (TerminalFrame {seq, width, height, full, bytes}) — "Terminal escape
+//     bytes ready to write directly to stdout".
+//
+// Divergences (DESIGN-p10 §3.6): venule's modes are LAUNCH FLAGS
+// (--attach/--observe/--control), not CLI subcommands; the escape filter
+// operates on venule's DECODED key labels (herdr filters raw stdin bytes);
+// the observe JSON envelope is not printed (venule renders the frame
+// bytes directly); the named-key raw-byte mapping is a minimal set
+// (enter/bs/esc/tab/arrows/page keys) — herdr forwards crossterm-encoded
+// key events.
+// ---------------------------------------------------------------------------
+
+// The filter verdict (herdr AttachInputAction — venule's str-coded shape).
+// "none" | "forward" | "detach" | "scroll_up" | "scroll_down" | "forward_pair"
+pub fn filter_input(pending_prefix: bool, label: str) -> (str, bool) {
+    // prefix+q detaches (herdr attach.rs:79-81).
+    if pending_prefix && label == "q" {
+        return ("detach", false)
+    }
+    // prefix+b forwards the literal prefix (herdr attach.rs:82-84 — tmux
+    // send-prefix parity).
+    if pending_prefix && label == "ctrl+b" {
+        return ("forward", false)
+    }
+    // A bare prefix starts the pending state (herdr attach.rs:93-96).
+    if !pending_prefix && label == "ctrl+b" {
+        return ("none", true)
+    }
+    // Scroll keys become semantic scroll (herdr attach.rs:86-90 +
+    // attach_scroll_action) — with a pending prefix the prefix rides along
+    // (ForwardThenSemantic; venule drops the prefix — documented).
+    if pending_prefix && (label == "up" || label == "wheel_up") {
+        return ("scroll_up", false)
+    }
+    if pending_prefix && (label == "down" || label == "wheel_down") {
+        return ("scroll_down", false)
+    }
+    if !pending_prefix && label == "up" {
+        return ("scroll_up", false)
+    }
+    if !pending_prefix && label == "down" {
+        return ("scroll_down", false)
+    }
+    if !pending_prefix && label == "wheel_up" {
+        return ("scroll_up", false)
+    }
+    if !pending_prefix && label == "wheel_down" {
+        return ("scroll_down", false)
+    }
+    // Everything else forwards (with the pending prefix when one is held).
+    if pending_prefix {
+        return ("forward_pair", false)
+    }
+    ("forward", pending_prefix)
+}
+
+// The raw input bytes for a decoded key label (herdr's Input {data}
+// payload). Printable labels are their UTF-8 bytes; the named keys map to
+// the minimal escape set (documented divergence).
+pub fn label_to_bytes(label: str) -> Vec<u8> {
+    if label == "enter" {
+        return vec13()
+    }
+    if label == "bs" {
+        return vec127()
+    }
+    if label == "esc" {
+        return vec27()
+    }
+    if label == "tab" {
+        return vec9()
+    }
+    if label == "up" {
+        return esc_seq("A")
+    }
+    if label == "down" {
+        return esc_seq("B")
+    }
+    if label == "right" {
+        return esc_seq("C")
+    }
+    if label == "left" {
+        return esc_seq("D")
+    }
+    std.bytes.of_str(label)
+}
+
+priv fn vec13() -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    v.push(13u8)
+    v
+}
+
+priv fn vec127() -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    v.push(127u8)
+    v
+}
+
+priv fn vec27() -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    v.push(27u8)
+    v
+}
+
+priv fn vec9() -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    v.push(9u8)
+    v
+}
+
+priv fn esc_seq(final_byte: str) -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    v.push(27u8)
+    v.push(91u8) // '['
+    let b = std.bytes.of_str(final_byte)
+    v.push(b[0])
+    v
+}
+
+// The literal prefix bytes (ctrl+b = 0x02) for the prefix+b forward.
+pub fn prefix_bytes() -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    v.push(2u8)
+    v
+}
+
+// The frame view for a TerminalFrame (herdr renders the bytes directly —
+// wire.rs:1336-1337 "ready to write directly to stdout"): a full redraw
+// homes + clears first; an incremental diff writes as-is.
+pub fn frame_view(bytes: Vec<u8>, full: bool) -> str {
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    if full {
+        "\x1b[H\x1b[2J${text}"
+    } else {
+        text
+    }
+}
+
+// --- Fixture tests -----------------------------------------------------------
+
+test "filter_input follows the attach escape state machine" {
+    // A bare prefix starts the pending state.
+    let (a, p) = filter_input(false, "ctrl+b")
+    assert a == "none"
+    assert p
+    // prefix+q detaches.
+    let (a2, p2) = filter_input(true, "q")
+    assert a2 == "detach"
+    assert !p2
+    // prefix+b forwards the literal prefix.
+    let (a3, _) = filter_input(true, "ctrl+b")
+    assert a3 == "forward"
+    // prefix+scroll keys scroll.
+    let (a4, _) = filter_input(true, "up")
+    assert a4 == "scroll_up"
+    // Bare scroll keys scroll.
+    let (a5, _) = filter_input(false, "wheel_down")
+    assert a5 == "scroll_down"
+    // prefix+other carries the prefix pair.
+    let (a6, p6) = filter_input(true, "z")
+    assert a6 == "forward_pair"
+    assert !p6
+    // A plain key forwards.
+    let (a7, p7) = filter_input(false, "z")
+    assert a7 == "forward"
+    assert !p7
+}
+
+test "label_to_bytes maps the minimal key set" {
+    let e = label_to_bytes("enter")
+    assert e.len() == 1
+    assert e[0] == 13u8
+    let bs = label_to_bytes("bs")
+    assert bs[0] == 127u8
+    let up = label_to_bytes("up")
+    assert up.len() == 3
+    assert up[0] == 27u8
+    assert up[1] == 91u8
+    assert up[2] == 65u8 // 'A'
+    // Printable text is its UTF-8 bytes.
+    let t = label_to_bytes("x")
+    assert t.len() == 1
+    assert t[0] == 120u8
+    let p = prefix_bytes()
+    assert p.len() == 1
+    assert p[0] == 2u8
+}
+
+test "frame_view homes and clears on a full redraw" {
+    let full = frame_view(std.bytes.of_str("hello"), true)
+    assert full.starts_with("\x1b[H\x1b[2J")
+    assert full.contains("hello")
+    let inc = frame_view(std.bytes.of_str("world"), false)
+    assert inc == "world"
+}

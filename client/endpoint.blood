@@ -448,6 +448,14 @@ pub struct Session {
     pub notif_ticks: u64
     pub notif_fired: bool
     pub toast_delivery: str
+    // P10/UG16: the latest terminal-ANSI frame (ServerMessage::Terminal,
+    // tag 1 — wire.rs:1326-1338). term_bytes is the raw escape payload;
+    // term_seq detects a new frame; term_full marks a full redraw.
+    pub term_seq: u64
+    pub term_full: bool
+    pub term_w: u64
+    pub term_h: u64
+    pub term_bytes: Vec<u8>
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -520,7 +528,12 @@ pub fn new_session() -> Session {
         notif_queue: Vec.new(),
         notif_ticks: 0,
         notif_fired: false,
-        toast_delivery: "system"
+        toast_delivery: "system",
+        term_seq: 0,
+        term_full: false,
+        term_w: 0,
+        term_h: 0,
+        term_bytes: Vec.new()
     }
 }
 
@@ -592,6 +605,94 @@ pub fn resize_frame(cols: u64, rows: u64) -> std.bytes.Bytes {
 // session freezes exactly like every other endpoint failure, P6g §3.5).
 pub fn send_resize(ep_fd: std.os.Fd, cols: u64, rows: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     send_frame(ep_fd, resize_frame(cols, rows))?
+    true
+}
+// P10/UG16: the terminal-session mode messages (wire.rs:470-545). The
+// observe/control/attach switch the connection into a terminal mode; the
+// server then pushes ServerMessage::Terminal frames (tag 1).
+pub fn observe_frame(target: str) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 7) // ClientMessage::ObserveTerminal = 7
+    wc_str(mut body, target)
+    framed(body)
+}
+
+pub fn control_frame(target: str, takeover: bool) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 8) // ClientMessage::ControlTerminal = 8
+    wc_str(mut body, target)
+    if takeover { wc_push(mut body, 1) } else { wc_push(mut body, 0) }
+    framed(body)
+}
+
+pub fn attach_frame(terminal_id: str, takeover: bool) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 5) // ClientMessage::AttachTerminal = 5
+    wc_str(mut body, terminal_id)
+    if takeover { wc_push(mut body, 1) } else { wc_push(mut body, 0) }
+    framed(body)
+}
+
+pub fn terminal_input_frame(data: Vec<u8>) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 1) // ClientMessage::Input = 1
+    wc_push(mut body, data.len())
+    body.push_bytes(std.bytes.Bytes.view_of(std.bytes.Bytes.from_vec(data.clone())))
+    framed(body)
+}
+
+pub fn detach_frame() -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 4) // ClientMessage::Detach = 4 (unit)
+    framed(body)
+}
+
+pub fn send_observe(ep_fd: std.os.Fd, target: str) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, observe_frame(target))?
+    true
+}
+
+pub fn send_control(ep_fd: std.os.Fd, target: str, takeover: bool) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, control_frame(target, takeover))?
+    true
+}
+
+pub fn send_attach(ep_fd: std.os.Fd, terminal_id: str, takeover: bool) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, attach_frame(terminal_id, takeover))?
+    true
+}
+
+pub fn send_terminal_input(ep_fd: std.os.Fd, data: Vec<u8>) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, terminal_input_frame(data))?
+    true
+}
+
+pub fn send_detach(ep_fd: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, detach_frame())?
+    true
+}
+// P10/UG16: the terminal-mode handshake — ClientMessage::TerminalHello
+// (tag 0, wire.rs:460-473): version (PROTOCOL_VERSION 22 — wire.rs:20),
+// cols, rows, cell_width_px, cell_height_px, pixel_mouse. The FIRST
+// message decides the connection type (client_transport.rs:714-805):
+// TerminalHello -> ClientConnected -> TerminalPending, which is the only
+// state that accepts Observe/Control/AttachTerminal (headless.rs:1267-
+// 1286). The client-shell hello switches the connection to shell mode,
+// which rejects the terminal mode messages with ServerShutdown.
+pub fn terminal_hello_frame(cols: u64, rows: u64) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 0) // ClientMessage::TerminalHello = 0
+    wc_push(mut body, 22) // version (PROTOCOL_VERSION, wire.rs:20)
+    wc_push(mut body, cols)
+    wc_push(mut body, rows)
+    wc_push(mut body, 8) // cell_width_px (hello-declared)
+    wc_push(mut body, 16) // cell_height_px (hello-declared)
+    wc_push(mut body, 0) // pixel_mouse: false
+    framed(body)
+}
+
+pub fn send_terminal_hello(ep_fd: std.os.Fd, cols: u64, rows: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, terminal_hello_frame(cols, rows))?
     true
 }
 
@@ -1595,7 +1696,23 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
     let c: Cur = Cur { b: payload, i: 0 }
     if c.b.len() == 0 { return }
     let tag: u64 = cur_int(mut c)
-    if tag == 20 {
+    if tag == 1 {
+        // P10/UG16: Terminal(TerminalFrame {seq, width, height, full,
+        // bytes}) — wire.rs:1326-1338. The bytes are the raw escape
+        // payload; main renders them (attachmode.frame_view).
+        let seq: u64 = cur_int(mut c)
+        let w: u64 = cur_int(mut c)
+        let h: u64 = cur_int(mut c)
+        let full: bool = cur_flag(mut c)
+        let n: u64 = cur_int(mut c)
+        if c.i + n > c.b.len() { n = c.b.len() - c.i }
+        let bytes: Vec<u8> = c.b.slice(c.i, c.i + n)
+        s.term_seq = seq
+        s.term_full = full
+        s.term_w = w
+        s.term_h = h
+        s.term_bytes = bytes
+    } else if tag == 20 {
         // EndpointControl { kind: String, data: String }
         let kind: str = cur_str(mut c)
         let data: str = cur_str(mut c)

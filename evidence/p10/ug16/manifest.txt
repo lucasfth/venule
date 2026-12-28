@@ -1,0 +1,2 @@
+attach-01-80x24.txt size=80x24
+attach-02-80x24.txt size=80x24

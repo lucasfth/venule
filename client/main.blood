@@ -161,7 +161,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
         // Cleanup runs on every exit path (return, ?, fail, break).
         defer client.host.HostTerm.term_restore()
-        defer client.host.write("\x1b[?25h\x1b[?1049l\x1b[0m")
+        defer client.host.write("\x1b[?25h\x1b[0 q\x1b[?1004l\x1b[?1049l\x1b[0m")
         // Alternate screen, hide cursor, clear, home.
         client.host.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
 
@@ -170,6 +170,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let cfg_path = if args.config.is_empty() { client.config.default_path() } else { args.config.clone() }
         let (cfg, cfg_note, cfg_ok) = load_cfg(cfg_path)
         let table = client.keymaps.build_table(cfg)
+        // P9 (UG7): host-terminal integration. Focus reporting (herdr
+        // terminal_setup.rs:799 writes \x1b[?1004h; the sequences are
+        // extracted before decode_keys — keymaps.extract_focus). Cursor
+        // visibility follows ui.host_cursor (terminal_setup.rs:417
+        // should_draw_host_cursor: Auto → the platform default (macOS:
+        // hidden), Native → hidden, Drawn → visible). venule's surface
+        // protocol carries no per-pane cursor state, so "drawn" simply
+        // keeps the host cursor visible — documented divergence.
+        let _: i64 = client.host.write("\x1b[?1004h")
+        if client.config.ui_host_cursor(cfg) == "drawn" {
+            let _: i64 = client.host.write("\x1b[?25h")
+        }
 
 // P6h: host mouse reporting (DESIGN-p6h-mouse.md §3.1). Enable set = crossterm
 // 0.29 EnableMouseCapture (the vendored src/event.rs:321-336 — what herdr's
@@ -258,6 +270,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let host_appearance: i64 = client.theme.AP_NONE
         let active_palette = client.theme.resolve_effective(theme_runtime_state, host_appearance)
         let settings_open_palette = active_palette
+        // P9 (UG7): the focus-gained repaint switch (model.rs default true)
+        // and the focus-sequence carry.
+        let redraw_on_focus = client.config.ui_redraw_on_focus_gained(cfg)
+        let focus_carry: Vec<u8> = Vec.new()
         let previous_pane_id = ""
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
@@ -278,6 +294,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let ep_fd: std.os.Fd = std.os.from_raw(ep_raw)
         defer std.sys.Net.close_quiet(move ep_fd)
         let ep_session: client.endpoint.Session = client.endpoint.new_session()
+        // P9 (UG7): the applied mouse-capture state starts from the config
+        // (the P6h enable set above); the server's MouseCapture pushes take
+        // over from there.
+        ep_session.mouse_capture_active = if client.config.ui_mouse_capture(cfg) { 1 } else { 0 }
         // P7: tiled-desktop state. ep_tiled = the endpoint connected AND the
         // hello succeeded — the tiled view is then the grid; otherwise
         // render_once falls back to the pre-P7 single-pane frame. last_sync_
@@ -394,6 +414,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
         let need_clear = false
+        // P9: redraw gating — the frame repaints only when something
+        // changed (herdr's event-driven repaint; DESIGN-p9).
+        let dirty = false
         // P6a: loop-iteration counter — the note TTL decrements every 3rd
         // tick to preserve the wall-clock durations of the 100ms era.
         let tick: u64 = 0
@@ -428,10 +451,38 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // tag-14 parsing honours the current settings_toast.
             ep_session.toast_delivery = settings_toast.clone()
             let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut ep_session)?; Option.None } } catch { e => Option.Some(e) }
+            // P9 (UG7): host-terminal effects — window title (OSC 0), the
+            // terminal bell, and mouse-capture toggles (herdr client/mod.rs
+            // writes these to the host writer on the matching ServerMessage
+            // arms; venule queues them in the session and applies here).
+            if !ep_session.pending_title.is_empty() {
+                let t = ep_session.pending_title.clone()
+                ep_session.pending_title = ""
+                let _: i64 = client.host.write("\x1b]0;${t}\x07")
+            }
+            if ep_session.pending_bells > 0 {
+                let bc = ep_session.pending_bells
+                ep_session.pending_bells = 0
+                let bell_seq = std.text.repeat("\x07", bc)
+                let _: i64 = client.host.write(bell_seq)
+            }
+            if ep_session.mouse_capture >= 0 && ep_session.mouse_capture != ep_session.mouse_capture_active {
+                ep_session.mouse_capture_active = ep_session.mouse_capture
+                if ep_session.mouse_capture == 1 {
+                    let _: i64 = client.host.write("\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")
+                } else {
+                    let _: i64 = client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l")
+                }
+            }
+            // P9: redraw gating — any server bytes dirty the frame.
+            if ep_session.rx_bytes_last > 0 { dirty = true }
             // P6i item 5: notification timing — decrement the visible toast's
             // deadline and promote the next queued notification (herdr
             // notification_policy deadline + promote_queued_notification).
+            let notif_before = ep_session.notif_current.title.clone()
             client.endpoint.tick_notifications(mut ep_session)
+            // P9: a promoted/expired toast changes the visible card.
+            if ep_session.notif_current.title != notif_before { dirty = true }
             // P6i item 5: "system" delivery fires an OS desktop notification
             // once per notification (herdr ToastDelivery::System ->
             // platform::show_desktop_notification); "tui" renders the card at
@@ -460,6 +511,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // the pane snapshot once after the popup closes (DESIGN-p6g §3.4).
             if ep_session.popup_closed {
                 ep_session.popup_closed = false
+                // P9: the snapshot refresh changes the sidebar/panes.
+                dirty = true
                 let rp = client.api.pane_list() ?? Vec.new()
                 if rp.len() > 0 {
                     panes = rp
@@ -478,6 +531,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             let fp = ep_session.snapshot.focused_pane_id.clone()
             let fp_changed = !fp.is_empty() && fp != last_sync_focus
             if fp_changed {
+                // P9: the selection changed — the frame must repaint.
+                dirty = true
                 // P8: last_pane's target — the previously focused pane.
                 if !last_sync_focus.is_empty() { previous_pane_id = last_sync_focus.clone() }
                 last_sync_focus = fp.clone()
@@ -491,6 +546,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // (P6a: ~30Hz redraw so forwarded echoes are instant).
             let n = client.host.HostTerm.term_poll_key(mut key_buf, 33)
             if n > 0 {
+                // P9: any input dirties the frame (redraw gating).
+                dirty = true
                 // P6h: split the chunk into mouse events + the key stream
                 // (client.mouse.parse_stream, DESIGN-p6h-mouse.md §3.2).
                 // decode_keys is UNTOUCHED: non-mouse bytes pass through
@@ -504,10 +561,25 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let pastes: Vec<str> = pp.0
                 let chunk_rest: Vec<u8> = pp.1
                 paste_carry = pp.2
+                // P9 (UG7): focus-report sequences (\x1b[I / \x1b[O) are
+                // extracted before the mouse/key paths (herdr
+                // raw_input.rs:1045-1046).
+                let fpx = client.keymaps.extract_focus(chunk_rest, focus_carry)
+                let focus_events: Vec<u8> = fpx.0
+                chunk_rest = fpx.1
+                focus_carry = fpx.2
                 let parsed = client.mouse.parse_stream(chunk_rest, mouse_carry)
                 let mouses: Vec<client.mouse.MouseEvent> = parsed.0
                 let key_bytes: Vec<u8> = parsed.1
                 mouse_carry = parsed.2
+                // P9 (UG7): outer focus events (herdr input.rs:316-328 —
+                // gained repaints under ui.redraw_on_focus_gained; lost
+                // clears link hover, which venule does not have).
+                let fi: u64 = 0
+                while fi + 3 <= focus_events.len() {
+                    if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 73 && redraw_on_focus { dirty = true }
+                    fi = fi + 3
+                }
                 // P6h: mouse events route BEFORE the chunk's keys — the two
                 // streams are independent (herdr's event loop interleaves
                 // them; a chunk carries at most one of each in practice).
@@ -2420,7 +2492,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             tick = tick + 1
             if note_ticks > 0 && tick % 3 == 0 {
                 note_ticks = note_ticks - 1
-                if note_ticks == 0 { note = "" }
+                if note_ticks == 0 { note = ""; dirty = true }
             }
             // P6j item 2: live scrollback during copy mode (herdr #3812 — copy
             // mode stays active while output continues; herdr's copy view IS the
@@ -2489,10 +2561,19 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     }
                 }
             }
+            // P9: redraw gating (herdr's event-driven repaint — DESIGN-p9).
+            // The frame repaints when anything changed: input (dirty),
+            // server bytes (rx_bytes_last), note expiry, toast transitions,
+            // focus sync, popup-close refresh — or while a transient view is
+            // up (the pre-P9 30Hz overwrite for those). need_clear covers the
+            // mutation sites that set it.
+            let visible_transient = !note.is_empty() || !ep_session.notif_current.title.is_empty() || ep_session.popup.active || copy_active || picker_active || rename_mode || prefix_active || resize_active || confirm_active || navigate_active || help_active || settings_active
+            let should_draw = dirty || need_clear || visible_transient
             if need_clear {
                 client.host.write("\x1b[2J")
                 need_clear = false
             }
+            if should_draw {
             // P6g: while an omni popup is open its surface replaces the
             // grid/sidebar (DESIGN-p6g §3.4 — herdr FLOATS the popup over
             // the grid; venule renders it full-view, documented divergence).
@@ -2653,6 +2734,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     }
                     let _: i64 = client.host.write(cout)
                 }
+            }
+                dirty = false
             }
         }
         return 0

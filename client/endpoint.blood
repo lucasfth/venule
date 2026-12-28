@@ -392,6 +392,13 @@ pub struct Session {
     pub notif_ticks: u64
     pub notif_fired: bool
     pub toast_delivery: str
+    // P9 (UG7): host-terminal integration — decoded server effects that
+    // main.blood applies to the host writer after each drain.
+    pub pending_title: str         // sanitized OSC 0 title awaiting write ("" = none)
+    pub pending_bells: u64         // BEL characters accumulated since the last write
+    pub mouse_capture: i64         // the latest MouseCapture push (-1 = none)
+    pub mouse_capture_active: i64  // the capture state currently applied (-1 = unknown)
+    pub rx_bytes_last: u64         // bytes received in the most recent drain (redraw gating)
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -444,7 +451,12 @@ pub fn new_session() -> Session {
         notif_queue: Vec.new(),
         notif_ticks: 0,
         notif_fired: false,
-        toast_delivery: "system"
+        toast_delivery: "system",
+        pending_title: "",
+        pending_bells: 0,
+        mouse_capture: -1,
+        mouse_capture_active: -1,
+        rx_bytes_last: 0
     }
 }
 
@@ -1407,10 +1419,44 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
         // a failed validation drops the patch (the next full render
         // re-syncs).
         decode_pane_surface_patch(mut c, mut s)
+    } else if tag == 6 {
+        // P9 (UG7): WindowTitle { title: Option<String> } (wire.rs:1428) —
+        // sets the foreground client's outer-terminal window title. herdr's
+        // write_window_title (terminal_effects.rs) strips ESC/BEL/ST and
+        // falls back to the app default when None.
+        let has_title: bool = cur_flag(mut c)
+        let raw_title: str = if has_title { cur_str(mut c) } else { "" }
+        s.pending_title = sanitize_title(raw_title, has_title)
+    } else if tag == 8 {
+        // P9 (UG7): MouseCapture { enabled, sgr_pixels } (wire.rs:1437) —
+        // the server decides host mouse capture; main.blood writes the
+        // enable/clear sets on change (herdr client/mod.rs MouseCapture arm).
+        let mc_enabled: bool = cur_flag(mut c)
+        let _mc_sgr_px: bool = cur_flag(mut c)
+        s.mouse_capture = if mc_enabled { 1 } else { 0 }
+    } else if tag == 9 {
+        // P9 (UG7): TerminalBell { count: u16 } (wire.rs:1445) — rings the
+        // outer terminal for pane-originated BELs (herdr
+        // write_terminal_bells: exactly `count` \x07).
+        let bell_count: u64 = cur_int(mut c)
+        s.pending_bells = s.pending_bells + bell_count
     }
-    // Every other tag (6 WindowTitle, 8 MouseCapture, 12 legacy
-    // ClientShellSnapshot, 17 KeyboardReportAll, 18 ResponseChunk, ...)
-    // is skipped by frame length — observed live, DESIGN §1.4.
+    // Every other tag (12 legacy ClientShellSnapshot, 17
+    // KeyboardReportAll, 18 ResponseChunk, ...) is skipped by frame
+    // length — observed live, DESIGN §1.4.
+}
+
+// P9 (UG7): herdr's write_window_title sanitization (terminal_effects.rs) —
+// strip ESC (0x1b), BEL (0x07) and ST (U+009C); an absent or empty title
+// falls back to venule's default ("venule"; herdr uses "herdr").
+pub fn sanitize_title(title: str, present: bool) -> str {
+    if !present { return "venule" }
+    let out = ""
+    for c in title.chars() {
+        if c != 27 && c != 7 && c != 156 { std.text.push_scalar(mut out, c) }
+    }
+    let t = if out.is_empty() { "venule" } else { out }
+    t
 }
 
 // --- per-tick drain ------------------------------------------------------------
@@ -1421,7 +1467,7 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
 // in s.rx across ticks. IoError (server gone) propagates; main swallows.
 pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std.sys.IoError } {
     let rd: u64 = std.sys.Net.readable(ep_fd)?
-    if rd == 0 { return }
+    if rd == 0 { s.rx_bytes_last = 0; return }
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
         let n: u64 = std.sys.Net.recv_upto(ep_fd, mut buf, 65536)?
@@ -1430,12 +1476,13 @@ pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std
         if more == 0 { break }
         if buf.len() > 4194304 { break }
     }
-    if buf.len() == 0 { return }
+    if buf.len() == 0 { s.rx_bytes_last = 0; return }
     // Merge into the session rx and extract complete frames.
     s.rx.push_bytes(buf.view_of())
     let all: Vec<u8> = std.bytes.Bytes.into_vec(move s.rx)
     s.rx = std.bytes.Bytes.new()
     let total: u64 = all.len()
+    s.rx_bytes_last = total
     let i: u64 = 0
     while total - i >= 4 {
         let flen: u64 = all[i].to_u64() | ((all[i + 1].to_u64()) << 8)
@@ -1790,6 +1837,52 @@ test "a synthetic PaneSurface decodes up to the popup" {
     process_message(move payload2, mut s)
     assert !s.popup.active
     assert s.popup_closed
+    }
+}
+
+test "P9 host effects: window title, mouse capture and bell decode" {
+    provide { std.sys.SystemStdio } {
+    let s: Session = new_session()
+    // WindowTitle Some — tag 6, Option tag 1 + width-classed string.
+    let p: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p, 6)
+    wc_push(mut p, 1)
+    wc_str(mut p, "w9 · personal")
+    let f: std.bytes.Bytes = framed(p)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    let payload: Vec<u8> = all.slice(4, all.len())
+    process_message(move payload, mut s)
+    assert s.pending_title == "w9 · personal"
+    // WindowTitle None — the tag-0 option restores venule's default.
+    let p2: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p2, 6)
+    wc_push(mut p2, 0)
+    let f2: std.bytes.Bytes = framed(p2)
+    let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+    let payload2: Vec<u8> = all2.slice(4, all2.len())
+    process_message(move payload2, mut s)
+    assert s.pending_title == "venule"
+    // Sanitization strips ESC/BEL/ST (herdr terminal_effects.rs).
+    assert sanitize_title("a\u{1b}b\u{7}c\u{9c}d", true) == "abcd"
+    // MouseCapture enabled=false — tag 8, two bool bytes.
+    let p3: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p3, 8)
+    wc_push(mut p3, 0)
+    wc_push(mut p3, 0)
+    let f3: std.bytes.Bytes = framed(p3)
+    let all3: Vec<u8> = std.bytes.Bytes.into_vec(move f3)
+    let payload3: Vec<u8> = all3.slice(4, all3.len())
+    process_message(move payload3, mut s)
+    assert s.mouse_capture == 0
+    // TerminalBell count 3 — tag 9, width-classed u16.
+    let p4: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p4, 9)
+    wc_push(mut p4, 3)
+    let f4: std.bytes.Bytes = framed(p4)
+    let all4: Vec<u8> = std.bytes.Bytes.into_vec(move f4)
+    let payload4: Vec<u8> = all4.slice(4, all4.len())
+    process_message(move payload4, mut s)
+    assert s.pending_bells == 3
     }
 }
 

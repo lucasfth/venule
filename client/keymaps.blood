@@ -1047,6 +1047,53 @@ pub fn extract_pastes(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<str>, Vec<u8>, Vec
     (pastes, rest, new_carry)
 }
 
+// P9 (UG7): focus-report extraction (herdr raw_input.rs:1045-1046):
+// "\x1b[I" = outer focus gained, "\x1b[O" = lost (host terminals send these
+// under DECSET 1004). Extract complete sequences from the key stream so
+// decode_keys never misreads them; a trailing partial "\x1b[" carries to the
+// next read (the same carry discipline as extract_pastes — a lone trailing
+// ESC stays in rest, matching decode_keys' lone-ESC path).
+// Returns (focus_bytes, rest, new_carry): focus_bytes holds the extracted
+// \x1b[I / \x1b[O sequences back to back.
+pub fn extract_focus(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let focus: Vec<u8> = Vec.new()
+    let rest: Vec<u8> = Vec.new()
+    let new_carry: Vec<u8> = Vec.new()
+    let work: Vec<u8> = Vec.new()
+    let cn: u64 = carry.len()
+    let a: u64 = 0
+    while a < cn {
+        work.push(carry[a])
+        a = a + 1
+    }
+    let dn: u64 = chunk.len()
+    let b: u64 = 0
+    while b < dn {
+        work.push(chunk[b])
+        b = b + 1
+    }
+    let total: u64 = work.len()
+    // \x1b[I = 27 91 73 ; \x1b[O = 27 91 79.
+    let i: u64 = 0
+    while i < total {
+        if i + 3 <= total && work[i] == 27 && work[i + 1] == 91 && (work[i + 2] == 73 || work[i + 2] == 79) {
+            focus.push(work[i])
+            focus.push(work[i + 1])
+            focus.push(work[i + 2])
+            i = i + 3
+        } else if i + 2 == total && work[i] == 27 && work[i + 1] == 91 {
+            // Trailing partial "\x1b[" — carry it.
+            new_carry.push(work[i])
+            new_carry.push(work[i + 1])
+            i = total
+        } else {
+            rest.push(work[i])
+            i = i + 1
+        }
+    }
+    (focus, rest, new_carry)
+}
+
 
 // True when a label is a single codepoint (printable text for the rename
 // prompt / picker filter). Control names ("enter", "ctrl+b", ...) are
@@ -1894,6 +1941,35 @@ test "extract_pastes pulls bracketed paste payloads and carries splits" {
     let c10 = std.bytes.of_str("\x1b")
     let r10 = extract_pastes(c10, Vec.new())
     assert r10.0.len() == 0 && r10.1.len() == 1 && r10.1[0] == 27 && r10.2.len() == 0
+}
+
+test "extract_focus separates focus sequences and carries partials" {
+    // 1. Complete sequences extracted; surrounding bytes rest.
+    let c1 = std.bytes.of_str("a\x1b[Ip\x1b[O")
+    let r1 = extract_focus(c1, Vec.new())
+    assert r1.0.len() == 6 && r1.0[0] == 27 && r1.0[1] == 91 && r1.0[2] == 73 && r1.0[3] == 27 && r1.0[4] == 91 && r1.0[5] == 79
+    assert r1.1.len() == 2 && r1.1[0] == 97 && r1.1[1] == 112
+    assert r1.2.len() == 0
+    // 2. Trailing partial "\x1b[" carries; the next chunk completes it.
+    let c2 = std.bytes.of_str("x\x1b[")
+    let r2 = extract_focus(c2, Vec.new())
+    assert r2.0.len() == 0
+    assert r2.1.len() == 1 && r2.1[0] == 120
+    assert r2.2.len() == 2
+    let c3 = std.bytes.of_str("Iy")
+    let r3 = extract_focus(c3, r2.2)
+    assert r3.0.len() == 3 && r3.0[2] == 73
+    assert r3.1.len() == 1 && r3.1[0] == 121
+    // 3. A lone trailing ESC stays in rest (decode_keys' lone-ESC path).
+    let c4 = std.bytes.of_str("k\x1b")
+    let r4 = extract_focus(c4, Vec.new())
+    assert r4.0.len() == 0
+    assert r4.1.len() == 2 && r4.1[1] == 27
+    // 4. Other CSI sequences pass through untouched (no false positives).
+    let c5 = std.bytes.of_str("\x1b[<0;10;10M\x1b[A")
+    let r5 = extract_focus(c5, Vec.new())
+    assert r5.0.len() == 0
+    assert r5.1.len() == c5.len()
 }
 
 // --- P6j item 3: kitty-protocol / modified-chord fidelity -------------------

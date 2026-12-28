@@ -1,0 +1,34 @@
+=== P7 TILED DESKTOP VIEW PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+host grid: 100x30 (client declares a 100x29 pane surface)
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p47 (right/bottom) server_pid=1672
+  demo click=left/top  restore click=right/bottom
+
+--- PTY proof run (harness/pty_harness) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit cleanly)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 14
+  ok   — at least 3 distinct frames replayed
+
+--- frame content checks ---
+  tiled multi-pane frames (tab bar + >=2 pane borders): 9
+  ok   — tiled multi-pane desktop captured
+  ok   — sidebar view captured (P3a agents) (1 frames)
+  ok   — copy-mode view captured (P6b) (1 frames)
+  ok   — click-to-focus note captured (P6h layout click) (4 frames)
+  Huginn raven (U+EDEA) frames: 10 · status labels seen: done,idle,stale,unknown,working,
+  ok   — agent icons render (P3a)
+
+--- post-run inventory + preservation ---
+  panes=8 focus=w9:p47 server_pid=1672
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p47 -> w9:p47)
+  ok   — server never restarted (pid 1672 -> 1672)
+  ok   — zero scratch leaks (no panes added/removed)
+
+RESULT: PASS — all checks green; the tiled desktop view renders all panes of the active workspace simultaneously.

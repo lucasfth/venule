@@ -417,6 +417,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // P9: redraw gating — the frame repaints only when something
         // changed (herdr's event-driven repaint; DESIGN-p9).
         let dirty = false
+        let last_drawn_note = ""
         // P6a: loop-iteration counter — the note TTL decrements every 3rd
         // tick to preserve the wall-clock durations of the 100ms era.
         let tick: u64 = 0
@@ -474,8 +475,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     let _: i64 = client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l")
                 }
             }
-            // P9: redraw gating — any server bytes dirty the frame.
-            if ep_session.rx_bytes_last > 0 { dirty = true }
+            // P9: redraw gating — screen-affecting server pushes dirty the
+            // frame; host-only effects (title/bell/mouse-capture) do not.
+            if ep_session.rx_screen_last > 0 { dirty = true }
             // P6i item 5: notification timing — decrement the visible toast's
             // deadline and promote the next queued notification (herdr
             // notification_policy deadline + promote_queued_notification).
@@ -2567,8 +2569,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // focus sync, popup-close refresh — or while a transient view is
             // up (the pre-P9 30Hz overwrite for those). need_clear covers the
             // mutation sites that set it.
-            let visible_transient = !note.is_empty() || !ep_session.notif_current.title.is_empty() || ep_session.popup.active || copy_active || picker_active || rename_mode || prefix_active || resize_active || confirm_active || navigate_active || help_active || settings_active
-            let should_draw = dirty || need_clear || visible_transient
+            // P9: redraw gating (herdr's event-driven repaint — DESIGN-p9).
+            // The frame repaints when anything changed: input (dirty), server
+            // bytes (rx_bytes_last), note set/expiry (note_changed), toast
+            // transitions, focus sync, popup-close refresh, or any mutation
+            // site that sets need_clear. Static screens (an idle desktop,
+            // an open overlay with no input) no longer get the pre-P9 30Hz
+            // full-frame overwrite.
+            let note_changed = note != last_drawn_note
+            let should_draw = dirty || need_clear || note_changed
             if need_clear {
                 client.host.write("\x1b[2J")
                 need_clear = false
@@ -2736,6 +2745,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
             }
                 dirty = false
+                last_drawn_note = note.clone()
             }
         }
         return 0

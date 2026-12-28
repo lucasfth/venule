@@ -399,6 +399,10 @@ pub struct Session {
     pub mouse_capture: i64         // the latest MouseCapture push (-1 = none)
     pub mouse_capture_active: i64  // the capture state currently applied (-1 = unknown)
     pub rx_bytes_last: u64         // bytes received in the most recent drain (redraw gating)
+    pub rx_screen_last: u64        // SCREEN-affecting bytes in the last drain — WindowTitle/
+                                  // MouseCapture/TerminalBell are host-only effects (herdr's
+                                  // WindowTitle arm writes OSC 0 with no repaint) and must not
+                                  // dirty the frame
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -456,7 +460,8 @@ pub fn new_session() -> Session {
         pending_bells: 0,
         mouse_capture: -1,
         mouse_capture_active: -1,
-        rx_bytes_last: 0
+        rx_bytes_last: 0,
+        rx_screen_last: 0
     }
 }
 
@@ -1366,6 +1371,11 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
     let c: Cur = Cur { b: payload, i: 0 }
     if c.b.len() == 0 { return }
     let tag: u64 = cur_int(mut c)
+    // P9: redraw-gating accounting — only SCREEN-affecting pushes dirty the
+    // frame. WindowTitle (6), MouseCapture (8) and TerminalBell (9) are
+    // host-only effects (herdr's WindowTitle arm writes OSC 0 with no
+    // repaint); skipped tags change nothing on screen.
+    if tag == 13 || tag == 14 || tag == 19 || tag == 20 { s.rx_screen_last = s.rx_screen_last + c.b.len() }
     if tag == 20 {
         // EndpointControl { kind: String, data: String }
         let kind: str = cur_str(mut c)
@@ -1467,7 +1477,7 @@ pub fn sanitize_title(title: str, present: bool) -> str {
 // in s.rx across ticks. IoError (server gone) propagates; main swallows.
 pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std.sys.IoError } {
     let rd: u64 = std.sys.Net.readable(ep_fd)?
-    if rd == 0 { s.rx_bytes_last = 0; return }
+    if rd == 0 { s.rx_bytes_last = 0; s.rx_screen_last = 0; return }
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
         let n: u64 = std.sys.Net.recv_upto(ep_fd, mut buf, 65536)?
@@ -1476,13 +1486,14 @@ pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std
         if more == 0 { break }
         if buf.len() > 4194304 { break }
     }
-    if buf.len() == 0 { s.rx_bytes_last = 0; return }
+    if buf.len() == 0 { s.rx_bytes_last = 0; s.rx_screen_last = 0; return }
     // Merge into the session rx and extract complete frames.
     s.rx.push_bytes(buf.view_of())
     let all: Vec<u8> = std.bytes.Bytes.into_vec(move s.rx)
     s.rx = std.bytes.Bytes.new()
     let total: u64 = all.len()
     s.rx_bytes_last = total
+    s.rx_screen_last = 0
     let i: u64 = 0
     while total - i >= 4 {
         let flen: u64 = all[i].to_u64() | ((all[i + 1].to_u64()) << 8)

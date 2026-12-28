@@ -407,3 +407,86 @@ connect → send → recv → close.
   config (rows 9, 11, 12) in P3b; the agent sidebar (rows 6–8) in P3a.
 - Pre-alpha caveat: Blood 0.0.25 API drift is real (`let mut` removed
   mid-project); pin the toolchain and rerun the probes on upgrade.
+## P5 status — harness tools ported to Blood; Python removed from the repo, 2026-12-28
+
+Mission: "there is way too much python in the codebase most should be
+blood". The only Python was the two harness tools (368 lines); both are
+now Blood with byte-identical parity proofs, and the .py files are
+deleted. Tracked sources: 0 `.py`, 20 `.blood`.
+
+Delivered (each verified before the next):
+
+1. `harness/render_capture.blood` + `harness/vt.blood` — pure-Blood
+   xterm-model emulator, same CLI contract (--raw required, --rows 40,
+   --cols 120, --out, --prefix frame). No C needed (string/array logic
+   only). Shared CPython-parity helpers (repr escaping, [%7.3f]
+   timestamps, the argparse option model) in `harness/pyargs.blood`.
+2. Renderer parity (`evidence/harness-parity/renderer-parity*`): the
+   Python and Blood renderers on both committed evidence streams
+   (attach-session.raw; integration/integration-session.raw) produce
+   byte-identical frames — `diff -r` exit 0, sha256 lists match (6 and
+   27 files per side); the Python side also matches the committed
+   evidence/frames bit-for-bit.
+3. `harness/pty_harness.blood` + `harness/ptyrun.blood` +
+   `harness/pty_shim.c` — same CLI contract (--rows 24, --cols 80,
+   --timeout 20, --log /dev/stderr, --raw, --at SECS:kind:args
+   key/resize/sigwinch, REMAINDER cmd). The C shim covers
+   forkpty/poll/TIOCSWINSZ per the client host_term.c / terminal-probe
+   pty_probe.c pattern (the "Blood gaps" stdlib note); scheduling,
+   logging and raw-writing logic is in Blood. The built binaries are
+   tracked like client/client (harness/pty_harness,
+   harness/render_capture).
+4. Harness parity (`evidence/harness-parity/harness-parity*`): the same
+   --at sequence against ./client under BOTH harnesses — exit codes
+   0==0; structural log lines identical under timestamp normalization;
+   raw captures byte-identical (162,977 B); replayed manifests and all
+   7 frames byte-identical; the timeout path (ALARM → SIGKILL → 137 →
+   exit 124) and the bad-resize-payload path (exit 1) identical; a
+   SIGWINCH trap test identical.
+5. Python tools deleted (d7e2828); every python3 reference in
+   ACCEPTANCE.md / PROGRESS.md / README.md / evidence/*.md updated to
+   the Blood equivalents (historical capture-time references annotated,
+   not rewritten; the sidebar icon-count check ported to LC_ALL=C grep
+   byte patterns, verified equal to the Python count(): 3 and 5).
+   v0.1.0 references replaced with v2026.0.0-beta.
+6. `.gitattributes` maps `*.blood linguist-language=Blood` (c96b074).
+   Language-bar result at completion: GitHub's linguist cache still
+   served the pre-deletion analysis ({"Python":11670,"C":5703}); the
+   source is confirmed python-free (0 tracked .py, 20 .blood) and the
+   bar flips to Blood-dominant within ~an hour of the push once GitHub
+   re-parses. Recheck: `gh api repos/lucasfth/venule/languages`.
+
+New Blood 0.0.25 / macOS findings from the port (worked around):
+
+- macOS ptmx: TIOCSWINSZ on the master is ENOTTY until the slave has
+  been opened once. The harness sets the size post-fork (the Python
+  tool's ordering); the shim's pre-fork set is best-effort only.
+- `sigfillset` + `sigprocmask(SIG_SETMASK)` BLOCKS every signal (mask
+  bits are the blocked set); the unblock-all idiom is `sigfillset` +
+  `SIG_UNBLOCK`. The shim's child normalization uses it — with
+  SIG_SETMASK the client never saw SIGWINCH and resize events were
+  silently lost.
+- The "no sleep/time API in the std card" note above is stale for
+  0.0.25: `std.time.Timer`/`std.sys.Clock` (monotonic ns), `Clock.sleep`,
+  `std.sys.Fs.open` + `OpenHow.Append/Truncate`,
+  `std.text.from_utf8_lossy`/`is_alphabetic`/`decode_char`,
+  `std.os.into_raw` (Fd → i32), array literals and hex literals all
+  exist and are used by the harness package.
+- qv2 build entries: `blood run <pkg>.<module>` selects every decl in
+  that module's namespace, so an entry module must hold exactly one
+  top-level decl (the client config_dump/term_check pattern). The
+  harness logic therefore lives in support modules (vt.blood,
+  ptyrun.blood, pyargs.blood) with single-main entry modules.
+
+Guardrails re-verified after every change: client `blood test` 23/23,
+`blood check` ok, `blood lint` exit 0 (the two documented advice items);
+harness `blood test` 16/16, check ok, lint 0 findings; bare + --sidebar
+smokes exit 0 under the new Blood harness; the live server untouched —
+8 panes before/after, identical pane_id sets, focus preserved (w9:p1Q),
+zero leaks, never restarted.
+
+Pushed SHAs (built on top of the rewritten main; no history rewrite):
+4e2b337 (renderer + parity proof), 6f0e5cc (pty harness + parity
+proof), d7e2828 (python removal + docs), c96b074 (.gitattributes).
+Tag/release: v2026.0.0-beta — the supervisor cut the GitHub Release
+(pre-release, arm64 asset) on c96b074.

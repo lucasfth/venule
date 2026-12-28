@@ -105,6 +105,19 @@ pub enum VenuleAction {
     FocusPane { direction: str } // P6e: focus_pane_* -> pane.focus_direction
     ClosePane // P6e: close_pane -> pane.close
     MovePane // P6e: venule extension prefix+m -> pane.move NewTab (no herdr binding)
+    // --- P8 (AUDIT UG3/UG4/UG5/UG8/UG9) ------------------------------------
+    NewWorkspace // P8: new_workspace -> workspace.create (herdr actions.rs:83-99)
+    RenameWorkspace // P8: rename_workspace -> rename prompt + workspace.rename
+    CloseWorkspace // P8: close_workspace -> confirm-close + workspace.close
+    WorkspacePicker // P8: workspace_picker -> enter Navigate mode (actions.rs:151-159)
+    NextWorkspace // P8: next_workspace -> WorkspaceFocus next (actions.rs:944-966)
+    PrevWorkspace // P8: previous_workspace -> WorkspaceFocus previous
+    RenamePane // P8: rename_pane -> rename prompt + pane.rename (actions.rs:141-145)
+    EditScrollback // P8: edit_scrollback -> pane.edit_scrollback (actions.rs:1106-1108)
+    ClearPane // P8: clear_pane -> pane.clear (actions.rs:1103-1105)
+    LastPane // P8: last_pane -> PaneFocus previous_pane_id (actions.rs:1084-1097)
+    Help // P8: help -> help overlay (actions.rs:50-58)
+    Settings // P8: settings -> settings overlay (actions.rs:60-63)
     Recognized { field: str } // in the herdr table, no venule action yet
 }
 
@@ -509,12 +522,19 @@ priv fn action_for_field(field: str, label: str) -> VenuleAction {
             if last >= 49 && last <= 57 { return .Select((last - 48).to_u64()) }
         }
     }
-    if field == "next_tab" || field == "cycle_pane_next" || field == "next_agent" || field == "next_workspace" {
+    // P7b/UG2: the cycle fields stay TAB-scoped (herdr cycle_pane_*,
+    // actions.rs:1058-1082). P8/UG3: next_workspace/previous_workspace are
+    // WORKSPACE-scoped focus actions in herdr (PreviousWorkspace/
+    // NextWorkspace -> WorkspaceFocus, actions.rs:944-966) — no longer the
+    // flat pane-cycle approximation.
+    if field == "next_tab" || field == "cycle_pane_next" || field == "next_agent" {
         return .CycleNext
     }
-    if field == "previous_tab" || field == "cycle_pane_previous" || field == "previous_agent" || field == "previous_workspace" {
+    if field == "previous_tab" || field == "cycle_pane_previous" || field == "previous_agent" {
         return .CyclePrev
     }
+    if field == "next_workspace" { return .NextWorkspace }
+    if field == "previous_workspace" { return .PrevWorkspace }
     // P6e: focus_pane_* drives herdr's directional pane focus
     // (PaneFocusDirection, actions.rs:1030-1040) — UPGRADED from the P3b
     // 1-D cycle approximation; the cycle fields above keep it.
@@ -542,6 +562,17 @@ priv fn action_for_field(field: str, label: str) -> VenuleAction {
     if field == "new_tab" { return .NewTab }
     if field == "close_tab" { return .CloseTab }
     if field == "copy_mode" { return .CopyMode } // P6b: enter the copy view
+    // P8 (AUDIT UG3/UG4/UG5): workspace surface, pane utilities, overlays.
+    if field == "new_workspace" { return .NewWorkspace }
+    if field == "rename_workspace" { return .RenameWorkspace }
+    if field == "close_workspace" { return .CloseWorkspace }
+    if field == "workspace_picker" { return .WorkspacePicker }
+    if field == "rename_pane" { return .RenamePane }
+    if field == "edit_scrollback" { return .EditScrollback }
+    if field == "clear_pane" { return .ClearPane }
+    if field == "last_pane" { return .LastPane }
+    if field == "help" { return .Help }
+    if field == "settings" { return .Settings }
     .Recognized { field: field.clone() }
 }
 
@@ -709,9 +740,11 @@ pub fn find_action(table: KeyTable, prefix_mode: bool, label: str) -> Option<Ven
 //   - navigate_* fields live in herdr's separate navigate registry, which
 //     only fires inside Navigate mode (route_navigate_key, input.rs:751+;
 //     resolve_direct_binding does not scan navigate fields —
-//     src/input/keybindings.rs:99-160). venule has no navigate mode, so
-//     the bare h/j/k/l/up/down defaults stay inert here (herdr parity:
-//     they type into the pane in terminal mode).
+//     src/input/keybindings.rs:99-160). venule routes the navigate fields
+//     ONLY inside Navigate mode (P8, navigate_action_for_label; herdr's
+//     route_navigate_key, input.rs:751+), so the bare h/j/k/l/up/down
+//     defaults stay inert in terminal dispatch (herdr parity: they type
+//     into the pane in terminal mode).
 //   - the prefix combo itself is reserved in herdr's direct registry
 //     (reserve_prefix_keys, keybinds.rs:461-468) so no binding can hijack
 //     it before prefix mode starts; a direct binding on the prefix label
@@ -745,6 +778,42 @@ pub fn is_resize_exit_key(table: KeyTable, label: str) -> bool {
         }
     }
     false
+}
+
+// P8 (AUDIT UG3): herdr's Navigate-mode key registry (route_navigate_key,
+// input.rs:751-925). Inside Navigate mode herdr matches the navigate_*
+// fields' DIRECT keys: navigate_workspace_up/down move the workspace
+// preview (-1/+1), navigate_pane_left/down/up/right move the pane preview
+// (FocusPane* with the navigate flag), tab/shift+tab cycle panes, arrows
+// focus pane directions, enter accepts the previewed workspace, esc/prefix
+// cancel, digits switch workspace directly. venule's Navigate mode is a
+// scoped version (DESIGN-p8 §3): the preview is client-side and Enter
+// commits via workspace.focus — but the KEY REGISTRY is config-faithful:
+// scan the effective table's navigate_* bindings rather than hardcoding
+// h/j/k/l/up/down.
+@derive(Eq)
+pub enum NavigateKey {
+    WorkspaceUp   // navigate_workspace_up -> preview -1
+    WorkspaceDown // navigate_workspace_down -> preview +1
+    PaneLeft
+    PaneDown
+    PaneUp
+    PaneRight
+}
+
+pub fn navigate_action_for_label(table: KeyTable, label: str) -> Option<NavigateKey> {
+    for b in 0..table.bindings.len() {
+        let binding = table.bindings[b]
+        if binding.prefix_mode == true { continue }
+        if binding.label != label { continue }
+        if binding.field == "navigate_workspace_up" { return .Some(.WorkspaceUp) }
+        if binding.field == "navigate_workspace_down" { return .Some(.WorkspaceDown) }
+        if binding.field == "navigate_pane_left" { return .Some(.PaneLeft) }
+        if binding.field == "navigate_pane_down" { return .Some(.PaneDown) }
+        if binding.field == "navigate_pane_up" { return .Some(.PaneUp) }
+        if binding.field == "navigate_pane_right" { return .Some(.PaneRight) }
+    }
+    .None
 }
 
 // --- Fixture tests (ACCEPTANCE row 9: key tables) ----------------------------
@@ -933,14 +1002,14 @@ test "build_table applies canonical config overrides and commands" {
         },
         _ => assert false
     }
-    // P6e: zoom maps to its action (was Recognized in P3b); settings stays
-    // the Recognized example (no venule action).
+    // P6e: zoom maps to its action (was Recognized in P3b). P8: settings
+    // maps to its action too (was the last Recognized example).
     match find_action(table, true, "z") {
         .Some(.Zoom) => { },
         _ => assert false
     }
     match find_action(table, true, "s") {
-        .Some(.Recognized { field }) => assert field == "settings",
+        .Some(.Settings) => { },
         _ => assert false
     }
     match find_action(table, true, "[") {
@@ -948,7 +1017,7 @@ test "build_table applies canonical config overrides and commands" {
         _ => assert false
     }
     // Direct (non-prefix) bindings are parsed but the loop does not activate
-    // them (no navigate mode): previous_tab default is prefix-scoped.
+    // them outside Navigate mode: previous_tab default is prefix-scoped.
     assert find_action(table, false, "p") is .None
     // An unbound prefix key resolves to None (main reports "unbound").
     assert find_action(table, true, "f9") is .None
@@ -1160,4 +1229,58 @@ test "pane_input_for maps labels per the P6a dispatch design" {
     match pane_input_for("csi") { .None => { }, _ => assert false }
     match pane_input_for("ss3") { .None => { }, _ => assert false }
     match pane_input_for("alt+nul") { .None => { }, _ => assert false }
+}
+test "P8: workspace/pane/overlay fields map to their actions" {
+    // UG3/UG4/UG5 field coverage (herdr defaults; fixture config overrides
+    // none of these fields).
+    assert action_for_field("new_workspace", "N") == .NewWorkspace
+    assert action_for_field("rename_workspace", "W") == .RenameWorkspace
+    assert action_for_field("close_workspace", "D") == .CloseWorkspace
+    assert action_for_field("workspace_picker", "w") == .WorkspacePicker
+    assert action_for_field("rename_pane", "P") == .RenamePane
+    assert action_for_field("edit_scrollback", "e") == .EditScrollback
+    assert action_for_field("clear_pane", "c") == .ClearPane
+    assert action_for_field("last_pane", "l") == .LastPane
+    assert action_for_field("help", "?") == .Help
+    assert action_for_field("settings", "s") == .Settings
+    // UG3: workspace-scoped prev/next are WORKSPACE focus actions now
+    // (herdr PreviousWorkspace/NextWorkspace -> WorkspaceFocus), not the
+    // flat pane-cycle approximation.
+    assert action_for_field("next_workspace", "n") == .NextWorkspace
+    assert action_for_field("previous_workspace", "p") == .PrevWorkspace
+    // The cycle fields stay tab-scoped (P7b/UG2).
+    assert action_for_field("cycle_pane_next", "tab") == .CycleNext
+    assert action_for_field("cycle_pane_previous", "shift+tab") == .CyclePrev
+    // Unknown fields still degrade to Recognized.
+    match action_for_field("new_worktree", "G") {
+        .Recognized { field } => assert field == "new_worktree",
+        _ => assert false
+    }
+}
+
+test "P8: the effective table wires the P8 bindings; navigate registry is direct" {
+    provide { std.sys.SystemStdio } {
+    let table = build_table(fixture_cfg())
+    // Prefix-mode actions (shift folds into the char case).
+    assert find_action(table, true, "N") is .Some(.NewWorkspace)
+    assert find_action(table, true, "W") is .Some(.RenameWorkspace)
+    assert find_action(table, true, "D") is .Some(.CloseWorkspace)
+    assert find_action(table, true, "w") is .Some(.WorkspacePicker)
+    assert find_action(table, true, "P") is .Some(.RenamePane)
+    assert find_action(table, true, "e") is .Some(.EditScrollback)
+    assert find_action(table, true, "?") is .Some(.Help)
+    // The navigate_* fields stay OUT of terminal dispatch (herdr's separate
+    // navigate registry) but resolve inside Navigate mode.
+    assert find_direct_action(table, "h") is .None
+    assert find_direct_action(table, "up") is .None
+    match navigate_action_for_label(table, "h") { .Some(.PaneLeft) => { }, _ => assert false }
+    match navigate_action_for_label(table, "j") { .Some(.PaneDown) => { }, _ => assert false }
+    match navigate_action_for_label(table, "k") { .Some(.PaneUp) => { }, _ => assert false }
+    match navigate_action_for_label(table, "l") { .Some(.PaneRight) => { }, _ => assert false }
+    match navigate_action_for_label(table, "up") { .Some(.WorkspaceUp) => { }, _ => assert false }
+    match navigate_action_for_label(table, "down") { .Some(.WorkspaceDown) => { }, _ => assert false }
+    assert navigate_action_for_label(table, "q") is .None
+    // A prefix-mode binding never matches the navigate registry.
+    assert navigate_action_for_label(table, "e") is .None
+    }
 }

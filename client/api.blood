@@ -811,6 +811,25 @@ priv fn is_venule_scratch(label: str) -> bool {
     label.starts_with("venule-")
 }
 
+// P8: workspace-level churn exclusion — a concurrent P8 workspace lifecycle
+// test creates and closes a scratch workspace; its tabs/panes carry
+// server-assigned labels (never "venule-*"), so the label filter above
+// cannot exclude them. A tab/pane whose workspace is absent from the FINAL
+// workspace list churned with a closed workspace — exclude it from the
+// identity check.
+priv fn ws_of_tab(tab_id: str) -> str {
+    let parts = tab_id.split(":")
+    if parts.len() > 0 { return parts[0].clone() }
+    ""
+}
+
+priv fn ws_present(wss: Vec<client.api.WorkspaceRef>, ws_id: str) -> bool {
+    for w in 0..wss.len() {
+        if wss[w].workspace_id == ws_id { return true }
+    }
+    false
+}
+
 // --- Live lifecycle test (ACCEPTANCE row 11 API proof; needs the running
 // server — the preservation rule holds: focus:false scratch, renamed,
 // closed, verified gone, counts match before/after).
@@ -833,6 +852,7 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
         let closed = tab_close(tab_id)?
         assert closed
         let final_tl = tab_list()?
+        let final_ws = workspace_list()?
         let still = false
         for t in 0..final_tl.len() {
             if final_tl[t].tab_id == tab_id { still = true }
@@ -848,7 +868,7 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
         let missing = false
         for b in 0..before_tl.len() {
             let bid = before_tl[b].tab_id.clone()
-            let scratch = is_venule_scratch(before_tl[b].label.clone())
+            let scratch = is_venule_scratch(before_tl[b].label.clone()) || !ws_present(final_ws, ws_of_tab(before_tl[b].tab_id.clone()))
             let present = false
             for f in 0..final_tl.len() {
                 if final_tl[f].tab_id == bid { present = true }
@@ -858,7 +878,7 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
         assert !missing
         let scratch_tids: Vec<str> = Vec.new()
         for b in 0..before_tl.len() {
-            if is_venule_scratch(before_tl[b].label.clone()) { scratch_tids.push(before_tl[b].tab_id.clone()) }
+            if is_venule_scratch(before_tl[b].label.clone()) || !ws_present(final_ws, ws_of_tab(before_tl[b].tab_id.clone())) { scratch_tids.push(before_tl[b].tab_id.clone()) }
         }
         let final_pl = pane_list()?
         let missing_p = false
@@ -869,6 +889,7 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
             for s in 0..scratch_tids.len() {
                 if scratch_tids[s] == ptid { in_scratch = true }
             }
+            if !ws_present(final_ws, before_pl[b].workspace_id.clone()) { in_scratch = true }
             let present = false
             for f in 0..final_pl.len() {
                 if final_pl[f].pane_id == pid { present = true }
@@ -989,6 +1010,7 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
         let closed = tab_close(tab_id)?
         assert closed
         let final_tl = tab_list()?
+        let final_ws = workspace_list()?
         let still = false
         for t in 0..final_tl.len() {
             if final_tl[t].tab_id == tab_id { still = true }
@@ -1000,7 +1022,7 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
         let missing = false
         for b in 0..before_tl.len() {
             let bid = before_tl[b].tab_id.clone()
-            let scratch = is_venule_scratch(before_tl[b].label.clone())
+            let scratch = is_venule_scratch(before_tl[b].label.clone()) || !ws_present(final_ws, ws_of_tab(before_tl[b].tab_id.clone()))
             let present = false
             for f in 0..final_tl.len() {
                 if final_tl[f].tab_id == bid { present = true }
@@ -1010,7 +1032,7 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
         assert !missing
         let scratch_tids: Vec<str> = Vec.new()
         for b in 0..before_tl.len() {
-            if is_venule_scratch(before_tl[b].label.clone()) { scratch_tids.push(before_tl[b].tab_id.clone()) }
+            if is_venule_scratch(before_tl[b].label.clone()) || !ws_present(final_ws, ws_of_tab(before_tl[b].tab_id.clone())) { scratch_tids.push(before_tl[b].tab_id.clone()) }
         }
         let final_pl = pane_list()?
         let missing_p = false
@@ -1021,6 +1043,7 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
             for s in 0..scratch_tids.len() {
                 if scratch_tids[s] == ptid { in_scratch = true }
             }
+            if !ws_present(final_ws, before_pl[b].workspace_id.clone()) { in_scratch = true }
             let present = false
             for f in 0..final_pl.len() {
                 if final_pl[f].pane_id == pid { present = true }
@@ -1096,6 +1119,7 @@ test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via
         let ct = tab_close(mv.tab_id)?
         assert ct
         let final_tl = tab_list()?
+        let final_ws = workspace_list()?
         let final_pl = pane_list()?
         let still_a = false
         let still_b = false
@@ -1117,7 +1141,7 @@ test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via
         let missing = false
         for b in 0..before_tl.len() {
             let bid = before_tl[b].tab_id.clone()
-            let scratch = is_venule_scratch(before_tl[b].label.clone())
+            let scratch = is_venule_scratch(before_tl[b].label.clone()) || !ws_present(final_ws, ws_of_tab(before_tl[b].tab_id.clone()))
             let present = false
             for f in 0..final_tl.len() {
                 if final_tl[f].tab_id == bid { present = true }
@@ -1127,7 +1151,7 @@ test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via
         assert !missing
         let scratch_tids: Vec<str> = Vec.new()
         for b in 0..before_tl.len() {
-            if is_venule_scratch(before_tl[b].label.clone()) { scratch_tids.push(before_tl[b].tab_id.clone()) }
+            if is_venule_scratch(before_tl[b].label.clone()) || !ws_present(final_ws, ws_of_tab(before_tl[b].tab_id.clone())) { scratch_tids.push(before_tl[b].tab_id.clone()) }
         }
         let missing_p = false
         for b in 0..before_pl.len() {
@@ -1137,6 +1161,7 @@ test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via
             for s in 0..scratch_tids.len() {
                 if scratch_tids[s] == ptid { in_scratch = true }
             }
+            if !ws_present(final_ws, before_pl[b].workspace_id.clone()) { in_scratch = true }
             let present = false
             for f in 0..final_pl.len() {
                 if final_pl[f].pane_id == pid { present = true }
@@ -1189,5 +1214,231 @@ test "pane scroll lifecycle: viewport offset moves and restores over the live so
         let si3 = pane_get_scroll(target_pid)?
         assert si3.found && si3.offset == orig
         std.sys.Stdio.eprintln("P6h scroll: ${target_pid} offset ${orig} -> ${want} -> ${orig} (viewport restored)")
+    }
+}
+
+// --- P8: workspace lifecycle (AUDIT UG3) -------------------------------------
+//
+// Param/response shapes verified against herdr-src rev 2ecf19a9:
+//   WorkspaceCreateParams {source_workspace_id?, cwd?, focus, label?, env}
+//     (api/schema/workspaces.rs:8-20); herdr's TUI NewWorkspace (client/
+//     shell/actions.rs:83-99) sends focus:true with prompt_new_workspace_name
+//     default false (config/model.rs:1215) — no label, server-assigned.
+//   workspace.create -> ResponseResult::WorkspaceCreated {workspace, tab,
+//     root_pane} (response.rs:57-61; serde tag "workspace_created").
+//   workspace.rename {workspace_id, label} -> WorkspaceInfo; workspace.close
+//     {workspace_id, close_group} -> Ok; workspace.focus {workspace_id} ->
+//     WorkspaceInfo. close_group:false closes the single workspace (Lucas
+//     has no linked-worktree groups).
+
+// workspace.create -> (workspace_id, tab_id, pane_id). Empty
+// source_workspace_id omits the field (the server falls back to its own
+// creation-source policy).
+pub fn workspace_create(source_workspace_id: str, focus: bool) -> (str, str, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let focus_json = if focus { "true" } else { "false" }
+    let src = ""
+    if !source_workspace_id.is_empty() { src.push(",\"source_workspace_id\":\"${json_escape(source_workspace_id)}\"") }
+    let req = "{\"id\":\"venule-ws-create\",\"method\":\"workspace.create\",\"params\":{\"focus\":${focus_json}${src}}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let ws = result.field("workspace")?
+    let workspace_id = ws.str_or("workspace_id", "")?
+    let tab = result.field("tab")?
+    let tab_id = tab.str_or("tab_id", "")?
+    let pane = result.field("root_pane")?
+    let pane_id = pane.str_or("pane_id", "")?
+    (workspace_id, tab_id, pane_id)
+}
+
+pub fn workspace_rename(workspace_id: str, label: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let label_json = json_escape(label)
+    let req = "{\"id\":\"venule-ws-rename\",\"method\":\"workspace.rename\",\"params\":{\"workspace_id\":\"${ws_json}\",\"label\":\"${label_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+pub fn workspace_close(workspace_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let req = "{\"id\":\"venule-ws-close\",\"method\":\"workspace.close\",\"params\":{\"workspace_id\":\"${ws_json}\",\"close_group\":false}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+pub fn workspace_focus(workspace_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let req = "{\"id\":\"venule-ws-focus\",\"method\":\"workspace.focus\",\"params\":{\"workspace_id\":\"${ws_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// --- P8: pane utilities (AUDIT UG4) -------------------------------------------
+//
+// herdr TUI parity (client/shell/actions.rs:1084-1108 + overlay_input.rs:425-448):
+//   rename_pane -> rename overlay -> pane.rename {pane_id, label?} (empty
+//     label CLEARS the manual label — the field is omitted, app/api/panes.rs:1486-1512);
+//   edit_scrollback -> pane.edit_scrollback {pane_id} (the server writes the
+//     scrollback to a temp file and opens $EDITOR; a non-focused pane answers
+//     stale_pane_target);
+//   clear_pane -> pane.clear {pane_id} (clear_screen).
+
+// pane.rename — empty label clears the manual label (herdr parity).
+pub fn pane_rename(pane_id: str, label: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pid_json = json_escape(pane_id)
+    let label_field = ""
+    if !label.is_empty() { label_field.push(",\"label\":\"${json_escape(label)}\"") }
+    let req = "{\"id\":\"venule-pane-rename\",\"method\":\"pane.rename\",\"params\":{\"pane_id\":\"${pid_json}\"${label_field}}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+pub fn pane_clear(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pid_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-clear\",\"method\":\"pane.clear\",\"params\":{\"pane_id\":\"${pid_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// pane.edit_scrollback -> (ok, error_code). The server opens the scrollback
+// in $EDITOR (server-side process); a stale (non-focused) target fails with
+// stale_pane_target — the caller surfaces the code.
+pub fn pane_edit_scrollback(pane_id: str) -> (bool, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pid_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-edit-scrollback\",\"method\":\"pane.edit_scrollback\",\"params\":{\"pane_id\":\"${pid_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    if cursor.get_field("error")? is .Some(err) {
+        let code: str = err.str_or("code", "?")?
+        return (false, code)
+    }
+    (true, "")
+}
+
+// --- P8: server config reload (AUDIT UG8) --------------------------------------
+//
+// herdr's ReloadConfig (client/shell/actions.rs:69-79) pushes
+// server.reload_config AND reloads its own config; the server answers
+// ResponseResult::ConfigReload {status, diagnostics} (response.rs:270-273;
+// status = applied|partial|failed, config/model.rs:285-296). venule reports
+// the server's reload report in the status line.
+pub fn server_reload_config() -> (str, Vec<str>) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let req = "{\"id\":\"venule-server-reload\",\"method\":\"server.reload_config\",\"params\":{}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let status: str = result.str_or("status", "?")?
+    let diags: Vec<str> = Vec.new()
+    match result.get_field("diagnostics")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..64 {
+                match arr.next_elem()? {
+                    .Some(d) => {
+                        let s: str = d.str_or("", "")?
+                        diags.push(s)
+                    }
+                    .None => break
+                }
+            }
+        }
+        .None => { }
+    }
+    (status, diags)
+}
+
+// --- P8: plugin list (settings overlay integrations section, AUDIT UG5) --------
+//
+// plugin.list {} -> ResponseResult::PluginList {plugins:[InstalledPluginInfo]}
+// (response.rs:229-231); InstalledPluginInfo carries name/version/enabled
+// (api/schema/plugins.rs:37-52). herdr's settings overlay lists installed
+// integrations/plugins here (client/shell/settings.rs).
+pub fn plugin_list() -> Vec<(str, str, bool)> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let req = "{\"id\":\"venule-plugin-list\",\"method\":\"plugin.list\",\"params\":{}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let plugins = result.field("plugins")?
+    let out: Vec<(str, str, bool)> = Vec.new()
+    for _ in 0..256 {
+        match plugins.next_elem()? {
+            .Some(p) => {
+                let name: str = p.str_or("name", "")?
+                let version: str = p.str_or("version", "")?
+                let enabled: bool = p.bool_or("enabled", false)?
+                out.push((name, version, enabled))
+            }
+            .None => break
+        }
+    }
+    out
+}
+
+// --- P8 live lifecycle test (needs the running server) -------------------------
+//
+// The preservation rule at the API level: a scratch workspace (focus:false —
+// the server focus is never touched), renamed, closed, verified gone; the
+// pre-existing REAL workspaces survive. Concurrent workers' scratch may
+// churn, so the identity check excludes nothing here but asserts only that
+// every pre-existing workspace id is present afterwards (workspace ids are
+// stable; a concurrently-closed scratch would not remove them).
+
+test "P8 workspace lifecycle: scratch workspace focus:false, renamed, closed, gone" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let before = workspace_list()?
+        let created = workspace_create("", false)?
+        let ws_id = created.0.clone()
+        std.sys.Stdio.eprintln("scratch workspace created: ${ws_id} tab ${created.1} pane ${created.2}")
+        assert !ws_id.is_empty()
+        let renamed = workspace_rename(ws_id, "venule-p8-ws-probe")?
+        assert renamed
+        let mid = workspace_list()?
+        let found = "<missing>"
+        for w in 0..mid.len() {
+            if mid[w].workspace_id == ws_id { found = mid[w].label.clone() }
+        }
+        assert found == "venule-p8-ws-probe"
+        let closed = workspace_close(ws_id)?
+        assert closed
+        let final = workspace_list()?
+        let still = false
+        for w in 0..final.len() {
+            if final[w].workspace_id == ws_id { still = true }
+        }
+        assert !still
+        // Every pre-existing real workspace survives.
+        let missing = false
+        for b in 0..before.len() {
+            let bid = before[b].workspace_id.clone()
+            let present = false
+            for f in 0..final.len() {
+                if final[f].workspace_id == bid { present = true }
+            }
+            if !present { missing = true }
+        }
+        assert !missing
+        std.sys.Stdio.eprintln("workspace lifecycle ok (before=${before.len()} after=${final.len()})")
     }
 }

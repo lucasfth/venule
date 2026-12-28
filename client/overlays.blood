@@ -1,0 +1,373 @@
+namespace client.overlays
+
+// ---------------------------------------------------------------------------
+// client.overlays — P8: workspace surface + utility chrome (AUDIT UG3/UG5/UG9).
+//
+// herdr grounding (herdr-src rev 2ecf19a9, read-only):
+//   - Navigate mode: ClientShellMode::Navigate (client/shell/state.rs:274).
+//     Entered by workspace_picker (actions.rs:151-159: preview starts at the
+//     FOCUSED workspace) and by the Navigate mode's own routing
+//     (input.rs:716-719,751-925): navigate_workspace_up/down move the
+//     preview, navigate_pane_* + arrows + tab cycle panes, digits switch
+//     workspace directly, enter ACCEPTS the preview (workspace focus —
+//     accept_navigate_workspace, workspace_navigation.rs:166-196), esc/prefix/
+//     ctrl+[ cancel. herdr floats a workspace-preview surface; venule renders
+//     a full-view scoped version (documented divergence, DESIGN-p8 §3).
+//   - Help overlay: ClientHelpOverlay {query, search_focused, scroll}
+//     (state.rs:339-343; opened by actions.rs:50-58). venule minimal per the
+//     audit: a scrollable keybind list, no search (documented).
+//   - Settings overlay: ClientSettingsSection::ALL = Theme / Indicators /
+//     Sound / Toast / Integrations (state.rs:365-390; rendered by
+//     settings_overlay.rs render_settings_overlay — a popup with section
+//     tabs). venule minimal per the audit: theme picker + the three toggles
+//     + an integrations list; full theming is P9/UG6.
+//   - Confirm-close dialog: ClientShellOverlayKind::ConfirmClose (state.rs:283),
+//     opened under confirm_close (default true, model.rs:965-966) by
+//     request_workspace_close / request_tab_close (last tab) / request_pane_close
+//     (last pane of the last tab) — overlay_input.rs:997-1123. Accept pushes
+//     the close method; cancel drops the overlay.
+//
+// The overlay contract is the picker/copy one: a full-view rows x cols frame
+// replacing the grid while active, every row exactly `cols` visible
+// codepoints wide, CRLF-separated (the P2 invariant). Basic SGR chrome —
+// the theme palette is P9/UG6.
+// ---------------------------------------------------------------------------
+
+// --- Navigate mode (workspace preview + pane preview) ------------------------
+
+pub struct NavigateInput {
+    pub workspaces: Vec<client.api.WorkspaceRef> // workspace list (server order)
+    pub pane_ids: Vec<str>                       // panes of the PREVIEW workspace, in server order
+    pub pane_titles: Vec<str>                    // parallel titles for pane_ids
+    pub preview_ws: u64                          // index into workspaces
+    pub preview_pane: u64                        // index into pane_ids
+    pub focused_ws: str                          // the SERVER-focused workspace id (mark)
+    pub hint: str
+}
+
+// The workspace rows as rendered lines (hit-free — Navigate mode is key-only
+// in venule). The previewed workspace carries a reverse-videoed row; its
+// panes are listed beneath with the pane preview reverse-videoed. herdr's
+// preview shows workspace + pane rows in the sidebar surface; the content
+// parity is the workspace list, the pane list of the preview, and the
+// focused marker.
+pub fn navigate_lines(input: NavigateInput, inner: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for w in 0..input.workspaces.len() {
+        let ws = input.workspaces[w]
+        let mark = if w == input.preview_ws { "▸" } else { " " }
+        let focus_mark = if ws.workspace_id == input.focused_ws { " (focused)" } else { "" }
+        let line = "${mark} ${ws.label} · ${ws.workspace_id}${focus_mark}"
+        if w == input.preview_ws {
+            let rev = "\x1b[7m"
+            rev.push(client.render.cell(line, inner, " "))
+            rev.push("\x1b[27m")
+            out.push(rev)
+            for p in 0..input.pane_ids.len() {
+                let title = if p < input.pane_titles.len() { input.pane_titles[p] } else { "" }
+                let pmark = if p == input.preview_pane { "▸" } else { " " }
+                let pline = "   ${pmark} ${input.pane_ids[p]} · ${title}"
+                if p == input.preview_pane {
+                    let prev = "\x1b[7m"
+                    prev.push(client.render.cell(pline, inner, " "))
+                    prev.push("\x1b[27m")
+                    out.push(prev)
+                } else {
+                    out.push(client.render.cell(pline, inner, " "))
+                }
+            }
+        } else {
+            out.push(client.render.cell(line, inner, " "))
+        }
+    }
+    if input.workspaces.len() == 0 {
+        out.push(client.render.cell("(no workspaces)", inner, " "))
+    }
+    out
+}
+
+pub fn navigate_frame(rows: u64, cols: u64, input: NavigateInput) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    if rows == 1 { return client.render.cell(input.hint, cols, " ") }
+    let body: Vec<str> = Vec.new()
+    body.push(client.render.border_row("┌", "┐", "venule · navigate", cols))
+    if rows >= 3 {
+        let inner = if cols >= 4 { cols - 3 } else { 0 }
+        let lines = navigate_lines(input, inner)
+        let item_rows = rows - 2
+        for i in 0..item_rows {
+            let row = ""
+            if cols >= 4 { row.push("│ ") }
+            if i < lines.len() { row.push(lines[i]) }
+            else { row.push(std.text.repeat(" ", inner)) }
+            if cols >= 4 { row.push("│") }
+            body.push(row)
+        }
+    }
+    body.push(client.render.border_row("└", "┘", client.render.cell(input.hint, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    std.text.join(body, "\r\n")
+}
+
+// --- Help overlay (minimal: scrollable keybind list) ---------------------------
+
+pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, scroll: u64, hint: str) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    if rows == 1 { return client.render.cell(hint, cols, " ") }
+    let body: Vec<str> = Vec.new()
+    body.push(client.render.border_row("┌", "┐", "venule · help", cols))
+    if rows >= 3 {
+        let inner = if cols >= 4 { cols - 3 } else { 0 }
+        let item_rows = rows - 2
+        for i in 0..item_rows {
+            let row = ""
+            if cols >= 4 { row.push("│ ") }
+            let idx = scroll + i
+            if idx < entries.len() { row.push(client.render.cell(entries[idx], inner, " ")) }
+            else { row.push(std.text.repeat(" ", inner)) }
+            if cols >= 4 { row.push("│") }
+            body.push(row)
+        }
+    }
+    let total = entries.len()
+    let counter = "[${scroll + 1}/${total}] j/k scroll · esc close"
+    body.push(client.render.border_row("└", "┘", client.render.cell(counter, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    std.text.join(body, "\r\n")
+}
+
+// --- Settings overlay (minimal: theme picker + toggles + integrations) ----------
+
+pub struct SettingsInput {
+    pub section: u64                    // 0 Theme · 1 Indicators · 2 Sound · 3 Toast · 4 Integrations
+    pub themes: Vec<str>                // herdr's built-in theme names (config/theme.rs THEME_NAMES)
+    pub theme_sel: u64                  // the selection cursor
+    pub current_theme: str              // the active theme (✓ mark)
+    pub indicators: bool                // agent status indicators on/off
+    pub sound: bool                     // done/blocked sounds on/off
+    pub toast: str                      // toast delivery: system | tui | off
+    pub integrations: Vec<str>          // pre-rendered "name vX.Y.Z (enabled/disabled)" lines
+    pub hint: str
+}
+
+// herdr's ClientSettingsSection::ALL (state.rs:365-390).
+pub fn settings_sections() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("theme")
+    v.push("indicators")
+    v.push("sound")
+    v.push("toast")
+    v.push("integrations")
+    v
+}
+
+pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    if rows == 1 { return client.render.cell(input.hint, cols, " ") }
+    let body: Vec<str> = Vec.new()
+    // The section tab row (herdr's settings tab bar — venule basic SGR). It
+    // carries escapes, so it is padded by VISIBLE width (the P2 invariant;
+    // client.render.cell counts raw codepoints).
+    let sections = settings_sections()
+    let tabs = ""
+    for s in 0..sections.len() {
+        let label = " ${sections[s]} "
+        if s == input.section {
+            tabs.push("\x1b[7m")
+            tabs.push(label)
+            tabs.push("\x1b[27m")
+        } else {
+            tabs.push(label)
+        }
+        if s < sections.len() - 1 { tabs.push(" ") }
+    }
+    body.push(client.render.border_row("┌", "┐", "venule · settings", cols))
+    if rows >= 4 {
+        let inner = if cols >= 4 { cols - 3 } else { 0 }
+        let tabs_vis = client.render.codepoint_count(client.render.strip_rev(tabs))
+        let tab_row = "│ "
+        tab_row.push(tabs)
+        if tabs_vis < inner { tab_row.push(std.text.repeat(" ", inner - tabs_vis)) }
+        tab_row.push("│")
+        body.push(tab_row)
+    }
+    if rows >= 4 {
+        let inner = if cols >= 4 { cols - 3 } else { 0 }
+        let lines: Vec<str> = Vec.new()
+        if input.section == 0 {
+            // Theme picker: herdr's built-in themes with the selection cursor
+            // and the current theme marked (full theming is P9/UG6 — selecting
+            // a theme here records it; venule's chrome renders basic SGR).
+            for t in 0..input.themes.len() {
+                let mark = if t == input.theme_sel { "▸" } else { " " }
+                let cur = if input.themes[t] == input.current_theme { " ✓" } else { "" }
+                lines.push(client.render.cell("${mark} ${input.themes[t]}${cur}", inner, " "))
+            }
+        } else if input.section == 1 {
+            let state = if input.indicators { "ON" } else { "OFF" }
+            lines.push(client.render.cell("agent status indicators: ${state}", inner, " "))
+            lines.push(client.render.cell("(space/enter toggles)", inner, " "))
+        } else if input.section == 2 {
+            let state = if input.sound { "ON" } else { "OFF" }
+            lines.push(client.render.cell("sounds (done/blocked): ${state}", inner, " "))
+            lines.push(client.render.cell("(space/enter toggles)", inner, " "))
+        } else if input.section == 3 {
+            lines.push(client.render.cell("toast delivery: ${input.toast}", inner, " "))
+            lines.push(client.render.cell("(space cycles system → tui → off)", inner, " "))
+        } else {
+            // Integrations: the installed plugins (herdr's settings integrations
+            // section lists installed plugins/integrations).
+            if input.integrations.len() == 0 {
+                lines.push(client.render.cell("(no integrations reported)", inner, " "))
+            }
+            for i in 0..input.integrations.len() {
+                lines.push(client.render.cell("  ${input.integrations[i]}", inner, " "))
+            }
+        }
+        let item_rows = rows - 3
+        for i in 0..item_rows {
+            let row = ""
+            if cols >= 4 { row.push("│ ") }
+            if i < lines.len() { row.push(lines[i]) }
+            else { row.push(std.text.repeat(" ", inner)) }
+            if cols >= 4 { row.push("│") }
+            body.push(row)
+        }
+    }
+    body.push(client.render.border_row("└", "┘", client.render.cell(input.hint, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    std.text.join(body, "\r\n")
+}
+
+// --- Confirm-close dialog (UG9) --------------------------------------------------
+
+// A centered confirmation box: the message + the y/n affordance. herdr's
+// ConfirmClose overlay is a popup; venule renders a small bordered box
+// (documented divergence — the dialog CONTENT parity is what matters).
+pub fn confirm_frame(rows: u64, cols: u64, message: str, hint: str) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    if rows == 1 { return client.render.cell(hint, cols, " ") }
+    let body: Vec<str> = Vec.new()
+    // Box geometry: 58 columns max, centered; 3 rows tall (border, message,
+    // border). Every row is padded to exactly `cols` visible codepoints.
+    let box = if cols >= 58 { 58u64 } else { cols }
+    let left = (cols - box) / 2
+    let rem = cols - left - box
+    let top = if rows >= 5 { (rows - 3) / 2 } else { 0 }
+    let i: u64 = 0
+    while i < top {
+        body.push(client.render.cell("", cols, " "))
+        i = i + 1
+    }
+    let inner_w = if box >= 4 { box - 2 } else { 0 }
+    let top_line = client.render.cell("", left, " ")
+    top_line.push(client.render.border_row("┌", "┐", "confirm close", box))
+    if rem > 0 { top_line.push(std.text.repeat(" ", rem)) }
+    body.push(top_line)
+    let mid = client.render.cell("", left, " ")
+    mid.push("│")
+    mid.push(client.render.cell(message, inner_w, " "))
+    mid.push("│")
+    if rem > 0 { mid.push(std.text.repeat(" ", rem)) }
+    body.push(mid)
+    let bot = client.render.cell("", left, " ")
+    bot.push(client.render.border_row("└", "┘", client.render.cell(hint, inner_w, " "), box))
+    if rem > 0 { bot.push(std.text.repeat(" ", rem)) }
+    body.push(bot)
+    let j: u64 = 0
+    while j < rows - top - 3 {
+        body.push(client.render.cell("", cols, " "))
+        j = j + 1
+    }
+    std.text.join(body, "\r\n")
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "navigate_frame renders workspace + pane preview rows" {
+    let workspaces: Vec<client.api.WorkspaceRef> = Vec.new()
+    workspaces.push(client.api.WorkspaceRef { workspace_id: "w6", label: "[1] ecoray" })
+    workspaces.push(client.api.WorkspaceRef { workspace_id: "w9", label: "[2] personal" })
+    let pane_ids: Vec<str> = Vec.new()
+    pane_ids.push("w9:p1Q")
+    pane_ids.push("w9:p47")
+    let pane_titles: Vec<str> = Vec.new()
+    pane_titles.push("zsh")
+    pane_titles.push("pi")
+    let input = NavigateInput { workspaces, pane_ids, pane_titles, preview_ws: 1, preview_pane: 1, focused_ws: "w9", hint: "enter focus · esc cancel" }
+    let f = navigate_frame(8, 50, input)
+    let lines = f.split("\r\n")
+    assert lines.len() == 8
+    let ok = true
+    for l in lines {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 50 { ok = false }
+    }
+    assert ok
+    // The previewed workspace row is reverse-videoed and marked; its panes
+    // list beneath with the pane preview marked.
+    assert f.contains("\x1b[7m")
+    assert f.contains("[2] personal")
+    assert f.contains("w9:p47")
+    assert f.contains("(focused)")
+    // The non-previewed workspace is listed plainly.
+    assert f.contains("[1] ecoray")
+    // Degenerate sizes.
+    assert navigate_frame(0, 50, input) == ""
+    assert navigate_frame(1, 50, input).split("\r\n").len() == 1
+}
+
+test "help_frame scrolls and counts" {
+    let entries: Vec<str> = Vec.new()
+    entries.push("ctrl+b n — next_tab")
+    entries.push("ctrl+b p — previous_tab")
+    entries.push("ctrl+b w — workspace_picker")
+    let f = help_frame(6, 40, entries, 1, "")
+    let lines = f.split("\r\n")
+    assert lines.len() == 6
+    let ok = true
+    for l in lines {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 40 { ok = false }
+    }
+    assert ok
+    // Scroll 1: the first visible entry is entries[1]; the counter reads [2/3].
+    assert f.contains("previous_tab")
+    assert !f.contains("next_tab")
+    assert f.contains("[2/3]")
+}
+
+test "settings_frame renders sections + the confirm dialog" {
+    let themes: Vec<str> = Vec.new()
+    themes.push("catppuccin")
+    themes.push("nord")
+    let input = SettingsInput { section: 0, themes, theme_sel: 0, current_theme: "catppuccin", indicators: true, sound: true, toast: "system", integrations: Vec.new(), hint: "1-5 sections · esc close" }
+    let f = settings_frame(8, 60, input)
+    let lines = f.split("\r\n")
+    assert lines.len() == 8
+    let ok = true
+    for l in lines {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 60 { ok = false }
+    }
+    assert ok
+    assert f.contains("catppuccin")
+    assert f.contains("✓")
+    assert f.contains("theme")
+    // Section 2 (sound) renders the toggle.
+    let input2 = SettingsInput { section: 2, themes: input.themes.clone(), theme_sel: 0, current_theme: "catppuccin", indicators: true, sound: false, toast: "system", integrations: Vec.new(), hint: "" }
+    let f2 = settings_frame(8, 60, input2)
+    assert f2.contains("OFF")
+    // The confirm dialog: a bordered box with the message.
+    let cf = confirm_frame(10, 60, "close workspace [2] personal?", "y close · n cancel")
+    let cl = cf.split("\r\n")
+    assert cl.len() == 10
+    let ok2 = true
+    for l in cl {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 60 { ok2 = false }
+    }
+    assert ok2
+    assert cf.contains("close workspace [2] personal?")
+    assert cf.contains("┌")
+    assert cf.contains("└")
+}

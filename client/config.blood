@@ -609,6 +609,46 @@ pub fn ui_mouse_scroll_lines(cfg: ParsedConfig) -> u64 {
     if v > 0 { v.to_u64() } else { 3u64 }
 }
 
+// P8 (AUDIT UG5/UG9): the settings-overlay config reads.
+//   theme.name — herdr's ThemeConfig (src/config/theme.rs:55-67; default
+//     "catppuccin", config/model.rs). venule's chrome renders basic SGR until
+//     the P9 theme system; the picker records the selection.
+//   ui.confirm_close — herdr's confirm_close (src/config/model.rs:964-966;
+//     default TRUE). Gates the confirm-close dialog (workspace close always;
+//     tab/pane close when they are the last of their workspace).
+pub fn theme_name(cfg: ParsedConfig) -> str {
+    get_str(cfg, "theme.name", "catppuccin")
+}
+
+pub fn ui_confirm_close(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "ui.confirm_close", true)
+}
+
+// herdr's built-in theme names (src/config/theme.rs:4-23 THEME_NAMES —
+// 18 entries; the settings overlay's theme picker lists them).
+pub fn theme_names() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("catppuccin")
+    v.push("catppuccin-latte")
+    v.push("terminal")
+    v.push("tokyo-night")
+    v.push("tokyo-night-day")
+    v.push("dracula")
+    v.push("nord")
+    v.push("gruvbox")
+    v.push("gruvbox-light")
+    v.push("one-dark")
+    v.push("one-light")
+    v.push("solarized")
+    v.push("solarized-light")
+    v.push("kanagawa")
+    v.push("kanagawa-lotus")
+    v.push("rose-pine")
+    v.push("rose-pine-dawn")
+    v.push("vesper")
+    v
+}
+
 // --- herdr defaults + BindingConfig normalization ---------------------------
 
 // The herdr-src default key table (src/config/model.rs

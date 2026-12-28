@@ -203,6 +203,40 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let picker_active = false
         let picker_filter = ""
         let picker_sel: u64 = 0
+        // P8 (AUDIT UG3/UG4/UG5/UG9) state:
+        //   rename_target: "" tab (default) | "workspace" | "pane" — the
+        //     inline rename prompt retargets (herdr's ClientRenameTarget,
+        //     state.rs:293-315).
+        //   confirm_*: the confirm-close dialog (herdr's ConfirmClose
+        //     overlay, state.rs:283; opened under ui.confirm_close — Lucas's
+        //     default true). kind: "workspace" | "tab" | "pane".
+        //   navigate_*: Navigate mode (herdr's ClientShellMode::Navigate,
+        //     state.rs:274) — a scoped client-side workspace preview; Enter
+        //     commits via workspace.focus (accept_navigate_workspace,
+        //     workspace_navigation.rs:166-196).
+        //   help_*/settings_*: the minimal overlays (UG5).
+        //   previous_pane_id: last_pane's target (herdr tracks
+        //     previous_pane_id, model.rs:429-430; LastPane -> PaneFocus,
+        //     actions.rs:1084-1097).
+        let rename_target = ""
+        let confirm_active = false
+        let confirm_kind = ""
+        let confirm_id = ""
+        let confirm_label = ""
+        let navigate_active = false
+        let navigate_ws: u64 = 0
+        let navigate_pane: u64 = 0
+        let help_active = false
+        let help_scroll: u64 = 0
+        let help_entries: Vec<str> = Vec.new()
+        let settings_active = false
+        let settings_section: u64 = 0
+        let settings_theme_sel: u64 = 0
+        let settings_indicators = true
+        let settings_sound = true
+        let settings_toast = "system"
+        let settings_integrations: Vec<str> = Vec.new()
+        let previous_pane_id = ""
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
         // the command manifest, popup surface and popup input live there
@@ -373,6 +407,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             let fp = ep_session.snapshot.focused_pane_id.clone()
             let fp_changed = !fp.is_empty() && fp != last_sync_focus
             if fp_changed {
+                // P8: last_pane's target — the previously focused pane.
+                if !last_sync_focus.is_empty() { previous_pane_id = last_sync_focus.clone() }
                 last_sync_focus = fp.clone()
                 let hit: u64 = panes.len()
                 for i in 0..panes.len() {
@@ -734,6 +770,30 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             if rename_label.is_empty() {
                                 note = "rename: empty label ignored"
                                 note_ticks = 20
+                            } else if rename_target == "workspace" {
+                                // P8 (UG3): workspace.rename.
+                                let ws_id = if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { panes[sel].workspace_id.clone() } else { ep_session.snapshot.focused_workspace_id.clone() }
+                                let renamed = client.api.workspace_rename(ws_id, rename_label) ?? false
+                                if renamed {
+                                    note = "renamed workspace ${ws_id} -> ${rename_label}"
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                } else {
+                                    note = "ERR workspace.rename failed"
+                                }
+                                note_ticks = 30
+                            } else if rename_target == "pane" {
+                                // P8 (UG4): pane.rename (herdr
+                                // overlay_input.rs:425-448 + app/api/panes.rs:1486).
+                                let pid = panes[sel].pane_id.clone()
+                                let renamed = client.api.pane_rename(pid, rename_label) ?? false
+                                if renamed {
+                                    note = "renamed pane ${pid} -> ${rename_label}"
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                } else {
+                                    note = "ERR pane.rename failed"
+                                }
+                                note_ticks = 30
                             } else {
                                 let tab_id = panes[sel].tab_id.clone()
                                 let renamed = client.api.tab_rename(tab_id, rename_label) ?? false
@@ -760,6 +820,249 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             }
                         } else if client.keymaps.is_printable(label) {
                             rename_label.push(label)
+                        }
+                        continue
+                    }
+
+                    // --- P8: confirm-close dialog (UG9). herdr's
+                    // ConfirmClose overlay (state.rs:283; opened under
+                    // ui.confirm_close — default true, model.rs:965-966 — by
+                    // request_workspace_close / request_tab_close (last tab) /
+                    // request_pane_close (last pane of the last tab),
+                    // overlay_input.rs:997-1123). y/enter dispatches the
+                    // close; n/esc cancels. ---
+                    if confirm_active {
+                        if label == "y" || label == "enter" {
+                            confirm_active = false
+                            if confirm_kind == "workspace" {
+                                let closed = client.api.workspace_close(confirm_id) ?? false
+                                if closed {
+                                    note = "closed workspace ${confirm_id}"
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    total = panes.len()
+                                    if total == 0 { quit = true }
+                                    else {
+                                        let new_sel = if sel >= total { total - 1 } else { sel }
+                                        for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                        sel = new_sel
+                                    }
+                                    need_clear = true
+                                } else { note = "ERR workspace.close failed" }
+                            } else if confirm_kind == "tab" {
+                                let closed = client.api.tab_close(confirm_id) ?? false
+                                if closed {
+                                    note = "closed ${confirm_id}"
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    total = panes.len()
+                                    if total == 0 { quit = true }
+                                    else if sel >= total { sel = total - 1 }
+                                    need_clear = true
+                                } else { note = "ERR tab.close failed" }
+                            } else {
+                                let closed = client.api.pane_close(confirm_id) ?? false
+                                if closed {
+                                    note = "closed ${confirm_id}"
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    total = panes.len()
+                                    if total == 0 { quit = true }
+                                    else {
+                                        let new_sel = if sel >= total { total - 1 } else { sel }
+                                        for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                        sel = new_sel
+                                    }
+                                    need_clear = true
+                                } else { note = "ERR pane.close failed" }
+                            }
+                            note_ticks = 30
+                        } else if label == "n" || label == "esc" {
+                            confirm_active = false
+                            note = "close cancelled"
+                            note_ticks = 20
+                            need_clear = true
+                        } else if label == "ctrl+c" {
+                            quit = true
+                        }
+                        continue
+                    }
+
+                    // --- P8: Navigate mode (UG3; herdr's route_navigate_key,
+                    // input.rs:751-925 — a SCOPED venule version: the preview
+                    // is client-side over the workspace/pane snapshots; Enter
+                    // commits via workspace.focus + pane.focus
+                    // (accept_navigate_workspace, workspace_navigation.rs:
+                    // 166-196). esc/prefix cancel; digits switch workspace
+                    // directly; the navigate registry (client.keymaps.
+                    // navigate_action_for_label) moves the preview. ---
+                    if navigate_active {
+                        if label == "esc" || client.keymaps.is_prefix_key(table, label) {
+                            navigate_active = false
+                            note = "navigate cancelled"
+                            note_ticks = 20
+                            need_clear = true
+                            continue
+                        }
+                        // The previewed workspace + its panes (the active tab).
+                        let wsn = workspaces.len()
+                        let pws_id = ""
+                        if wsn > 0 && navigate_ws < wsn { pws_id = workspaces[navigate_ws].workspace_id.clone() }
+                        let ptab = ""
+                        for i in 0..ep_session.snapshot.workspaces.len() {
+                            if ep_session.snapshot.workspaces[i].workspace_id == pws_id { ptab = ep_session.snapshot.workspaces[i].active_tab_id.clone() }
+                        }
+                        let ppane_ids: Vec<str> = Vec.new()
+                        for i in 0..panes.len() {
+                            if panes[i].workspace_id == pws_id && (ptab.is_empty() || panes[i].tab_id == ptab) { ppane_ids.push(panes[i].pane_id.clone()) }
+                        }
+                        if navigate_pane >= ppane_ids.len() && ppane_ids.len() > 0 { navigate_pane = ppane_ids.len() - 1 }
+                        // Digits 1..9 switch workspace directly (herdr's
+                        // SwitchWorkspace(index), input.rs:810-828).
+                        let ndigit: u64 = 0
+                        if label.len() == 1 {
+                            let c = label.byte(0)
+                            if c >= 49 && c <= 57 { ndigit = (c - 48).to_u64() }
+                        }
+                        if ndigit >= 1 && ndigit <= wsn {
+                            navigate_active = false
+                            let wtarget = workspaces[(ndigit - 1)].workspace_id.clone()
+                            let wfok = client.api.workspace_focus(wtarget.clone()) ?? false
+                            if wfok { note = "focused workspace ${wtarget}" } else { note = "ERR workspace.focus failed" }
+                            note_ticks = 20
+                            need_clear = true
+                            continue
+                        }
+                        // Enter accepts the previewed workspace (herdr).
+                        if label == "enter" && wsn > 0 {
+                            navigate_active = false
+                            let wtarget = pws_id.clone()
+                            let wfok = client.api.workspace_focus(wtarget.clone()) ?? false
+                            if wfok {
+                                note = "focused workspace ${wtarget}"
+                                // The previewed pane follows when it exists.
+                                if ppane_ids.len() > 0 && navigate_pane < ppane_ids.len() {
+                                    let pfok = client.api.pane_focus(ppane_ids[navigate_pane].clone()) ?? false
+                                    if !pfok { note = "focused workspace ${wtarget} (pane focus failed)" }
+                                }
+                            } else { note = "ERR workspace.focus failed" }
+                            note_ticks = 30
+                            need_clear = true
+                            continue
+                        }
+                        // Tab / shift+tab cycle the pane preview (herdr:
+                        // CyclePaneNext/Previous inside Navigate, input.rs:840-850).
+                        if ppane_ids.len() > 1 {
+                            if label == "tab" || label == "j" || label == "down" {
+                                if label == "j" || label == "down" {
+                                    // j/down is ALSO a workspace key — the
+                                    // registry decides below; only tab reaches
+                                    // here unambiguously.
+                                } else { navigate_pane = (navigate_pane + 1) % ppane_ids.len() }
+                            } else if label == "shift+tab" {
+                                navigate_pane = if navigate_pane > 0 { navigate_pane - 1 } else { ppane_ids.len() - 1 }
+                            }
+                        }
+                        // The navigate registry (config-faithful).
+                        let navk = client.keymaps.navigate_action_for_label(table, label)
+                        match navk {
+                            .Some(k) => {
+                                if k == .WorkspaceUp {
+                                    if navigate_ws > 0 { navigate_ws = navigate_ws - 1; navigate_pane = 0 }
+                                } else if k == .WorkspaceDown {
+                                    if wsn > 0 && navigate_ws + 1 < wsn { navigate_ws = navigate_ws + 1; navigate_pane = 0 }
+                                } else if k == .PaneLeft || k == .PaneUp {
+                                    if ppane_ids.len() > 1 { navigate_pane = if navigate_pane > 0 { navigate_pane - 1 } else { ppane_ids.len() - 1 } }
+                                } else if k == .PaneRight || k == .PaneDown {
+                                    if ppane_ids.len() > 1 { navigate_pane = (navigate_pane + 1) % ppane_ids.len() }
+                                }
+                            }
+                            .None => { } // every other key is consumed (herdr parity)
+                        }
+                        continue
+                    }
+
+                    // --- P8: help overlay (UG5; herdr's Help overlay,
+                    // actions.rs:50-58 — minimal per the audit: a scrollable
+                    // keybind list, no search). ---
+                    if help_active {
+                        if label == "esc" || label == "q" || label == "?" {
+                            help_active = false
+                            note = ""
+                            note_ticks = 0
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            if help_scroll + 1 < help_entries.len() { help_scroll = help_scroll + 1 }
+                        } else if label == "k" || label == "up" {
+                            if help_scroll > 0 { help_scroll = help_scroll - 1 }
+                        } else if label == "pageup" {
+                            help_scroll = if help_scroll >= 10 { help_scroll - 10 } else { 0 }
+                        } else if label == "pagedown" {
+                            help_scroll = help_scroll + 10
+                        }
+                        continue
+                    }
+
+                    // --- P8: settings overlay (UG5; herdr's Settings
+                    // overlay, actions.rs:60-63 + state.rs:365-390 — minimal
+                    // per the audit: theme picker + indicator/sound/toast
+                    // toggles + integrations list; full theming is P9/UG6).
+                    // Digits 1-5 / tab select the section; space/enter acts. ---
+                    if settings_active {
+                        if label == "esc" || label == "q" {
+                            settings_active = false
+                            note = ""
+                            note_ticks = 0
+                            need_clear = true
+                            continue
+                        }
+                        let sdigit: u64 = 0
+                        if label.len() == 1 {
+                            let c = label.byte(0)
+                            if c >= 49 && c <= 53 { sdigit = (c - 48).to_u64() }
+                        }
+                        if sdigit >= 1 {
+                            settings_section = sdigit - 1
+                        } else if label == "tab" {
+                            settings_section = (settings_section + 1) % 5
+                        } else if label == "shift+tab" {
+                            settings_section = if settings_section > 0 { settings_section - 1 } else { 4 }
+                        } else if label == "j" || label == "down" || label == "k" || label == "up" {
+                            if settings_section == 0 {
+                                let tn = client.config.theme_names()
+                                if label == "j" || label == "down" {
+                                    if settings_theme_sel + 1 < tn.len() { settings_theme_sel = settings_theme_sel + 1 }
+                                } else {
+                                    if settings_theme_sel > 0 { settings_theme_sel = settings_theme_sel - 1 }
+                                }
+                            }
+                        } else if label == " " || label == "enter" {
+                            if settings_section == 0 {
+                                let tn = client.config.theme_names()
+                                if settings_theme_sel < tn.len() {
+                                    note = "theme: ${tn[settings_theme_sel]} selected (full theming is P9)"
+                                    note_ticks = 40
+                                }
+                            } else if settings_section == 1 {
+                                settings_indicators = !settings_indicators
+                                let st = if settings_indicators { "on" } else { "off" }
+                                note = "indicators: ${st}"
+                                note_ticks = 20
+                            } else if settings_section == 2 {
+                                settings_sound = !settings_sound
+                                let st = if settings_sound { "on" } else { "off" }
+                                note = "sound: ${st}"
+                                note_ticks = 20
+                            } else if settings_section == 3 {
+                                if settings_toast == "system" { settings_toast = "tui" }
+                                else if settings_toast == "tui" { settings_toast = "off" }
+                                else { settings_toast = "system" }
+                                note = "toast delivery: ${settings_toast}"
+                                note_ticks = 20
+                            }
                         }
                         continue
                     }
@@ -1223,11 +1526,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 .ReloadConfig => {
                                     let (new_cfg, rnote, rok) = load_cfg(cfg_path)
                                     if rok { table = client.keymaps.build_table(new_cfg) }
-                                    note = rnote
-                                    note_ticks = 30
+                                    // P8/UG8 (herdr actions.rs:69-79): reload
+                                    // the SERVER config too and report its
+                                    // ConfigReload report (status +
+                                    // diagnostics — response.rs:270-273).
+                                    let (sstatus, sdiags) = client.api.server_reload_config() ?? ("unreachable", Vec.new())
+                                    let cstat = if rok { "ok" } else { "FAILED" }
+                                    let dnote = ""
+                                    if sdiags.len() > 0 { dnote.push(" — ${sdiags[0]}") }
+                                    note = "reload: client ${cstat} · server ${sstatus}${dnote}"
+                                    note_ticks = 60
                                 }
                                 .RenameTab => {
                                     rename_mode = true
+                                    rename_target = ""
                                     rename_label = ""
                                     note = "rename tab: enter commits, esc cancels"
                                     note_ticks = 40
@@ -1339,19 +1651,42 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 .CloseTab => {
                                     if total > 0 {
                                         let tab_id = panes[sel].tab_id.clone()
-                                        let closed = client.api.tab_close(tab_id) ?? false
-                                        if closed {
-                                            note = "closed ${tab_id}"
-                                            panes = client.api.pane_list() ?? Vec.new()
-                                            workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
-                                            total = panes.len()
-                                            if total == 0 { quit = true }
-                                            else if sel >= total { sel = total - 1 }
-                                        } else {
-                                            note = "ERR tab.close failed"
+                                        let ws_id = panes[sel].workspace_id.clone()
+                                        // P8/UG9 (herdr request_tab_close,
+                                        // overlay_input.rs:1058-1080): confirm
+                                        // when it is the LAST tab of its
+                                        // workspace under ui.confirm_close.
+                                        let tabs_in_ws: u64 = 0
+                                        for i in 0..ep_session.snapshot.tabs.len() {
+                                            if ep_session.snapshot.tabs[i].workspace_id == ws_id { tabs_in_ws = tabs_in_ws + 1 }
                                         }
-                                        note_ticks = 30
+                                        if client.config.ui_confirm_close(cfg) && tabs_in_ws <= 1 {
+                                            let tlabel = ""
+                                            for i in 0..ep_session.snapshot.tabs.len() {
+                                                if ep_session.snapshot.tabs[i].tab_id == tab_id { tlabel = ep_session.snapshot.tabs[i].label.clone() }
+                                            }
+                                            confirm_active = true
+                                            confirm_kind = "tab"
+                                            confirm_id = tab_id.clone()
+                                            confirm_label = tlabel.clone()
+                                            note = "close tab ${tab_id} (${tlabel})? y/n"
+                                            note_ticks = 60
+                                            need_clear = true
+                                        } else {
+                                            let closed = client.api.tab_close(tab_id) ?? false
+                                            if closed {
+                                                note = "closed ${tab_id}"
+                                                panes = client.api.pane_list() ?? Vec.new()
+                                                workspaces = client.api.workspace_list() ?? Vec.new()
+                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                total = panes.len()
+                                                if total == 0 { quit = true }
+                                                else if sel >= total { sel = total - 1 }
+                                            } else {
+                                                note = "ERR tab.close failed"
+                                            }
+                                            note_ticks = 30
+                                        }
                                     }
                                 }
                                 // --- P6e: pane layout operations (DESIGN-p6e-
@@ -1505,27 +1840,51 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 .ClosePane => {
                                     if total > 0 {
                                         let pid = panes[sel].pane_id.clone()
-                                        let closed = client.api.pane_close(pid) ?? false
-                                        if closed {
-                                            note = "closed ${pid}"
-                                            panes = client.api.pane_list() ?? Vec.new()
-                                            workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
-                                            total = panes.len()
-                                            if total == 0 { quit = true }
-                                            else {
-                                                // The server decides where focus
-                                                // lands; select it, else clamp.
-                                                let new_sel = if sel >= total { total - 1 } else { sel }
-                                                for i in 0..panes.len() {
-                                                    if panes[i].focused { new_sel = i }
-                                                }
-                                                sel = new_sel
-                                            }
-                                        } else {
-                                            note = "ERR pane.close failed"
+                                        let tab_id = panes[sel].tab_id.clone()
+                                        let ws_id = panes[sel].workspace_id.clone()
+                                        // P8/UG9 (herdr request_pane_close,
+                                        // overlay_input.rs:1022-1056): confirm
+                                        // when it is the LAST pane of the
+                                        // LAST tab under ui.confirm_close.
+                                        let panes_in_tab: u64 = 0
+                                        let tabs_in_ws: u64 = 0
+                                        for i in 0..panes.len() {
+                                            if panes[i].tab_id == tab_id { panes_in_tab = panes_in_tab + 1 }
                                         }
-                                        note_ticks = 30
+                                        for i in 0..ep_session.snapshot.tabs.len() {
+                                            if ep_session.snapshot.tabs[i].workspace_id == ws_id { tabs_in_ws = tabs_in_ws + 1 }
+                                        }
+                                        if client.config.ui_confirm_close(cfg) && panes_in_tab <= 1 && tabs_in_ws <= 1 {
+                                            confirm_active = true
+                                            confirm_kind = "pane"
+                                            confirm_id = pid.clone()
+                                            confirm_label = ""
+                                            note = "close pane ${pid}? y/n"
+                                            note_ticks = 60
+                                            need_clear = true
+                                        } else {
+                                            let closed = client.api.pane_close(pid) ?? false
+                                            if closed {
+                                                note = "closed ${pid}"
+                                                panes = client.api.pane_list() ?? Vec.new()
+                                                workspaces = client.api.workspace_list() ?? Vec.new()
+                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                total = panes.len()
+                                                if total == 0 { quit = true }
+                                                else {
+                                                    // The server decides where focus
+                                                    // lands; select it, else clamp.
+                                                    let new_sel = if sel >= total { total - 1 } else { sel }
+                                                    for i in 0..panes.len() {
+                                                        if panes[i].focused { new_sel = i }
+                                                    }
+                                                    sel = new_sel
+                                                }
+                                            } else {
+                                                note = "ERR pane.close failed"
+                                            }
+                                            note_ticks = 30
+                                        }
                                     }
                                 }
                                 .MovePane => {
@@ -1553,6 +1912,226 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             note_ticks = 30
                                         }
                                     }
+                                }
+                                // --- P8: workspace surface (UG3), pane
+                                // utilities (UG4), overlays (UG5),
+                                // workspace-scoped nav (UG3). herdr grounding:
+                                // actions.rs:83-159 (workspace ops),
+                                // actions.rs:944-966 (workspace focus cycle),
+                                // actions.rs:1084-1108 (pane utilities),
+                                // actions.rs:50-63 (help/settings). ---
+                                .NewWorkspace => {
+                                    // herdr parity (actions.rs:83-99):
+                                    // prompt_new_workspace_name defaults to
+                                    // false -> create directly with
+                                    // focus:true, server-assigned label.
+                                    let src_ws = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { src_ws = panes[sel].workspace_id.clone() }
+                                    else { src_ws = ep_session.snapshot.focused_workspace_id.clone() }
+                                    let wc = client.api.workspace_create(src_ws, true) ?? ("", "", "")
+                                    if wc.0.is_empty() {
+                                        note = "ERR workspace.create failed"
+                                    } else {
+                                        note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
+                                        panes = client.api.pane_list() ?? Vec.new()
+                                        workspaces = client.api.workspace_list() ?? Vec.new()
+                                        groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                        total = panes.len()
+                                        if total > 0 && sel >= total { sel = total - 1 }
+                                        need_clear = true
+                                    }
+                                    note_ticks = 40
+                                }
+                                .RenameWorkspace => {
+                                    rename_mode = true
+                                    rename_target = "workspace"
+                                    rename_label = ""
+                                    note = "rename workspace: enter commits, esc cancels"
+                                    note_ticks = 40
+                                }
+                                .CloseWorkspace => {
+                                    let fws = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { fws = panes[sel].workspace_id.clone() }
+                                    else { fws = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if fws.is_empty() {
+                                        note = "no workspace to close"
+                                        note_ticks = 20
+                                    } else if !client.config.ui_confirm_close(cfg) {
+                                        // Confirm disabled: close directly.
+                                        let closed = client.api.workspace_close(fws.clone()) ?? false
+                                        if closed {
+                                            note = "closed workspace ${fws}"
+                                            panes = client.api.pane_list() ?? Vec.new()
+                                            workspaces = client.api.workspace_list() ?? Vec.new()
+                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            total = panes.len()
+                                            if total == 0 { quit = true }
+                                            else {
+                                                let new_sel = if sel >= total { total - 1 } else { sel }
+                                                for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                                sel = new_sel
+                                            }
+                                            need_clear = true
+                                        } else { note = "ERR workspace.close failed" }
+                                        note_ticks = 30
+                                    } else {
+                                        let wlabel = ""
+                                        for i in 0..workspaces.len() {
+                                            if workspaces[i].workspace_id == fws { wlabel = workspaces[i].label.clone() }
+                                        }
+                                        confirm_active = true
+                                        confirm_kind = "workspace"
+                                        confirm_id = fws.clone()
+                                        confirm_label = wlabel.clone()
+                                        note = "close workspace ${fws} (${wlabel})? y/n"
+                                        note_ticks = 60
+                                        need_clear = true
+                                    }
+                                }
+                                .WorkspacePicker => {
+                                    // herdr (actions.rs:151-159): the preview
+                                    // starts at the FOCUSED workspace.
+                                    navigate_active = true
+                                    let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                    let nws: u64 = 0
+                                    for i in 0..workspaces.len() {
+                                        if workspaces[i].workspace_id == fws { nws = i }
+                                    }
+                                    navigate_ws = if nws < workspaces.len() { nws } else { 0 }
+                                    navigate_pane = 0
+                                    note = "navigate — up/down ws · h/j/k/l pane · enter focus · esc cancel"
+                                    note_ticks = 80
+                                    need_clear = true
+                                }
+                                .NextWorkspace => {
+                                    // herdr (actions.rs:944-966): WorkspaceFocus
+                                    // over the workspace list, wrapping.
+                                    let wsn = workspaces.len()
+                                    if wsn > 1 {
+                                        let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                        let cur: u64 = 0
+                                        for i in 0..workspaces.len() {
+                                            if workspaces[i].workspace_id == fws { cur = i }
+                                        }
+                                        let next = (cur + 1) % wsn
+                                        let wok = client.api.workspace_focus(workspaces[next].workspace_id.clone()) ?? false
+                                        if wok { note = "focused workspace ${workspaces[next].workspace_id}" } else { note = "ERR workspace.focus failed" }
+                                        note_ticks = 20
+                                        need_clear = true
+                                    } else {
+                                        note = "single workspace"
+                                        note_ticks = 20
+                                    }
+                                }
+                                .PrevWorkspace => {
+                                    let wsn = workspaces.len()
+                                    if wsn > 1 {
+                                        let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                        let cur: u64 = 0
+                                        for i in 0..workspaces.len() {
+                                            if workspaces[i].workspace_id == fws { cur = i }
+                                        }
+                                        let next = (cur + wsn - 1) % wsn
+                                        let wok = client.api.workspace_focus(workspaces[next].workspace_id.clone()) ?? false
+                                        if wok { note = "focused workspace ${workspaces[next].workspace_id}" } else { note = "ERR workspace.focus failed" }
+                                        note_ticks = 20
+                                        need_clear = true
+                                    } else {
+                                        note = "single workspace"
+                                        note_ticks = 20
+                                    }
+                                }
+                                .RenamePane => {
+                                    if total > 0 {
+                                        rename_mode = true
+                                        rename_target = "pane"
+                                        rename_label = panes[sel].label.clone()
+                                        note = "rename pane: enter commits, esc cancels"
+                                        note_ticks = 40
+                                    }
+                                }
+                                .EditScrollback => {
+                                    if total > 0 {
+                                        // herdr (actions.rs:1106-1108): the
+                                        // SERVER opens the scrollback in
+                                        // $EDITOR (app/api/panes.rs:212-229);
+                                        // a stale (non-focused) target fails.
+                                        let pid = panes[sel].pane_id.clone()
+                                        let res = client.api.pane_edit_scrollback(pid) ?? (false, "")
+                                        if res.0 { note = "edit_scrollback ${pid}: opened in $$EDITOR (server)" }
+                                        else { note = "ERR edit_scrollback: ${res.1}" }
+                                        note_ticks = 40
+                                    }
+                                }
+                                .ClearPane => {
+                                    if total > 0 {
+                                        // herdr (actions.rs:1103-1105): pane.clear.
+                                        let pid = panes[sel].pane_id.clone()
+                                        let cleared = client.api.pane_clear(pid) ?? false
+                                        if cleared { note = "cleared ${pid}" } else { note = "ERR pane.clear failed" }
+                                        note_ticks = 30
+                                    }
+                                }
+                                .LastPane => {
+                                    // herdr (actions.rs:1084-1097): focus the
+                                    // PREVIOUS pane; unset/identical/absent ->
+                                    // no-op.
+                                    if total > 0 && !previous_pane_id.is_empty() {
+                                        let cur = panes[sel].pane_id.clone()
+                                        if previous_pane_id != cur {
+                                            let exists = false
+                                            let lidx: u64 = total
+                                            for i in 0..panes.len() {
+                                                if panes[i].pane_id == previous_pane_id { exists = true; lidx = i }
+                                            }
+                                            if exists {
+                                                let fok = client.api.pane_focus(previous_pane_id.clone()) ?? false
+                                                if fok { sel = lidx; note = "focus ${previous_pane_id} (last pane)" }
+                                                else { note = "ERR pane.focus failed" }
+                                            } else { note = "last pane ${previous_pane_id} is gone" }
+                                        }
+                                    } else { note = "no previous pane" }
+                                    note_ticks = 20
+                                }
+                                .Help => {
+                                    help_active = true
+                                    help_scroll = 0
+                                    let entries: Vec<str> = Vec.new()
+                                    let pfx = ""
+                                    if table.prefixes.len() > 0 { pfx = table.prefixes[0].clone() }
+                                    for b in 0..table.bindings.len() {
+                                        let kb = table.bindings[b]
+                                        let keystr = ""
+                                        if kb.prefix_mode { keystr.push("${pfx}+") }
+                                        keystr.push(kb.label)
+                                        entries.push("${keystr} — ${kb.field}")
+                                    }
+                                    help_entries = entries
+                                    note = ""
+                                    note_ticks = 0
+                                    need_clear = true
+                                }
+                                .Settings => {
+                                    settings_active = true
+                                    settings_section = 0
+                                    let tn = client.config.theme_names()
+                                    let cur_theme = client.config.theme_name(cfg)
+                                    settings_theme_sel = 0
+                                    for i in 0..tn.len() {
+                                        if tn[i] == cur_theme { settings_theme_sel = i }
+                                    }
+                                    // Integrations: the installed plugins
+                                    // (herdr's settings integrations section).
+                                    let plugs = client.api.plugin_list() ?? Vec.new()
+                                    let integ: Vec<str> = Vec.new()
+                                    for p in 0..plugs.len() {
+                                        let st = if plugs[p].2 { "enabled" } else { "disabled" }
+                                        integ.push("${plugs[p].0} v${plugs[p].1} (${st})")
+                                    }
+                                    settings_integrations = integ
+                                    note = ""
+                                    note_ticks = 0
+                                    need_clear = true
                                 }
                                 .Recognized { field } => {
                                     note = "no venule action: ${field}"
@@ -1611,8 +2190,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // grid/sidebar (DESIGN-p6g §3.4 — herdr FLOATS the popup over
             // the grid; venule renders it full-view, documented divergence).
             // P6b copy-mode view replaces the grid/sidebar while active (like
-            // the picker); its status chrome lives inside the frame. Otherwise
-            // the picker view (row 12); otherwise the status hint: rename
+            // the picker); P8 overlays (confirm dialog / Navigate mode / help
+            // / settings) likewise replace it while active. Otherwise the
+            // picker view (row 12); otherwise the status hint: rename
             // prompt (while typing) > prefix indicator > transient notes.
             if ep_session.popup.active {
                 let pout = ""
@@ -1673,13 +2253,63 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push("\x1b[H")
                 out.push(client.render.picker_frame(picker_filter, items, rows, cols))
                 let _: i64 = client.host.write(out)
+            } else if confirm_active {
+                // P8 (UG9): the confirm-close dialog (herdr's ConfirmClose
+                // overlay, state.rs:283 — venule renders a bordered box).
+                let msg = "close ${confirm_kind} ${confirm_id}"
+                if !confirm_label.is_empty() { msg.push(" (${confirm_label})") }
+                msg.push("?")
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.overlays.confirm_frame(rows, cols, msg, "y close · n/esc cancel"))
+                let _: i64 = client.host.write(out)
+            } else if navigate_active {
+                // P8 (UG3): Navigate mode — the workspace/pane preview
+                // (herdr's ClientShellMode::Navigate; the preview is
+                // client-side, Enter commits — DESIGN-p8 §3).
+                let wsn = workspaces.len()
+                let pws_id = ""
+                if wsn > 0 && navigate_ws < wsn { pws_id = workspaces[navigate_ws].workspace_id.clone() }
+                let ptab = ""
+                for i in 0..ep_session.snapshot.workspaces.len() {
+                    if ep_session.snapshot.workspaces[i].workspace_id == pws_id { ptab = ep_session.snapshot.workspaces[i].active_tab_id.clone() }
+                }
+                let ppane_ids: Vec<str> = Vec.new()
+                let ppane_titles: Vec<str> = Vec.new()
+                for i in 0..panes.len() {
+                    if panes[i].workspace_id == pws_id && (ptab.is_empty() || panes[i].tab_id == ptab) {
+                        ppane_ids.push(panes[i].pane_id.clone())
+                        ppane_titles.push(panes[i].title.clone())
+                    }
+                }
+                let fws = ep_session.snapshot.focused_workspace_id.clone()
+                let nin = client.overlays.NavigateInput { workspaces: workspaces.clone(), pane_ids: ppane_ids, pane_titles: ppane_titles, preview_ws: navigate_ws, preview_pane: navigate_pane, focused_ws: fws, hint: "up/down ws · h/j/k/l pane · enter focus · esc cancel" }
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.overlays.navigate_frame(rows, cols, nin))
+                let _: i64 = client.host.write(out)
+            } else if help_active {
+                // P8 (UG5): the help overlay (minimal keybind list).
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.overlays.help_frame(rows, cols, help_entries.clone(), help_scroll, "j/k scroll · esc close"))
+                let _: i64 = client.host.write(out)
+            } else if settings_active {
+                // P8 (UG5): the settings overlay (minimal).
+                let cur_theme = client.config.theme_name(cfg)
+                let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicators: settings_indicators, sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close" }
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.overlays.settings_frame(rows, cols, sin))
+                let _: i64 = client.host.write(out)
             } else {
                 // P7: mode_label for the tiled mode bar (herdr's mode
                 // segments, render.rs:31-100). The hint carries the status
                 // text; the mode bar renders "[MODE] hint".
                 let mode_label = if prefix_active { "PREFIX" } else if resize_active { "RESIZE" } else { "" }
                 let hint = if rename_mode && !rename_label.is_empty() {
-                    "rename: ${rename_label}_"
+                    let rname = if rename_target.is_empty() { "tab" } else { rename_target.clone() }
+                    "rename ${rname}: ${rename_label}_"
                 } else if prefix_active {
                     if table.prefixes.len() > 0 {
                         "next key = command · ${table.prefixes[0]} again sends prefix"

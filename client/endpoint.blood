@@ -882,25 +882,43 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
                         } catch { e => Option.Some(e) }
                         let host_load = ""
                         let host_storage = ""
-                        match x.get_field("tokens")? {
+                        match x.opt_field("tokens")? {
                             .Some(t_c) => {
-                                let t: std.json.Cursor = t_c
-                                for _ in 0..16 {
-                                    match t.next_elem()? {
-                                        .Some(pair_c) => {
-                                            let p: std.json.Cursor = pair_c
-                                            let kind = match p.next_elem()? {
-                                                .Some(k) => { k.as_str()? }
-                                                .None => { "" }
+                                // AUDIT item 3 (herdr wire format): herdr's
+                                // api schema serializes tokens as a
+                                // HashMap<String,String> (a JSON object —
+                                // herdr-client-patch src/api/schema.rs); the
+                                // pair-array shape only appears in older
+                                // captures. Detect via Kind and handle both.
+                                let tk = t_c.kind()?
+                                if tk == std.json.Kind.Object {
+                                    host_load = match t_c.opt_str("host_load")? {
+                                        .Some(v) => v
+                                        .None => ""
+                                    }
+                                    host_storage = match t_c.opt_str("host_storage")? {
+                                        .Some(v) => v
+                                        .None => ""
+                                    }
+                                } else if tk == std.json.Kind.Array {
+                                    let t: std.json.Cursor = t_c
+                                    for _ in 0..16 {
+                                        match t.next_elem()? {
+                                            .Some(pair_c) => {
+                                                let p: std.json.Cursor = pair_c
+                                                let kind = match p.next_elem()? {
+                                                    .Some(k) => { k.as_str()? }
+                                                    .None => { "" }
+                                                }
+                                                let label = match p.next_elem()? {
+                                                    .Some(v) => { v.as_str()? }
+                                                    .None => { "" }
+                                                }
+                                                if kind == "host_load" { host_load = label }
+                                                else if kind == "host_storage" { host_storage = label }
                                             }
-                                            let label = match p.next_elem()? {
-                                                .Some(v) => { v.as_str()? }
-                                                .None => { "" }
-                                            }
-                                            if kind == "host_load" { host_load = label }
-                                            else if kind == "host_storage" { host_storage = label }
+                                            .None => { break }
                                         }
-                                        .None => { break }
                                     }
                                 }
                             }
@@ -2650,6 +2668,29 @@ test "snapshot parsing extracts host-summary tokens, branch and git ahead/behind
         assert n.host_storage.is_empty()
     }
 }
+
+test "snapshot parsing extracts host-summary tokens from the herdr object (HashMap) shape" {
+    provide { std.sys.SystemStdio } {
+        // AUDIT item 3 (live-server grounding): herdr's api schema
+        // serializes tokens as HashMap<String,String> — a JSON object, not
+        // the pair array (`herdr api snapshot` shows
+        // {"host_load": ..., "host_storage": ...}; w9 carries tokens:null).
+        // The parser must read object tokens and tolerate null.
+        let data: str = "{\"revision\":1,\"focused_workspace_id\":\"w6\",\"commands\":[],\"workspaces\":[{\"workspace_id\":\"w6\",\"active_tab_id\":\"w6:t1\",\"number\":1,\"label\":\"[1] ecoray\",\"focused\":false,\"agent_status\":\"unknown\",\"branch\":null,\"git_ahead_behind\":null,\"tokens\":{\"host_load\":\" 28%  8.8G\",\"host_storage\":\" 80G  80%\"}},{\"workspace_id\":\"w9\",\"active_tab_id\":\"w9:t1\",\"number\":2,\"label\":\"[2] personal\",\"focused\":true,\"agent_status\":\"idle\",\"branch\":null,\"git_ahead_behind\":null,\"tokens\":null}]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.workspaces.len() == 2
+        let w6 = s.snapshot.workspaces[0]
+        assert w6.host_load == " 28%  8.8G"
+        assert w6.host_storage == " 80G  80%"
+        // tokens:null (the live w9 shape) stays empty — no parse failure.
+        let w9 = s.snapshot.workspaces[1]
+        assert w9.host_load.is_empty()
+        assert w9.host_storage.is_empty()
+    }
+}
+
 
 test "tag 14 parses a SemanticNotification into visible + queue" {
     provide { std.sys.SystemStdio } {

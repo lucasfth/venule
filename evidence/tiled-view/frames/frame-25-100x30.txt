@@ -1,30 +1,30 @@
-┌─ venule · COPY · w9:p43 ─────────────────────────────────────────────────────────────────────────┐
-│  on Gimle and determine if it/native Hermes                                                      │
-│  expose notice-binding read/activate/revoke                                                      │
-│  (4bf7d012-b072-4e09-b8b9-2c7a182cc59a)                                                          │
-│  ○ Read W123 candidate patches + qualification                                                   │
-│  docs; identify the notice-binding activation                                                    │
-│  gap precisely                                                                                   │
-│  (26d9cf73-0797-4d34-8ce7-54c6ec68a603)                                                          │
-│  ○ Find current W123 tracking card + any                                                         │
-│  active writer to coordinate single-writer                                                       │
-│  before editing                                                                                  │
-│  (a24d6be6-0206-405c-9f6f-464abfac2100)                                                          │
-│  ○ Design smallest supported runtime change                                                      │
-│  (default-deny, scoped to supervisor                                                             │
-│  14ae01f53087 + owning Bot Chat, commit-time                                                     │
-│  enforcement, auditable revocation)                                                              │
-│  (49726d0e-df2e-4f08-9436-6ee16a51dfc5)                                                          │
-│  ○ Prove on isolated agent-backed supervisor:                                                    │
-│  one notice after reload; none after                                                             │
-│  revoke/hold/stale/wrong-chat                                                                    │
-│  (80182945-f5f9-4d51-b233-e522d79058f6)                                                          │
-│  ○ Return exact revision +                                                                       │
-│  activate/status/rollback commands; flag                                                         │
-│  native consent / gateway restart gate if                                                        │
-│  needed                                                                                          │
-│  (cecda6ad-00fc-4815-bd48-c4e54fcefee8)                                                          │
-│ [0;38;2;203;166;247;49m╭─ [0;1;38;2;203;166;247;49mFROM[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mLOKI:[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mFIX[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mTHE[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mW123[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mBLOCKER-NOTIC[0;1;38;2;198;167;247;49mE[0;38;2;194;168;247;49m [0;1;38;2;189;169;248;49mA[0;1;38;2;184;170;248;49mC[0;1;38;2;179;171;248;49m…[0;38;2;175;172;248;49m [0;38;2;170;173;249;49m╮[0m                                                  │
-│ [0;38;2;187;170;248;49m│[0;7;39;49m [0m                                            [0;38;2;154;177;249;49m│[0m                                                  │
-│▸[0;7;38;2;170;173;249;49m╰[0;38;2;170;173;249;49m  ▏ Mimer Swift Qwen4 35B… 52% ctx · me[0;38;2;165;174;249;49md[0;38;2;161;175;249;49mi[0;38;2;156;176;249;49mu[0;38;2;151;177;249;49mm[0;38;2;146;178;250;49m [0;38;2;142;179;250;49m [0;38;2;137;180;250;49m╯[0m                                                  │
+┌─ venule · COPY · w9:p42 ─────────────────────────────────────────────────────────────────────────┐
+│  [0;3;38;2;150;160;164;49mfound), not DONE. So the build might still be [0m                                                  │
+│  [0;3;38;2;150;160;164;49mrunning (building other things) or it might   [0m                                                  │
+│  [0;3;38;2;150;160;164;49mhave ended. Hmm. Let me check — actually —    [0m                                                  │
+│  [0;3;38;2;150;160;164;49mnix build continues building independent[0m                                                        │
+│                                                                                                  │
+│  Todos                                                                                           │
+│  ✓ Remove nook from config (casks.nix,                                                           │
+│  configs/nook/, docs) + local artifacts                                                          │
+│  (35ed6d36-eff7-42c7-a4a4-c70474e5c9ee)                                                          │
+│  ✓ Bump pinned packages: superbacked 2.3.0,                                                      │
+│  zig 0.17.1, go toolchain, check fafnir/fonts                                                    │
+│  (3f86af34-9a6d-4365-b924-26fc607b672a)                                                          │
+│  ✓ nix flake update                                                                              │
+│  (nixpkgs/darwin/home-manager) + hermes-agent                                                    │
+│  v1.1.1 decision                                                                                 │
+│  (03f2d394-eb7b-49f0-94b5-e5dd0a2b11e3)                                                          │
+│  ✓ Evaluate config + brew update/upgrade                                                         │
+│  outdated packages                                                                               │
+│  (047db1ca-fb33-4e90-a6aa-5ea861e9f247)                                                          │
+│  ✓ Sync huginn repo with newest pi agent                                                         │
+│  upstream, keep telemetry out                                                                    │
+│  (bae761ec-8b39-4852-85d2-1edf2442f4b1)                                                          │
+│  ✓ Clarify bloodnix question with Lucas                                                          │
+│  (blood-nix vs BloodTruth link)                                                                  │
+│  (c2a9a5b4-dfa8-409c-8f9c-74ab9cdf02b7)                                                          │
+│ [0;38;2;166;227;161;49m╭─ [0;1;38;2;166;227;161;49mREMOVE[0;38;2;166;227;161;49m [0;1;38;2;166;227;161;49mNOOK[0;38;2;166;227;161;49m ─────────────────────────[0;38;2;164;224;167;49m─[0;38;2;162;220;174;49m─[0;38;2;160;217;180;49m─[0;38;2;158;214;186;49m─[0;38;2;156;210;193;49m─[0;38;2;154;207;199;49m─[0;38;2;152;204;206;49m╮[0m                                                  │
+│ [0;38;2;159;215;183;49m│[0;7;39;49m [0m                                            [0;38;2;144;192;228;49m│[0m                                                  │
+│▸[0;7;38;2;152;204;206;49m╰[0;38;2;152;204;206;49m  ▏ Mimer Swift Qwen4 35B… 59% ctx · me[0;38;2;149;200;212;49md[0;38;2;147;197;218;49mi[0;38;2;145;193;225;49mu[0;38;2;143;190;231;49mm[0;38;2;141;187;237;49m [0;38;2;139;183;244;49m [0;38;2;137;180;250;49m╯[0m                                                  │
 └─ [COPY] r1000/1000 · copy mode — /? search n/N q:exit · q:exit esc:back v:vis V:line y:copy ─────┘

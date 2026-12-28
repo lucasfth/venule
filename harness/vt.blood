@@ -101,9 +101,22 @@ pub fn replay(stream: str, rows: u64, cols: u64) -> Vec<Vec<Vec<u32>>> {
                         // 'H' or 'f' home
                         if params == "" || params == "1;1" || params == ";1" {
                             snapshots.push(copy_grid(grid))
+                            x = 0
+                            y = 0
+                        } else {
+                            // P6i item 5: a positioned cursor move (row;col)
+                            // parks the cursor there so floating overlays (the
+                            // notification card) land where the client wrote them.
+                            let (cnums, ccolons) = v_tokenize(params)
+                            if cnums.len() >= 1 {
+                                let pr = cnums[0]
+                                let pc: u64 = if cnums.len() >= 2 { cnums[1] } else { 1 }
+                                y = if pr >= 1 { pr - 1 } else { 0 }
+                                x = if pc >= 1 { pc - 1 } else { 0 }
+                                if y >= rows { y = rows - 1 }
+                                if x >= cols { x = cols - 1 }
+                            }
                         }
-                        x = 0
-                        y = 0
                         pending = false
                     } else if have_seq && seq == 74u32 {
                         // 'J' erase display (cursor and wrap state untouched)
@@ -383,16 +396,20 @@ test "replay handles deferred wrap, ESC-ignored sequences and OSC" {
     // The BEL terminator stays in the grid as a printable cell (the Python
     // tool behaves identically — verified against it).
     assert t2.starts_with("x\x07yz")
-    // Python's minimal model: every H/f homes the cursor; only params
-    // "", "1;1" or ";1" snapshot. "A", home+snapshot, "B" overwrites,
-    // "\x1b[10;20H" homes without snapshotting, "C" overwrites, EOF snapshot.
+    // Bare H/f ("", "1;1", ";1") homes the cursor AND snapshots. A
+    // positioned H/f (row;col) moves the cursor there WITHOUT snapshotting
+    // (P6i item 5: floating overlays like the notification card). "A",
+    // bare-home+snapshot, "B" overwrites at home, "\x1b[10;20H" positions
+    // to row 10 col 20 (0-based 9,19), "C" lands there, EOF snapshot.
     let stream3: str = "A\x1b[1;1HB\x1b[10;20HC"
     let snaps3: Vec<Vec<Vec<u32>>> = replay(stream3, 15u64, 25u64)
     assert snaps3.len() == 2u64
     let t3a: str = grid_to_text(snaps3[0])
     assert t3a.starts_with("A")
     let t3: str = grid_to_text(snaps3[1])
-    assert t3.starts_with("C")
+    let l3: Vec<str> = t3.lines()
+    assert l3[0].trim() == "B"
+    assert l3[9].trim() == "C"
 }
 
 test "frame_size detects the status-line WxH and falls back to the used region" {
@@ -708,9 +725,21 @@ pub fn replay_styled(stream: str, rows: u64, cols: u64, mut grids: Vec<Vec<Vec<u
                         if params == "" || params == "1;1" || params == ";1" {
                             grids.push(copy_grid(grid))
                             sgrids.push(copy_sgrid(sgrid))
+                            x = 0
+                            y = 0
+                        } else {
+                            // P6i item 5: positioned cursor move (row;col) parks
+                            // the cursor so floating overlays land correctly.
+                            let (cnums, ccolons) = v_tokenize(params)
+                            if cnums.len() >= 1 {
+                                let pr = cnums[0]
+                                let pc: u64 = if cnums.len() >= 2 { cnums[1] } else { 1 }
+                                y = if pr >= 1 { pr - 1 } else { 0 }
+                                x = if pc >= 1 { pc - 1 } else { 0 }
+                                if y >= rows { y = rows - 1 }
+                                if x >= cols { x = cols - 1 }
+                            }
                         }
-                        x = 0
-                        y = 0
                         pending = false
                     } else if have_seq && seq == 74u32 {
                         grid = fresh_grid(rows, cols)

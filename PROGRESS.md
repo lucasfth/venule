@@ -943,3 +943,70 @@ Residual risk (DESIGN §8): UG7 (outer terminal focus integration) deferred
 tab geometry on focus gain the way herdr's client does (the UG18 lease claim
 is server-gated, so ownership is never stolen, but full activation parity
 awaits UG7).
+
+## P6j status — fidelity remainder (parity push): 2/3 proven + wire path, 2026-12-28
+
+Mission: the AUDIT §4 P6j remainder — (1) kitty graphics protocol, (2) live
+scrollback during copy mode, (3) modified-chord / kitty-protocol input
+fidelity. Design + grounding: `DESIGN-p6j.md` (§1 item 3, §2 item 1,
+§3 item 2, §4 final state).
+
+- **Item 3 — modified chords / kitty protocol input** (`d917286` + the
+  surface-liveness fix `561e3b7`): PROVEN — `evidence/p6j/input`, RESULT:
+  PASS. Venule pushes the kitty enhancement flags (`\x1b[>7u`), decodes
+  kitty/modifyOtherKeys/xterm-modified sequences to explicit chords and
+  forwards them (alt+a -> `^[a`, ctrl+shift+x -> `^X` render through the
+  tiled view). The proving run exposed a bigger gap first: the server's
+  RETAINED surface path (tag-19 `PaneSurfacePatch`, wire.rs:1299-1310) was
+  skipped by venule, so live pane output never reached the tiled view —
+  fixed with herdr-faithful client-side application (baseline/geometry/
+  containment validation, all-or-nothing apply; herdr
+  client/shell/surface_patch.rs:106-167 parity). 4 new tag-19 tests + a
+  reusable diagnostic probe (`client/p6j_surface_probe.blood`).
+- **Item 2 — live scrollback during copy mode** (`3bc2965`): PROVEN —
+  `evidence/p6j/live-copy`, RESULT: PASS. Copy mode no longer freezes:
+  entry remembers the target + its surface `content_revision`; a ~100ms
+  poller re-reads the snapshot when the revision moves and applies
+  herdr's two live-verified scroll positions (offset 0 -> follow the new
+  bottom; offset > 0 -> re-pin, window stands by index). Key discovery:
+  `pane.get revision` is the terminal TITLE revision (terminal/state.rs:
+  280 — it stood at 2 through 60 lines of output); the content counter
+  lives on the surface (tag 13/19). RUN A: the window slides LIVE 1..21 ->
+  34..54 while in copy mode. RUN B: a `g`-pinned window holds (max PIN 21)
+  while PIN-1..80 keeps emitting; `G` then shows the newer content (max
+  PIN 73). 1 new live test (`pane_get_revision`).
+- **Item 1 — kitty graphics protocol**: WIRE PATH IMPLEMENTED + PROVEN;
+  pixel emission DEFERRED with rationale (DESIGN-p6j §2.4). Venule now
+  decodes the tag-13 `SurfaceGraphicsScene` (placements + asset count;
+  pixel data skipped) — `decode_graphics_key`/`decode_graphics_scene` in
+  `endpoint.blood`. The asset key's `source` enum carries a target enum +
+  pane_id string + image_id (wire.rs:1149-1182) — a bare-tag read
+  misaligns (the probe's garbage fields were pane-id bytes). Probe
+  (`client/p6j_graphics_probe.blood`) + `evidence/p6j/graphics/`:
+  `assets=1 placements=1`, `PLACE x=0 y=1 cols=1 rows=1 img=1x1 fmt=1
+  dlen=4 lpid=1 z=0`, assets=0 on later frames (DeliveryCache cache hit).
+  Wire facts established empirically (each a real failure first, DESIGN
+  §2.2): introducer is APC `ESC _ G` (graphics_command.zig:133); `a=t` is
+  transmit-ONLY vs `a=T` transmit_and_display; raw `f=32` RGBA is herdr's
+  emission idiom (native_graphics.rs:575) — a hand-built `f=100` PNG
+  answered `EINVAL: invalid data`; the U+10EEEE placeholder is hidden
+  from text reads (terminal.rs:2390) — the scene is the placement signal.
+
+**Preservation** (all runs): pane.list 8=8, identical pane_id sets, focus
+w9:p47, server pid 1716 never restarted, zero scratch leaks, every scratch
+tab closed (the item-2/3 diagnoses + the graphics probe each restored the
+baseline; leftover p6j-live2/p6j-dbg/p6j-gy tabs closed before the final
+checks).
+
+`blood test` 139/139 client (133 -> 137 after the tag-19 fix -> 138 after
+the item-2 live test -> 139 after the scene decode test) + 20/20 harness.
+`blood check` ok in both packages. Pushed (origin/main == main): `561e3b7`,
+`57a0cb9`, `669a19a`, `3bc2965`, `aa4ec1d`, + the item-1 increment.
+
+Residual risks (DESIGN-p6j §2.4/§3.6): pixel emission deferred (host
+cell-size accuracy, capability detection, placement diffing/deletes,
+occlusion — ~600+ lines of herdr client stack to port faithfully; the
+harness text-frame model cannot prove pixels, only emitted bytes);
+index-preserving pinning is exact only while the 1000-line window evicts
+nothing (UG19 cap); search matches stay stale until the next n/N; the
+omni-popup FrameData.graphics (raw bytes) path is still skipped.

@@ -1,0 +1,50 @@
+PROBE focus_before=w9:pTG
+PROBE tab=w9:tPY pane=w9:pTS
+PROBE hello=true (surface 80x23)
+SURF 28 proj=1 surf=1 graphics assets=0 placements=0
+SURF 233 proj=1 surf=2 graphics assets=0 placements=0
+SURF 253 proj=1 surf=3 graphics assets=0 placements=0
+SURF 272 proj=2 surf=4 graphics assets=0 placements=0
+SURF 344 proj=2 surf=5 graphics assets=0 placements=0
+SURF 362 proj=2 surf=6 graphics assets=0 placements=0
+SURF 423 proj=3 surf=7 graphics assets=0 placements=0
+SURF 2941 proj=4 surf=8 graphics assets=0 placements=0
+EV 3000 send kitty image (1x1 red RGBA, canonical) ok=true
+SURF 3001 proj=4 surf=9 graphics assets=0 placements=0
+SURF 3018 proj=4 surf=10 graphics assets=0 placements=0
+SURF 3036 proj=4 surf=11 graphics assets=0 placements=0
+SURF 3061 proj=4 surf=12 graphics assets=1 placements=1
+PLACE 3061 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3080 proj=4 surf=13 graphics assets=0 placements=1
+PLACE 3080 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3142 proj=4 surf=14 graphics assets=0 placements=1
+PLACE 3142 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3160 proj=4 surf=15 graphics assets=0 placements=1
+PLACE 3160 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+EV 3500 send exec marker ok=true
+SURF 3501 proj=4 surf=16 graphics assets=0 placements=1
+PLACE 3501 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3519 proj=4 surf=17 graphics assets=0 placements=1
+PLACE 3519 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3543 proj=4 surf=18 graphics assets=0 placements=1
+PLACE 3543 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3561 proj=4 surf=19 graphics assets=0 placements=1
+PLACE 3561 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3626 proj=4 surf=20 graphics assets=0 placements=1
+PLACE 3626 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+SURF 3644 proj=4 surf=21 graphics assets=0 placements=1
+PLACE 3644 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+EV 6000 focus away (w9:pTG) ok=true
+SURF 6006 proj=5 surf=22 graphics assets=1 placements=1
+PLACE 6006 x=0 y=3 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+EV 7500 focus back ok=true
+SURF 7516 proj=6 surf=23 graphics assets=1 placements=1
+PLACE 7516 x=0 y=1 cols=1 rows=1 img=1x1 fmt=1 dlen=4 fp=7719752484870171318 lpid=1 z=0
+TRUTH pane.read: ➜[0m[38;2;116;199;236m config [0m  [0m[38;2;30;30;46m[0m[38;2;180;190;254m[48;2;30;30;46m main[0m[38;2;30;30;46m[0m [0m[1m[38;2;166;227;161m [0m [0m[38;5;2mprintf[0m [0m[38;5;3m'\e_Ga=T,f=32,t=d,i=1,p=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\e\\'[0m
+ [0m[1m[7m%[0m                                                                                                                                                                                                 
+➜[0m[38;2;116;199;236m config [0m  [0m[38;2;30;30;46m[0m[38;2;180;190;254m[48;2;30;30;46m main[0m[38;2;30;30;46m[0m [0m[1m[38;2;166;227;161m [0m [0m[38;5;2mecho[0m GFX-EXEC-$?
+GFX-EXEC-0
+➜[0m[38;2;116;199;236m config [0m  [0m[38;2;30;30;46m[0m[38;2;180;190;254m[48;2;30;30;46m main[0m[38;2;30;30;46m[0m [0m[1m[38;2;166;227;161m [0m 
+SUMMARY frames=23 scene_frames=12 last_assets=1 last_placements=1 last_placement=(x=0,y=1,cols=1,rows=1,fp=7719752484870171318)
+PROBE focus restore w9:pTG: true
+PROBE tab close w9:tPY: true

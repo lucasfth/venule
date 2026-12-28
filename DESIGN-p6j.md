@@ -1,19 +1,22 @@
 # DESIGN — P6j: FIDELITY REMAINDER (PARITY PUSH)
 
-Status: IN PROGRESS — three scope items from the AUDIT §4 P6j remainder:
+Status: COMPLETE — three scope items from the AUDIT §4 P6j remainder:
 (1) kitty graphics protocol, (2) live scrollback during copy mode,
 (3) modified-chord / kitty-protocol input fidelity. Item 3 COMMITTED
-(d917286) and PROVEN end-to-end (evidence/p6j/input, RESULT: PASS) after
-the surface-liveness fix in §1.6. Items 1-2 pending. Grounding read from the
-pinned herdr source `.refs/herdr-src` (rev 2ecf19a9, v0.9.5, protocol 22) —
-read-only — and probed against the live server (pid 1672 at the previous
-worker's run; the server restarted at 15:54 to pid 1716 before this worker's
-session — identical pane set; never restarted DURING any work; scratch-only
+(d917286 + the surface-liveness fix §1.6) and PROVEN end-to-end
+(evidence/p6j/input). Item 2 COMMITTED (3bc2965) and PROVEN
+(evidence/p6j/live-copy; §3). Item 1's WIRE PATH IMPLEMENTED (scene
+decode) and PROVEN (evidence/p6j/graphics; §2); pixel EMISSION deferred
+with the rationale in §2.4. Grounding read from the pinned herdr source
+`.refs/herdr-src` (rev 2ecf19a9, v0.9.5, protocol 22) — read-only — and
+probed against the live server (pid 1672 at the previous worker's run;
+the server restarted at 15:54 to pid 1716 before this worker's session —
+identical pane set; never restarted DURING any work; scratch-only
 mutations). Blood-only tooling (no new Python); `blood
 check`/`test` after every step; conventional commits, each increment pushed.
 
 Baseline: main @ 05a68a5 (P6i complete: client 129/129, harness 20/20);
-item 3 @ d917286 (client 133/133). Current: client 137/137, harness 20/20.
+item 3 @ d917286 (client 133/133). Current: client 139/139, harness 20/20.
 
 ---
 
@@ -283,3 +286,243 @@ diagnosis instead of discarding it:
   p6j-sprobe*) — all closed; focus restored to the w9:p47 baseline;
   `ps` shows no leaked `cat`/zsh processes; the final proof run
   verifies 8=8 panes + zero label leaks.
+
+---
+
+## 2. Item 1 — kitty graphics protocol (assessment + wire path)
+
+### 2.1 herdr's actual support (read, not approximated)
+
+herdr's graphics stack is REAL and SPRAWLING:
+
+- **Server side**: the pane terminals are vendored libghostty-vt, which
+  parses the kitty graphics protocol and stores images (vendored
+  `src/terminal/kitty/graphics*.zig`; the C API
+  `terminal/c/kitty_graphics.zig`). The server collects a
+  `SurfaceGraphicsScene` per connection — "complete desired placements
+  plus only the image bytes not already sent for the current live scene on
+  this connection" (wire.rs:1256-1265) — via
+  `kitty_graphics::surface::collect_scene` (surface.rs:575+) with a
+  per-connection `DeliveryCache` (surface.rs:30-37: delivered assets + a
+  bounded offscreen set, MAX_OFFSCREEN_IMAGES 16 / 64MB).
+- **Wire**: the scene rides `PaneSurfaceFrame.graphics` (wire.rs:1279) on
+  tag-13 full frames. `PaneSurfacePatch` (tag 19) has NO graphics field
+  (wire.rs:1299-1310) — when a retained update carries graphics, the
+  server re-sends a graphics-capable full surface message instead
+  (retained_surface.rs:518-530: "The published row patch cannot carry
+  images"). A separate `ServerMessage::Graphics { bytes }` (wire.rs:1399-
+  1401) serves terminal-ANSI clients (direct mode).
+- **Client side**: herdr's own TUI carries a shared kitty_graphics stack
+  — `ClientState`, occlusion, placement diffing and the emitter
+  (kitty_graphics/surface.rs, 2455 lines; output.rs ordered writes;
+  client/direct_graphics.rs; client/shell/graphics.rs
+  `ClientGraphicsCheckpoint`). Placements are computed against the HOST's
+  cell size (`cell_width_px`/`cell_height_px` in hello + resize,
+  wire.rs:497 — "0 when client-side Kitty graphics are disabled";
+  `HostCellSize::is_known` gates collection, kitty_graphics.rs:34-36).
+- Config: `terminal.kitty_graphics` default TRUE (model.rs:261-262).
+  AUDIT's own entry: AUDIT-drop-in.md:85 (P6j PLANNED; needs host
+  cell-size query).
+
+### 2.2 Wire facts — verified empirically (each a real failure first)
+
+The live probe (scratch pane → herdr server → venule decode) established:
+
+1. **Introducer**: APC `ESC _ G` — NOT `ESC G` (vendored
+   graphics_command.zig:133: "the 'G' in the APC sequence,
+   i.e. \"\\x1b_G\""). With `ESC G` nothing parses (no response at all).
+2. **Actions**: `a=t` = TRANSMIT-ONLY (stores, places nothing);
+   `a=T` = transmit_and_display (graphics_command.zig:230-237). A
+   transmit-only image never appears in a scene's placements.
+3. **Payload**: raw `f=32` RGBA is herdr's emission idiom
+   (server/headless/tests/native_graphics.rs:575:
+   `\x1b_Ga=T,f=32,t=d,i=7,p=3,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\`); a
+   hand-built `f=100` PNG answered `i=1;EINVAL: invalid data`
+   (graphics_exec.zig:1099). Success answers `i=1,p=1;OK`.
+4. **Placeholder**: image cells hold U+10EEEE
+   (graphics_unicode.zig:14), HIDDEN from text reads while graphics are
+   enabled (pane/terminal.rs:2390/3213 `hide_kitty_placeholders`) — so a
+   text read cannot prove placement; the SCENE is the signal. (zsh's PS2
+   in this config renders as a dim `∙` — an unterminated quote leaves the
+   shell at PS2; that bullet is NOT an image cell.)
+5. **Delivery**: the scene arrives on the first graphics-capable frame
+   after placement (retained path re-sends a full surface); assets ride
+   ONCE per connection (DeliveryCache), placements repeat as the desired
+   state on every frame.
+
+### 2.3 What P6j implemented (this increment)
+
+- `client/endpoint.blood`: `GraphicsPlacement` struct +
+  `SurfaceState.graphics_placements`/`graphics_assets`; the tag-13 tail
+  (`graphics`, the LAST PaneSurfaceFrame field) is now DECODED instead of
+  skipped — `decode_graphics_key` + `decode_graphics_scene` on venule's
+  existing width-classed primitives. The asset's pixel DATA is skipped
+  (width-classed length + `c.i` advance); placements decode fully
+  (identity inlined from the repeated key — wire.rs:1238-1256);
+  retained keys decode-and-discard.
+- **Key shape discovery**: `SurfaceGraphicsAssetKey.source` is NOT a bare
+  enum tag — `SurfaceGraphicsSource::Terminal` carries a
+  `SurfaceGraphicsTarget` enum (Pane{pane_id}/Popup{terminal_id} —
+  wire.rs:1149-1165) plus an `image_id` u32; `PaneLayer` carries two
+  strings. The first implementation read a bare tag and misaligned — the
+  probe's garbage fields were pane-id BYTES (`fmt=119`='w', `dlen=57`='9',
+  `fp=58`=':'). The corrected decoder consumes every byte exactly.
+- `test_surface_frame_payload` appends an empty scene (the decoder now
+  parses the field); unit test "decode_graphics_scene reads placements,
+  skips asset pixels" builds the TRUE wire key shape and asserts exact
+  consumption (`c.i == raw_len`).
+- `client/p6j_graphics_probe.blood` — the diagnostic that drives a real
+  image into a scratch pane over the API and logs every decoded scene.
+  Evidence: `evidence/p6j/graphics/` (probe-output.txt + PROOF-NOTES.md):
+  `assets=1 placements=1`, `PLACE x=0 y=1 cols=1 rows=1 img=1x1 fmt=1
+  dlen=4 lpid=1 z=0`, assets=0 afterwards (cache hit), 12 scene frames.
+
+### 2.4 Deferred: pixel emission (documented, not half-built)
+
+Emission needs, in order: (a) RETAINING the asset data bytes (skipped at
+decode) + a per-connection asset cache; (b) chunked upload to the host
+(herdr's `encode_kitty_data`, KITTY_CHUNK_BYTES=3072, and its emit
+idiom: cursor save `\e7`, absolute position, `a=T` upload, restore —
+kitty_graphics.rs:839-843); (c) placement diffing against host state —
+place new/changed, delete removed (`a=d,d=I,i=` image deletes; herdr's
+tests surface.rs:1253/1318/1403); (d) occlusion/clipping on pane
+move/resize (the server already clips via `clipped_placement`,
+kitty_graphics.rs:495+, but the HOST keeps old pixels until told);
+(e) the REAL host cell size (venule's hello hardcodes 8x16 — placement
+pixels depend on it; herdr queries the host, terminal_geometry per the
+AUDIT note); (f) host capability detection (kitty/ghostty/wezterm speak
+the protocol; blood's caps_replies already models
+`kitty_graphics_queried` — pkg/terminal/caps_replies.blood:341);
+(g) the direct-graphics raw-bytes mode for terminal-ANSI clients.
+
+**Why deferred**: the faithful client-side stack is ~600+ lines of
+state machine (herdr's surface.rs emitter/ClientState); the harness's
+text-frame model cannot prove pixels (only emitted bytes in the raw
+capture); and no venule user path has shown image pressure yet (pi
+panes DO emit images — herdr's DeliveryCache comment names pi — so this
+is the right deferral point). The wire foundation is committed,
+unit-proven and probe-proven, making emission a well-scoped follow-up.
+
+### 2.5 Divergences (documented)
+
+- venule decodes the scene SUMMARY (placements + asset count) and
+  discards pixel data; herdr's client retains and uploads pixels.
+- venule has no ClientState/host-graphics tracking yet (no deletes,
+  no occlusion) — nothing is emitted, so nothing goes stale.
+- hello hardcodes `cell_width_px:8, cell_height_px:16` (endpoint.blood
+  hello) — acceptable for decode; WRONG for pixel-accurate emission.
+- `FrameData.graphics` (raw Vec<u8>, wire.rs:774-775) is still skipped
+  in decode_framedata — the omni-popups' image path stays unimplemented.
+
+---
+
+## 3. Item 2 — live scrollback during copy mode
+
+### 3.1 The gap
+
+P6b's copy mode froze its scrollback at entry: one
+`pane.read source=recent` snapshot, never refreshed (DESIGN-p6b-copy-
+mode.md deferred it — "herdr live-updates via content_revision"). A
+running build/agent/loop was invisible while reading history.
+
+### 3.2 herdr grounding (read + live-verified)
+
+- herdr #3812: "Copy mode stays active while output continues" —
+  herdr's copy view IS the live surface: `client_copy_surface_coherent`
+  (composition.rs:728-739) validates the incoming surface's geometry +
+  scroll metrics against the copy state; the copy view renders from the
+  continuously updated surface, not a frozen buffer.
+- `enter_copy_mode` (copy_mode.rs:73-82) takes `content_revision` from
+  the RECEIVED surface (`self.pane_surface.panes[].content_revision`) —
+  the client-side surface state is the liveness source, exactly as
+  venule's endpoint retains it (tag 13 + tag 19).
+- Stale async search results are dropped on revision change
+  (copy_mode.rs:427; the guard at 794-802).
+- **Live-server verification of the two scroll positions** (w9 probe
+  pane, NDJSON API): `offset_from_bottom == 0` → the view TRACKS live
+  output (visible TRK-320/321 → TRK-325/326 while offset stays 0,
+  max 102→107); `offset_from_bottom > 0` → RE-PIN: offset += new lines,
+  max += new lines, visible content stands (offset 8→13 / max 31→36).
+
+### 3.3 venule design (snapshot model, herdr-equivalent semantics)
+
+- Entry (`.CopyMode`): remember `copy_pane_id` + `copy_content_rev` =
+  the surface pane's `content_revision` (no extra API call — the
+  endpoint retains it).
+- Poller (every 3rd tick, ~100ms, while copy mode is active): scan
+  `ep_session.surface.panes` for the target; when its content_revision
+  moved, re-read the 1000-line snapshot and re-apply it:
+  - **tracking** (cursor AND viewport at the bottom — the entry state or
+    after G): follow the new bottom (herdr offset-0). Requiring the
+    cursor too stops tracking from swallowing an up-arrow move inside a
+    bottom viewport.
+  - **pinned** (anything else): keep the window position by index +
+    clamp (herdr re-pin). Exact while the 1000-line window evicts
+    nothing — UG19's cap is the documented divergence.
+- Search matches stand (index-preserving); herdr drops stale async
+  results on revision change — venule recomputes on the next n/N.
+
+### 3.4 The title-vs-content revision discovery
+
+`pane.get`'s `revision` (PaneInfo, wire.rs:483) is the terminal's TITLE
+revision — `TerminalState.revision` increments ONLY on a stripped-title
+change (terminal/state.rs:272-281). It stood at 2 through 60 lines of
+pane output (instrumented probe). The real content counter is the
+surface's `content_revision` (backed by the runtime's `content_seq`
+AtomicU64 — pane.rs:3336; the read/scroll/search APIs guard on it,
+api/panes.rs:253-269). `api.blood` keeps `pane_get_revision` as an
+utility with the caveat documented + a live test.
+
+### 3.5 Proof (evidence/p6j/live-copy, RESULT: PASS)
+
+Two PTY-harness runs (bash-only proof.sh; the client renders 24x80 under
+the harness — the host.blood ioctl fallback — so the copy window is 22
+rows):
+
+- **RUN A (tracking)**: a LIVE-1..60 loop emits while copy mode is open
+  at the bottom; 30 distinct copy frames; the first window (LIVE 1..21)
+  slides to the last (LIVE 34..54) — the view follows live output (a
+  frozen pre-P6j view keeps one window forever).
+- **RUN B (re-pin)**: scrollback cleared (ESC[3J — live-verified
+  226→2 lines), PIN-1..80 loop, copy mode entered, `g` to the top at
+  PIN ~58: the pinned window STANDS (max PIN 21) while the loop keeps
+  emitting (a pre-pin tracking frame reached PIN ≥ 45), then `G` shows
+  the newer content (final frame max PIN 73) — output demonstrably
+  continued during the pin.
+- Preservation: pane.list 8=8, identical pane_id sets, focus w9:p47,
+  server pid 1716 never restarted, zero scratch leaks, scratch tab
+  closed.
+
+### 3.6 Divergences
+
+- Index-preserving pinning is exact only while the snapshot evicts
+  nothing (UG19's 1000-line cap): with a >1000-line burst during a pin,
+  window positions shift by the eviction count (herdr's surface model
+  re-pins against unbounded history).
+- Polling is client-side (~100ms); herdr is push-based via the surface
+  stream. The endpoint's tag-13/19 traffic makes the revision counter
+  effectively event-driven — the poll only gates the re-read.
+- Search matches are not recomputed on refresh (stale until the next
+  n/N); herdr invalidates async results on revision change.
+- Selection anchors clamp to the new snapshot but are not re-anchored
+  to shifted content (same eviction caveat).
+
+### 3.7 Test counts
+
+client 139/139 (item 2's `pane_get_revision` live test + the item-1
+scene decode test), harness 20/20, `blood check` ok in both packages.
+
+---
+
+## 4. Final state
+
+- Pushed: 561e3b7 (item 3 tag-19 fix), 57a0cb9 (§1.6 doc), 669a19a
+  (item-3 proof PASS), 3bc2965 (item 2 implementation), aa4ec1d (item-2
+  proof PASS), + this item-1 increment (decode + probe + evidence + docs).
+- Proven: item 3 (chord round-trip through the tiled view), item 2
+  (live tracking + re-pin with preservation), item 1's wire path (scene
+  decode from live frames).
+- Deferred with rationale: pixel emission (§2.4), UG19 eviction caveat
+  under pin (§3.6), popup-frame graphics (§2.5).
+- Server: pid 1716 throughout; baseline w9:p47 focus preserved;
+  every scratch tab closed; zero label leaks at every checkpoint.

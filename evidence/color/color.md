@@ -178,9 +178,11 @@ Colored frames regenerate deterministically:
 `harness/render_capture --raw evidence/color/color-session.raw --rows 24 --cols 80 --colors=1 --out evidence/color/frames-color`
 (re-run after the proof: diff-clean).
 
-## 5. Verification (`verify-colors.py` → `verify-output.txt`, 36/36 PASS)
+## 5. Verification (`verify-colors` → `verify-output.txt`, 36/36 PASS)
 
-`python3 evidence/color/verify-colors.py` checks, all passing:
+`evidence/color/verify-colors` (the Blood port of the former
+`verify-colors.py`; `--evidence DIR` defaults to the binary's own
+directory) checks, all passing:
 
 - preservation inventories (before/mid/after pane+tab sets, focus);
 - server pid 25951 bracketed (never restarted);

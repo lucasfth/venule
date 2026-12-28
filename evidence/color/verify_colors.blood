@@ -1,0 +1,238 @@
+namespace color.verify_colors
+
+// ---------------------------------------------------------------------------
+// color.verify_colors — P6f color proof verifier (port of
+// evidence/color/verify-colors.py). Runs against evidence/color/ artifacts
+// only (no server): the same checks, in the same order, with the same
+// PASS/FAIL output format ("PASS name — detail", CPython list/repr
+// formatting via color.support). The Python script prints each check as it
+// runs and cannot exit early (no server, no fatal path), so this port
+// collects the check results and prints the identical stream at the end.
+//
+// Checks, in order:
+//  1. preservation: pane/tab inventories before vs after (identical pane_id
+//     sets, focus w9:p1Q, scratch tab w9:t5H present mid-run, gone after);
+//  2. server never restarted (pid 25951 bracketed in both state files —
+//     the P6f-era label; command-bindings.md corrects it to Lucas's herdr
+//     client session, the check itself is unchanged);
+//  3. raw capture: venule's herdr-style SGR runs, legacy highlight shapes,
+//     and the five pane-color regions of the seeded printf output;
+//  4. frames: monochrome render (default) vs color render (--colors=1) —
+//     identical keys, SGR-stripped color frames == monochrome frames
+//     byte-for-byte, and each colored word's preceding SGR run in the
+//     grid-view and copy-view output rows.
+//
+// Usage:
+//   verify-colors [--evidence DIR]     (default: the binary's own directory)
+//
+// The helpers live in color.support (repr/JSON escaping, the SGR scanner,
+// the CLI option model) and color.vcheck (artifact readers, frame checks);
+// entry modules are main-only. The documented divergences from the Python
+// original are listed in those modules.
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let argv: Vec<str> = std.os.args()
+        let (opts, oerr) = color.support.parse_opts(argv)
+        if !oerr.is_empty() {
+            std.sys.Stdio.eprintln("verify-colors: error: ${oerr}")
+            return 2
+        }
+        let root: str = if !opts.evidence.is_empty() {
+            opts.evidence.clone()
+        } else {
+            color.support.own_dir()
+        }
+        if root.is_empty() {
+            std.sys.Stdio.eprintln("verify-colors: error: cannot locate the evidence directory (run the built binary in place, or pass --evidence PATH)")
+            return 2
+        }
+
+        let checks: Vec<color.support.Check> = Vec.new()
+
+        // 1. preservation -----------------------------------------------------
+        let (b_ids, b_foc) = color.vcheck.panes_of("${root}/pane-list-before.json")?
+        let (a_ids, a_foc) = color.vcheck.panes_of("${root}/pane-list-after.json")?
+        let (m_ids, _m_foc) = color.vcheck.panes_of("${root}/pane-list-mid.json")?
+        checks.push(color.support.Check {
+            name: "before: 8 panes, focus w9:p1Q",
+            ok: b_ids.len() == 8u64 && b_foc.len() == 1u64 && b_foc[0] == "w9:p1Q",
+            detail: "${b_ids.len()} panes focus=${color.support.list_repr(b_foc)}"
+        })
+        checks.push(color.support.Check { name: "after: identical pane_id set", ok: a_ids == b_ids, detail: std.text.join(a_ids, " ") })
+        checks.push(color.support.Check {
+            name: "after: focus w9:p1Q",
+            ok: a_foc.len() == 1u64 && a_foc[0] == "w9:p1Q",
+            detail: color.support.list_repr(a_foc)
+        })
+        checks.push(color.support.Check {
+            name: "mid: scratch pane present (9 panes)",
+            ok: m_ids.len() == 9u64 && m_ids.contains("w9:p95"),
+            detail: std.text.join(m_ids, " ")
+        })
+        let t_b = color.vcheck.tabs_of("${root}/tab-list-before.json")?
+        let t_a = color.vcheck.tabs_of("${root}/tab-list-after.json")?
+        let t_m = color.vcheck.tabs_of("${root}/tab-list-mid.json")?
+        let tabs_ok = t_b.len() == 2u64 && t_b[0] == "w6:t1" && t_b[1] == "w9:t1"
+            && t_a.len() == 2u64 && t_a[0] == "w6:t1" && t_a[1] == "w9:t1"
+            && t_m.len() == 3u64 && t_m[0] == "w6:t1" && t_m[1] == "w9:t1" && t_m[2] == "w9:t5H"
+        checks.push(color.support.Check {
+            name: "tabs: before/after 2, mid 3 (w9:t5H scratch)",
+            ok: tabs_ok,
+            detail: "before=${color.support.list_repr(t_b)} mid=${color.support.list_repr(t_m)} after=${color.support.list_repr(t_a)}"
+        })
+
+        // 2. server never restarted --------------------------------------------
+        let pre: str = std.sys.Fs.read_text("${root}/server-state.txt")?
+        let post: str = std.sys.Fs.read_text("${root}/server-state-post.txt")?
+        checks.push(color.support.Check {
+            name: "server pid 25951 bracketed",
+            ok: pre.contains("25951") && post.contains("25951"),
+            detail: "${color.support.last_line_80(pre)} -> ${color.support.last_line_80(post)}"
+        })
+
+        // 3. raw capture ---------------------------------------------------------
+        let raw_bytes: Vec<u8> = std.sys.Fs.read("${root}/color-session.raw")?
+        let raw: str = std.text.from_utf8_lossy(raw_bytes)
+        let herdr_runs: u64 = color.support.sgr_count(raw)
+        checks.push(color.support.Check { name: "raw: herdr-style SGR runs present", ok: herdr_runs > 1000u64, detail: "${herdr_runs} runs" })
+        let n7: u64 = color.support.count_sub(raw, "\x1b[7m")
+        let n27: u64 = color.support.count_sub(raw, "\x1b[27m")
+        checks.push(color.support.Check { name: "raw: legacy highlight shapes preserved", ok: n7 > 0u64 && n27 > 0u64, detail: "7m=${n7} 27m=${n27}" })
+        // The five pane-color regions (Python dict order: RED16, STYLED,
+        // C256FG, SEARCHME, TRUE24BG).
+        let words: Vec<str> = ["RED16", "STYLED", "C256FG", "SEARCHME", "TRUE24BG"]
+        let runs: Vec<str> = ["\x1b[0;38;5;1;49m", "\x1b[0;1;4;39;49m", "\x1b[0;38;5;204;49m", "\x1b[0;39;48;5;22m", "\x1b[0;39;48;2;0;0;128m"]
+        let w_i: u64 = 0
+        while w_i < words.len() {
+            let w: str = words[w_i].clone()
+            let run: str = runs[w_i].clone()
+            let combo: str = run.clone()
+            combo.push(w)
+            checks.push(color.support.Check {
+                name: "raw: ${w} rendered as ${color.support.py_repr_str(run)}",
+                ok: raw.contains(combo),
+                detail: "count=${color.support.count_sub(raw, combo)}"
+            })
+            w_i = w_i + 1u64
+        }
+        checks.push(color.support.Check {
+            name: "raw: selection composed over red (REVERSED+fg idx1)",
+            ok: raw.contains("\x1b[0;7;38;5;1;49mRED16"),
+            detail: "count=${color.support.count_sub(raw, "\x1b[0;7;38;5;1;49mRED16")}"
+        })
+        checks.push(color.support.Check { name: "raw: selection composed over bold+underline cell", ok: raw.contains("\x1b[0;1;4;7;39;49mSTYLED"), detail: "" })
+        checks.push(color.support.Check { name: "raw: selection composed over 24-bit bg (bg preserved)", ok: raw.contains("\x1b[0;7;39;48;2;0;0;128mTRUE24BG"), detail: "" })
+        checks.push(color.support.Check { name: "raw: current match REPLACES pane bg (yellow+bold over bg-22)", ok: raw.contains("\x1b[0;1;39;43mSEARCHME"), detail: "" })
+        checks.push(color.support.Check { name: "raw: non-current match over colored cell (yellow bg)", ok: raw.contains("\x1b[0;39;43mSEARCHME"), detail: "" })
+        checks.push(color.support.Check { name: "raw: legacy selection on default cell (space)", ok: raw.contains("\x1b[7m \x1b[27m"), detail: "" })
+
+        // 4. frames ----------------------------------------------------------------
+        let (m_names, m_contents) = color.vcheck.frames_of("${root}/frames")?
+        let (c_names, c_contents) = color.vcheck.frames_of("${root}/frames-color")?
+        let m_keys: Vec<str> = Vec.new()
+        for nm in m_names.view_of() {
+            m_keys.push(color.vcheck.frame_key(nm))
+        }
+        let c_keys: Vec<str> = Vec.new()
+        for nm in c_names.view_of() {
+            c_keys.push(color.vcheck.frame_key(nm))
+        }
+        let m_sorted: Vec<str> = m_keys.clone()
+        m_sorted.sort()
+        let c_sorted: Vec<str> = c_keys.clone()
+        c_sorted.sort()
+        checks.push(color.support.Check { name: "frames: mono and color key sets identical", ok: m_sorted == c_sorted, detail: "${m_keys.len()} vs ${c_keys.len()}" })
+        // SGR-stripped color == monochrome, per key present in both, in the
+        // mono (sorted-glob) order; mismatches listed like the Python.
+        let mism: Vec<str> = Vec.new()
+        let mi: u64 = 0
+        while mi < m_keys.len() {
+            let key: str = m_keys[mi].clone()
+            let content: str = m_contents[mi].clone()
+            let ci: u64 = 0
+            while ci < c_keys.len() {
+                if c_keys[ci] == key {
+                    let stripped: str = color.support.sgr_strip(c_contents[ci].clone())
+                    if stripped != content {
+                        mism.push(key.clone())
+                    }
+                }
+                ci = ci + 1u64
+            }
+            mi = mi + 1u64
+        }
+        checks.push(color.support.Check {
+            name: "frames: SGR-stripped color == monochrome byte-for-byte",
+            ok: mism.len() == 0u64,
+            detail: "mismatches=${color.support.list_repr(mism)}"
+        })
+
+        // The per-word preceding SGR runs in the grid-view and copy-view rows.
+        let frame_views: Vec<str> = ["11", "14"]
+        let view_tags: Vec<str> = ["grid-view", "copy-view"]
+        let v_i: u64 = 0
+        while v_i < frame_views.len() {
+            let fkey: str = frame_views[v_i].clone()
+            let tag: str = view_tags[v_i].clone()
+            let ftext: str = color.vcheck.content_of(c_keys, c_contents, fkey)
+            let wi: u64 = 0
+            while wi < words.len() {
+                let w: str = words[wi].clone()
+                let want: str = runs[wi].clone()
+                let got: Option<str> = color.vcheck.output_row_runs(ftext, w)
+                let ok: bool = match got {
+                    .Some(g) => g == want,
+                    .None => false
+                }
+                checks.push(color.support.Check {
+                    name: "frames: ${tag} frame ${fkey} ${w} run",
+                    ok: ok,
+                    detail: "got=${color.support.repr_or_none(got)}"
+                })
+                wi = wi + 1u64
+            }
+            v_i = v_i + 1u64
+        }
+
+        // Search + selection frames.
+        let f17: str = color.vcheck.content_of(c_keys, c_contents, "17")
+        let f18: str = color.vcheck.content_of(c_keys, c_contents, "18")
+        let f19: str = color.vcheck.content_of(c_keys, c_contents, "19")
+        checks.push(color.support.Check { name: "frames: frame 17 non-current match over colored SEARCHME", ok: f17.contains("\x1b[0;39;43mSEARCHME"), detail: "" })
+        checks.push(color.support.Check { name: "frames: frame 18 current match bold+yellow over colored SEARCHME", ok: f18.contains("\x1b[0;1;39;43mSEARCHME"), detail: "" })
+        checks.push(color.support.Check {
+            name: "frames: frame 19 linewise selection composed over colored row",
+            ok: f19.contains("\x1b[0;7;38;5;1;49mRED16") && f19.contains("\x1b[0;7;38;5;204;49mC256FG"),
+            detail: ""
+        })
+        let f19s: str = color.support.sgr_strip(f19)
+        checks.push(color.support.Check {
+            name: "frames: frame 19 status carries selection range + search total",
+            ok: f19s.contains("r3-3 1L sel") && f19s.contains("SEARCHME 2/2"),
+            detail: ""
+        })
+
+        // Emit the identical stream: one line per check, then the summary.
+        let out = ""
+        let fails: Vec<str> = Vec.new()
+        for c in checks.view_of() {
+            out.push(color.support.fmt_check(c.name, c.ok, c.detail))
+            out.push("\n")
+            if !c.ok {
+                fails.push(c.name.clone())
+            }
+        }
+        // The Python script prints a blank line before the summary (print()).
+        out.push("\n")
+        std.sys.Stdio.write_out(std.bytes.of_str(out))?
+        if fails.len() > 0u64 {
+            let summary: str = "${fails.len()} FAILED: ${color.support.list_repr(fails)}"
+            std.sys.Stdio.write_out(std.bytes.of_str("${summary}\n"))?
+            return 1
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("ALL CHECKS PASSED\n"))?
+        return 0
+    }
+}

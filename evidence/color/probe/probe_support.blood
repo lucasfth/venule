@@ -1,0 +1,104 @@
+namespace color.probe.probe_support
+
+// ---------------------------------------------------------------------------
+// color.probe.probe_support — helpers for the P6f grounding probe (port of
+// evidence/color/probe/probe_ansi.py). The entry module is main-only (the
+// Blood build-entry rule), so the transport and formatting helpers live
+// here. The api() pattern is the venule api.blood contract: newline-
+// delimited JSON over the herdr API socket, one request per connection,
+// the server closes after each response.
+// ---------------------------------------------------------------------------
+
+pub const SOCK: str = "/Users/lucasfreytorreshanson/.config/herdr/herdr.sock"
+
+// The seeded printf output — the same bytes the Python cmd constant holds
+// (literal backslash-x-1-b text; the shell's printf turns them into real
+// ESC when it runs). Note the two deliberately unterminated SGR runs
+// (38;5;204C / 38;2;255;128;0T) — kept verbatim from the original.
+pub const CMD: str = "printf '\\x1b[31mRED16\\x1b[0m \\x1b[32mGREEN16\\x1b[0m \\x1b[1mBOLD\\x1b[22m \\x1b[2mDIM\\x1b[22m \\x1b[3mITALIC\\x1b[23m \\x1b[4mUNDER\\x1b[24m \\x1b[5mBLINK\\x1b[25m \\x1b[7mINVERSE\\x1b[27m \\x1b[38;5;204C256FG\\x1b[0m \\x1b[48;5;22mC256BG\\x1b[0m \\x1b[38;2;255;128;0TRUE24FG\\x1b[0m \\x1b[48;2;0;0;128TRUE24BG\\x1b[0m \\x1b[91mBRIGHTRED\\x1b[0m PLAINTAIL\\n'"
+
+// One request, one connection. Returns the raw response text; the caller
+// parses it locally (a std.json.Cursor borrows the response buffer, so
+// cursors never cross this boundary).
+pub fn api(method: str, params_json: str, rid: str) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let req: str = "{\"id\":"
+    req.push(color.support.json_str(rid))
+    req.push(",\"method\":")
+    req.push(color.support.json_str(method))
+    req.push(",\"params\":")
+    req.push(params_json)
+    req.push("}\n")
+    let fd: std.os.Fd = std.sys.Unix.connect(SOCK)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(req))?
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let got: u64 = std.sys.Net.recv_upto(fd, mut bytes, 262144)?
+        if got == 0 { break }
+        if bytes.len() > 4194304 { break }
+    }
+    bytes.to_str()?
+}
+
+// Python's repr() of a decoded JSON value (the tab.close result dict:
+// {'type': 'ok'}). A Number prints as an integer when it is one (the
+// results printed by this probe carry only strings and booleans).
+pub fn json_value_repr(mut c: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    match c.kind()? {
+        .Null => "None",
+        .Bool => if c.as_bool()? { "True" } else { "False" },
+        .Number => std.text.show(c.as_i64()?),
+        .Str => color.support.py_repr_str(c.as_str()?),
+        .Array => {
+            let out: str = "["
+            let sep: str = ""
+            for _i in 0..4096 {
+                match c.next_elem()? {
+                    .Some(x) => {
+                        out.push(sep)
+                        sep = ", "
+                        let xc: std.json.Cursor = x
+                        out.push(json_value_repr(mut xc)?)
+                    }
+                    .None => break
+                }
+            }
+            out.push("]")
+            out
+        }
+        .Object => dict_repr(mut c)?,
+    }
+}
+
+pub fn dict_repr(mut c: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed } {
+    let out: str = "{"
+    let sep: str = ""
+    for _i in 0..4096 {
+        match c.next_field()? {
+            .Some(f) => {
+                out.push(sep)
+                sep = ", "
+                let key: str = std.text.from_utf8_slice(f.key_raw)?
+                out.push(color.support.py_repr_str(key))
+                out.push(": ")
+                let fv: std.json.Cursor = f.value
+                out.push(json_value_repr(mut fv)?)
+            }
+            .None => break
+        }
+    }
+    out.push("}")
+    out
+}
+
+// The Python show(): the text with ESC rendered as <ESC>, the first 1600
+// characters under CPython repr(), bracketed by ===== banners.
+pub fn show(name: str, text: str) -> str {
+    let n_chars: u64 = color.support.count_chars(text)
+    let out: str = "===== ${name} (${n_chars} chars) =====\n"
+    let vis: str = text.replace("\x1b", "<ESC>")
+    out.push(color.support.py_repr_str(color.support.first_chars(vis, 1600u64)))
+    out.push("\n")
+    out.push("===== end ${name} =====\n\n")
+    out
+}

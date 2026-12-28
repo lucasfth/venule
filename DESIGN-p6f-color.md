@@ -55,7 +55,7 @@ Per-cell styles are emitted by `Style::formatterVt()`
 
 ### 1.2 Live probe (evidence/color/probe/)
 
-`probe_ansi.py` against the live server (scratch tab focus:false, closed,
+`probe_ansi.py` (the Blood port is `evidence/color/probe/probe_ansi`) against the live server (scratch tab focus:false, closed,
 verified gone; 8 panes / focus w9:p1Q preserved): printf with 16-color,
 bold, dim, italic, underline, blink, inverse, 256-color fg/bg, 24-bit
 fg/bg, bright fg. `format=ansi` returned (probe2-ansi-visible.txt, ESC
@@ -311,7 +311,7 @@ additive `--colors=1` replay (`harness/vt.blood replay_styled` +
 byte-identical (P6e frames re-verified diff-clean).
 
 Proof: `evidence/color/color.md` — one canonical PTY-harness run, 36/36
-verification checks (`evidence/color/verify-colors.py`): five color
+verification checks (`evidence/color/verify-colors`, the Blood port of the former `verify-colors.py`): five color
 regions byte-verified in raw AND frames (grid + copy views), selection
 and search highlights composing over pane colors with the legacy P6b/P6d
 shapes preserved on default cells, 8 panes / 2 tabs / focus w9:p1Q

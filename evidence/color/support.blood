@@ -1,0 +1,533 @@
+namespace color.support
+
+// ---------------------------------------------------------------------------
+// color.support — shared helpers for the P6f evidence tools (verify_colors
+// + probe/probe_ansi). Entry modules in this package are main-only (the
+// Blood build-entry rule), so every helper lives here.
+//
+// The repr/JSON escaping mirrors CPython (the semantics the Python
+// originals relied on); the escaping rules match harness/pyargs.blood's
+// py_repr_str (same quote choice, \\ + quote escapes, \n \r \t,
+// non-printables as \xHH/\uHHHH/\UHHHHHHHH with lowercase hex; Cn treated
+// as printable — the same documented approximation).
+// ---------------------------------------------------------------------------
+
+// --- CPython repr() ---------------------------------------------------------
+
+priv fn hex_n(c: u32, width: u64) -> str {
+    let s: str = std.text.with_capacity(width)
+    let i: u64 = 0
+    while i < width {
+        let shift: u32 = ((width - i - 1u64) * 4u64).to_u32()
+        let d: u32 = (c >> shift) & 15u32
+        let cp: u32 = if d < 10u32 { 48u32 + d } else { 87u32 + d } // lowercase a-f
+        std.text.push_scalar(mut s, cp)
+        i = i + 1u64
+    }
+    s
+}
+
+priv fn in_flat(c: u64, flat: Vec<u64>) -> bool {
+    let i: u64 = 0
+    while i + 1u64 < flat.len() {
+        if c >= flat[i] && c <= flat[i + 1u64] {
+            return true
+        }
+        i = i + 2u64
+    }
+    false
+}
+
+// CPython's str.isprintable()-based repr escaping: non-printable are the
+// Cc/Cf/Cs/Co/Zl/Zp/Zs(except U+0020) categories. Cn (unassigned) is
+// approximated as printable.
+pub fn py_printable(c: u32) -> bool {
+    let w: u64 = c.to_u64()
+    if w < 32u64 {
+        return false // Cc
+    }
+    if w >= 127u64 && w <= 159u64 {
+        return false // Cc (DEL + C1)
+    }
+    if w == 32u64 {
+        return true
+    }
+    let zs: Vec<u64> = [160u64, 5760u64, 8192u64, 8202u64, 8232u64, 8233u64, 8239u64, 8287u64, 12288u64]
+    if in_flat(w, zs) {
+        return false
+    }
+    let cf: Vec<u64> = [173u64, 1536u64, 1541u64, 1564u64, 1757u64, 1807u64, 2274u64, 6158u64, 8203u64, 8207u64, 8234u64, 8238u64, 8288u64, 8292u64, 8294u64, 8303u64, 65279u64, 65529u64, 65531u64, 69821u64, 69837u64, 78896u64, 78911u64, 113824u64, 113827u64, 119155u64, 119162u64, 917505u64, 917536u64, 917631u64, 917760u64, 917999u64]
+    if in_flat(w, cf) {
+        return false
+    }
+    if w >= 55296u64 && w <= 57343u64 {
+        return false // Cs surrogates
+    }
+    let co: Vec<u64> = [57344u64, 63743u64, 983040u64, 1048573u64, 1048576u64, 1114109u64]
+    if in_flat(w, co) {
+        return false
+    }
+    true
+}
+
+// CPython repr() for a str.
+pub fn py_repr_str(s: str) -> str {
+    let has_single: bool = s.contains("'")
+    let has_double: bool = s.contains("\"")
+    let quote: str = if has_single && !has_double { "\"" } else { "'" }
+    let n: u64 = s.len()
+    let out: str = std.text.with_capacity(n + 8u64)
+    out.push(quote)
+    let at: u64 = 0
+    while at < n {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        at = at + d.len
+        if c == 92u32 {
+            out.push("\\\\")
+        } else if c == 10u32 {
+            out.push("\\n")
+        } else if c == 13u32 {
+            out.push("\\r")
+        } else if c == 9u32 {
+            out.push("\\t")
+        } else if std.text.from_scalar(c) == quote {
+            out.push("\\")
+            out.push(quote)
+        } else if !py_printable(c) {
+            if c < 256u32 {
+                out.push("\\x")
+                out.push(hex_n(c, 2u64))
+            } else if c < 65536u32 {
+                out.push("\\u")
+                out.push(hex_n(c, 4u64))
+            } else {
+                out.push("\\U")
+                out.push(hex_n(c, 8u64))
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push(quote)
+    out
+}
+
+// CPython list repr: "[a, b, c]" with per-item repr().
+pub fn list_repr(items: Vec<str>) -> str {
+    let out: str = "["
+    let n: u64 = items.len()
+    let i: u64 = 0
+    while i < n {
+        if i > 0u64 {
+            out.push(", ")
+        }
+        let item: str = items[i].clone()
+        out.push(py_repr_str(item))
+        i = i + 1u64
+    }
+    out.push("]")
+    out
+}
+
+// repr of an optional string: None prints as None.
+pub fn repr_or_none(s: Option<str>) -> str {
+    match s {
+        .Some(v) => py_repr_str(v),
+        .None => "None",
+    }
+}
+
+// CPython json.dumps(s) for a str (ensure_ascii=True, the default).
+pub fn json_str(s: str) -> str {
+    let out: str = "\""
+    let at: u64 = 0
+    let n: u64 = s.len()
+    while at < n {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        at = at + d.len
+        if c == 34u32 {
+            out.push("\\\"")
+        } else if c == 92u32 {
+            out.push("\\\\")
+        } else if c == 8u32 {
+            out.push("\\b")
+        } else if c == 9u32 {
+            out.push("\\t")
+        } else if c == 10u32 {
+            out.push("\\n")
+        } else if c == 12u32 {
+            out.push("\\f")
+        } else if c == 13u32 {
+            out.push("\\r")
+        } else if c < 32u32 {
+            out.push("\\u00")
+            out.push(hex_n(c, 2u64))
+        } else if c <= 126u32 {
+            std.text.push_scalar(mut out, c)
+        } else if c < 65536u32 {
+            out.push("\\u")
+            out.push(hex_n(c, 4u64))
+        } else {
+            let v: u32 = c - 65536u32
+            let hi: u32 = 55296u32 + (v >> 10)
+            let lo: u32 = 56320u32 + (v & 1023u32)
+            out.push("\\u")
+            out.push(hex_n(hi, 4u64))
+            out.push("\\u")
+            out.push(hex_n(lo, 4u64))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+// --- codepoint-aware string helpers -----------------------------------------
+
+pub fn count_chars(s: str) -> u64 {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        n = n + 1u64
+        at = at + d.len
+    }
+    n
+}
+
+// The first n codepoints of s.
+pub fn first_chars(s: str, n: u64) -> str {
+    let at: u64 = 0
+    let taken: u64 = 0
+    let done: bool = false
+    while at < s.len() && !done {
+        let d = std.text.decode_char(s, at)
+        taken = taken + 1u64
+        at = at + d.len
+        if taken >= n {
+            done = true
+        }
+    }
+    s[0..at].clone()
+}
+
+// Python str.strip(chars): strip every leading/trailing codepoint in the
+// set (multi-byte aware).
+pub fn strip_set(s: str, chars: str) -> str {
+    let end: u64 = s.len()
+    let at: u64 = 0
+    let start_done: bool = false
+    while at < end && !start_done {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        let in_set: bool = false
+        for x in chars.chars() {
+            if x == c {
+                in_set = true
+            }
+        }
+        if in_set {
+            at = at + d.len
+        } else {
+            start_done = true
+        }
+    }
+    let stop: u64 = at
+    let back: u64 = s.len()
+    let back_done: bool = false
+    while back > stop && !back_done {
+        let b_at: u64 = s.floor_char_boundary(back - 1u64)
+        let d = std.text.decode_char(s, b_at)
+        let c: u32 = d.c
+        let in_set: bool = false
+        for x in chars.chars() {
+            if x == c {
+                in_set = true
+            }
+        }
+        if in_set {
+            back = b_at
+        } else {
+            back_done = true
+        }
+    }
+    s[stop..back].clone()
+}
+
+// The last line of text.strip()[:80] (codepoints).
+pub fn last_line_80(text: str) -> str {
+    let trimmed: str = text.trim()
+    let lines: Vec<str> = trimmed.split("\n")
+    let last: str = lines[lines.len() - 1u64].clone()
+    let b: u64 = last.floor_char_boundary(80)
+    last[0..b].clone()
+}
+
+// --- byte-level substring helpers (ASCII patterns on the evidence corpus) ---
+
+// Non-overlapping left-to-right count, like str.count.
+pub fn count_sub(text: str, sub: str) -> u64 {
+    let tb: Vec<u8> = std.bytes.of_str(text)
+    let sb: Vec<u8> = std.bytes.of_str(sub)
+    let tn: u64 = tb.len()
+    let sn: u64 = sb.len()
+    let count: u64 = 0
+    let i: u64 = 0
+    while i + sn <= tn {
+        let k: u64 = 0
+        let eq: bool = true
+        while k < sn {
+            if tb[i + k] != sb[k] {
+                eq = false
+                break
+            }
+            k = k + 1u64
+        }
+        if eq {
+            count = count + 1u64
+            i = i + sn
+        } else {
+            i = i + 1u64
+        }
+    }
+    count
+}
+
+// First occurrence index or -1, like str.find.
+pub fn find_sub(text: str, sub: str) -> i64 {
+    let tb: Vec<u8> = std.bytes.of_str(text)
+    let sb: Vec<u8> = std.bytes.of_str(sub)
+    let tn: u64 = tb.len()
+    let sn: u64 = sb.len()
+    let i: u64 = 0
+    while i + sn <= tn {
+        let k: u64 = 0
+        let eq: bool = true
+        while k < sn {
+            if tb[i + k] != sb[k] {
+                eq = false
+                break
+            }
+            k = k + 1u64
+        }
+        if eq {
+            return i.to_i64()
+        }
+        i = i + 1u64
+    }
+    -1
+}
+
+// Last occurrence index or -1, like str.rfind.
+pub fn rfind_sub(text: str, sub: str) -> i64 {
+    let tb: Vec<u8> = std.bytes.of_str(text)
+    let sb: Vec<u8> = std.bytes.of_str(sub)
+    let tn: u64 = tb.len()
+    let sn: u64 = sb.len()
+    let last: i64 = -1
+    let i: u64 = 0
+    while i + sn <= tn {
+        let k: u64 = 0
+        let eq: bool = true
+        while k < sn {
+            if tb[i + k] != sb[k] {
+                eq = false
+                break
+            }
+            k = k + 1u64
+        }
+        if eq {
+            last = i.to_i64()
+        }
+        i = i + 1u64
+    }
+    last
+}
+
+// --- the SGR scanners (the two regexes verify-colors.py compiles) -----------
+
+// True when byte position i starts an ESC [ [0-9;:]* m run; returns the
+// index just past 'm', or -1 when the regex would not match here (the
+// caller retries at i+1, exactly like re.findall). This is the generic
+// SGR regex the strip path uses: re.compile(r'\x1b\[([0-9;:]*)m').
+priv fn sgr_run_at(b: Vec<u8>, n: u64, i: u64) -> i64 {
+    if b[i] != 27u8 || i + 1u64 >= n || b[i + 1u64] != 91u8 {
+        return -1
+    }
+    let j: u64 = i + 2u64
+    while j < n && ((b[j] >= 48u8 && b[j] <= 57u8) || b[j] == 59u8 || b[j] == 58u8) {
+        j = j + 1u64
+    }
+    if j < n && b[j] == 109u8 {
+        return (j + 1u64).to_i64()
+    }
+    -1
+}
+
+// True when byte position i starts a herdr-style reset-first run: the
+// count regex is r'\x1b\[0;[0-9;:]+m' — the literal "0;" prefix, then ONE
+// OR MORE class characters, then 'm' (so \x1b[0m and \x1b[0;m do not
+// match; only venule/herdr composed runs do).
+priv fn herdr_run_at(b: Vec<u8>, n: u64, i: u64) -> i64 {
+    if b[i] != 27u8 || i + 1u64 >= n || b[i + 1u64] != 91u8 {
+        return -1
+    }
+    if i + 3u64 >= n || b[i + 2u64] != 48u8 || b[i + 3u64] != 59u8 {
+        return -1
+    }
+    let j: u64 = i + 4u64
+    while j < n && ((b[j] >= 48u8 && b[j] <= 57u8) || b[j] == 59u8 || b[j] == 58u8) {
+        j = j + 1u64
+    }
+    if j > i + 4u64 && j < n && b[j] == 109u8 {
+        return (j + 1u64).to_i64()
+    }
+    -1
+}
+
+// SGR runs removed — re.sub(r'\x1b\[([0-9;:]*)m', "", text).
+pub fn sgr_strip(text: str) -> str {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let n: u64 = b.len()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < n {
+        let end: i64 = sgr_run_at(b, n, i)
+        if end >= 0 {
+            i = end.to_u64()
+            continue
+        }
+        out.push_byte(b[i])
+        i = i + 1u64
+    }
+    out.to_str() ?? ""
+}
+
+// The number of herdr-style SGR runs — len(re.findall(r'\x1b\[0;[0-9;:]+m',
+// text)), the count check in verify-colors.py.
+pub fn sgr_count(text: str) -> u64 {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let n: u64 = b.len()
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let end: i64 = herdr_run_at(b, n, i)
+        if end >= 0 {
+            count = count + 1u64
+            i = end.to_u64()
+            continue
+        }
+        i = i + 1u64
+    }
+    count
+}
+
+// --- CLI options (shared by both color tools) --------------------------------
+
+pub struct Opts {
+    pub evidence: str
+}
+
+// --evidence PATH / --evidence=PATH; anything else is an exit-2 usage error.
+pub fn parse_opts(argv: Vec<str>) -> (Opts, str) {
+    let ev: str = ""
+    let err: str = ""
+    let n: u64 = argv.len()
+    let i: u64 = 0
+    while i < n {
+        let a: str = argv[i].clone()
+        i = i + 1u64
+        if a == "--evidence" {
+            if i >= n {
+                err = "argument --evidence: expected one argument"
+                break
+            }
+            ev = argv[i].clone()
+            i = i + 1u64
+        } else if a.starts_with("--evidence=") {
+            ev = a[11u64..].clone()
+        } else {
+            err = "unrecognized arguments: ${a}"
+            break
+        }
+    }
+    (Opts { evidence: ev }, err)
+}
+
+// The binary's own directory (the Python scripts' os.path.dirname(__file__)
+// equivalent), or "" when it cannot be determined.
+pub fn own_dir() -> str needs { std.sys.Process } {
+    std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+}
+
+// --- verify_colors check formatting ------------------------------------------
+
+pub struct Check {
+    pub name: str
+    pub ok: bool
+    pub detail: str
+}
+
+// The Python check(): "PASS name — detail" (the detail joined only when
+// non-empty; the em dash is U+2014 as in the committed verify-output.txt).
+pub fn fmt_check(name: str, ok: bool, detail: str) -> str {
+    let line: str = if ok { "PASS " } else { "FAIL " }
+    line.push(name)
+    if !detail.is_empty() {
+        line.push(" — ")
+        line.push(detail)
+    }
+    line
+}
+
+// --- tests -------------------------------------------------------------------
+
+test "py_repr_str matches CPython repr for stream characters" {
+    assert py_repr_str("q") == "'q'"
+    assert py_repr_str("\x1b[H") == "'\\x1b[H'"
+    assert py_repr_str("a\nb") == "'a\\nb'"
+    assert py_repr_str("it's") == "\"it's\""
+    assert py_repr_str(std.text.from_scalar(0xE0B6u32)) == "'\\ue0b6'"
+    assert py_repr_str("─└│") == "'─└│'"
+}
+
+test "json_str matches CPython json.dumps ensure_ascii escaping" {
+    assert json_str("plain") == "\"plain\""
+    assert json_str("\x1b[0m") == "\"\\u001b[0m\""
+    assert json_str("a\"b\\c") == "\"a\\\"b\\\\c\""
+    assert json_str(std.text.from_scalar(0xE0B6u32)) == "\"\\ue0b6\""
+    assert json_str("tab\tnl\n") == "\"tab\\tnl\\n\""
+}
+
+test "strip_set mirrors str.strip over the frame borders" {
+    assert strip_set("│ RED16 STYLED │", "│┌└─ ") == "RED16 STYLED"
+    assert strip_set("  ─ x ─  ", "│┌└─ ") == "x"
+    assert strip_set("abc", "│┌└─ ") == "abc"
+}
+
+test "count/find/rfind mirror str methods" {
+    assert count_sub("ababab", "ab") == 3
+    assert count_sub("aaa", "aa") == 1 // non-overlapping
+    assert find_sub("hello", "ll") == 2
+    assert find_sub("hello", "z") == -1
+    assert rfind_sub("hello", "l") == 3
+    assert rfind_sub("hello", "z") == -1
+}
+
+test "sgr_strip and sgr_count mirror the two Python regex semantics" {
+    // The strip path: the generic SGR regex \x1b\[([0-9;:]*)m.
+    assert sgr_strip("\x1b[0;38;5;1;49mRED16\x1b[0m") == "RED16"
+    assert sgr_strip("no escapes here") == "no escapes here"
+    assert sgr_strip("\x1b[38;5;204C256FG\x1b[0m") == "\x1b[38;5;204C256FG"
+    // The count path: the herdr-style reset-first regex \x1b\[0;[0-9;:]+m —
+    // requires the literal "0;" prefix AND one or more further class chars.
+    assert sgr_count("\x1b[0;31mx\x1b[0;1;4my") == 2
+    assert sgr_count("\x1b[0;38;5;1;49mRED16") == 1
+    assert sgr_count("\x1b[0m\x1b[1mx\x1b[38;5;204m") == 0 // no "0;" prefix
+    assert sgr_count("\x1b[0;m") == 0 // one or more required after "0;"
+    // An unterminated CSI (no 'm') does not match, and the scan retries
+    // after it — the re.findall failure semantics.
+    assert sgr_count("\x1b[38;5;204C256FG\x1b[0m") == 0
+    assert sgr_count("\x1b[0;31C256FG\x1b[0;1m") == 1
+}

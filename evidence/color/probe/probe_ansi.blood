@@ -1,0 +1,185 @@
+namespace color.probe.probe_ansi
+
+// ---------------------------------------------------------------------------
+// color.probe.probe_ansi — P6f grounding probe (port of
+// evidence/color/probe/probe_ansi.py): what does pane.read format=ansi
+// actually return?
+//
+// Read-only against the live herdr server except one scripted scratch tab
+// (focus:false), closed at the end. Mirrors the venule api.blood protocol:
+// newline-delimited JSON over ~/.config/herdr/herdr.sock, one request per
+// connection, server closes after each response.
+//
+// Writes the three probe artifacts next to the binary (the Python script's
+// os.path.dirname(__file__) equivalent): probe-ansi-visible.txt,
+// probe-text-visible.txt and probe-ansi-escapes.txt (json.dumps of the ansi
+// text — \u001b visible).
+//
+// Usage:
+//   probe_ansi [--evidence DIR]   (default: the binary's own directory)
+//
+// The transport/formatting helpers live in color.probe.probe_support and
+// color.support (entry modules are main-only).
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let argv: Vec<str> = std.os.args()
+        let (opts, oerr) = color.support.parse_opts(argv)
+        if !oerr.is_empty() {
+            std.sys.Stdio.eprintln("probe_ansi: error: ${oerr}")
+            return 2
+        }
+        let ev: str = if !opts.evidence.is_empty() {
+            opts.evidence.clone()
+        } else {
+            color.support.own_dir()
+        }
+        if ev.is_empty() {
+            std.sys.Stdio.eprintln("probe_ansi: error: cannot locate the probe directory (run the built binary in place, or pass --evidence PATH)")
+            return 2
+        }
+        let out = ""
+
+        // Baseline inventory.
+        let pl: str = color.probe.probe_support.api("pane.list", "{}", "probe")?
+        let pl_cur = std.json.Cursor.new(std.bytes.of_str(pl))
+        let pl_panes = pl_cur.field("result")?.field("panes")?
+        let n_panes: u64 = 0
+        let foc: Vec<str> = Vec.new()
+        for _i in 0..4096 {
+            match pl_panes.next_elem()? {
+                .Some(p) => {
+                    n_panes = n_panes + 1u64
+                    if p.bool_or("focused", false)? {
+                        foc.push(p.str_or("pane_id", "")?)
+                    }
+                }
+                .None => break
+            }
+        }
+        out.push("baseline: ${n_panes} panes; focused: ")
+        out.push(color.support.list_repr(foc))
+        out.push("\n")
+
+        // One scripted scratch tab (unfocused), as the Python.
+        let created: str = color.probe.probe_support.api("tab.create", "{\"label\":\"venule-p6f-probe\",\"focus\":false}", "probe")?
+        let cr_cur = std.json.Cursor.new(std.bytes.of_str(created))
+        let tab_id: str = cr_cur.field("result")?.field("tab")?.str_or("tab_id", "")?
+        let pane_id: str = cr_cur.field("result")?.field("root_pane")?.str_or("pane_id", "")?
+        out.push("scratch: tab=${tab_id} pane=${pane_id}\n")
+
+        // Generate the colored output.
+        let st_req: str = "{\"pane_id\":"
+        st_req.push(color.support.json_str(pane_id))
+        st_req.push(",\"text\":")
+        st_req.push(color.support.json_str(color.probe.probe_support.CMD))
+        st_req.push("}")
+        let _: str = color.probe.probe_support.api("pane.send_text", st_req, "probe")?
+        let sk_req: str = "{\"pane_id\":"
+        sk_req.push(color.support.json_str(pane_id))
+        sk_req.push(",\"keys\":[\"enter\"]}")
+        let _: str = color.probe.probe_support.api("pane.send_keys", sk_req, "probe")?
+
+        // Poll for the styled screen. The echoed command line carries
+        // LITERAL backslash-x-1-b text; the EXECUTED printf output carries
+        // real ESC (0x1b) bytes — require both the marker and a real ESC.
+        let ansi: Option<str> = Option.None
+        let txt: Option<str> = Option.None
+        let format_echo: str = ""
+        let i: u64 = 0
+        while i < 300u64 {
+            let rd_req: str = "{\"pane_id\":"
+            rd_req.push(color.support.json_str(pane_id))
+            rd_req.push(",\"source\":\"visible\",\"format\":\"ansi\",\"lines\":30,\"strip_ansi\":false}")
+            let r: str = color.probe.probe_support.api("pane.read", rd_req, "probe")?
+            let r_cur = std.json.Cursor.new(std.bytes.of_str(r))
+            let read_cur = r_cur.field("result")?.field("read")?
+            let t: str = read_cur.str_or("text", "")?
+            if t.contains("\x1b[") && t.contains("PLAINTAIL") {
+                let fe: str = read_cur.str_or("format", "")?
+                format_echo.push(fe)
+                let rd2_req: str = "{\"pane_id\":"
+                rd2_req.push(color.support.json_str(pane_id))
+                rd2_req.push(",\"source\":\"visible\",\"format\":\"text\",\"lines\":30,\"strip_ansi\":true}")
+                let r2: str = color.probe.probe_support.api("pane.read", rd2_req, "probe")?
+                let r2_cur = std.json.Cursor.new(std.bytes.of_str(r2))
+                let t2: str = r2_cur.field("result")?.field("read")?.str_or("text", "")?
+                let ansi_v: str = t.clone()
+                let txt_v: str = t2.clone()
+                ansi = Option.Some(ansi_v)
+                txt = Option.Some(txt_v)
+                out.push("styled output visible after ${i} poll(s); format echo: ${format_echo}\n")
+                break
+            }
+            std.time.sleep(std.time.millis(100))
+            i = i + 1u64
+        }
+
+        let ansi_text: str = match ansi {
+            .Some(v) => v,
+            .None => {
+                std.sys.Stdio.eprintln("MARKER NEVER APPEARED")
+                std.sys.Stdio.write_out(std.bytes.of_str(out))?
+                let cl_req: str = "{\"tab_id\":"
+                cl_req.push(color.support.json_str(tab_id))
+                cl_req.push("}")
+                let _: str = color.probe.probe_support.api("tab.close", cl_req, "probe")?
+                return 1
+            }
+        }
+        let txt_text: str = match txt {
+            .Some(v) => v,
+            .None => ""
+        }
+
+        out.push(color.probe.probe_support.show("format=ansi visible", ansi_text))
+        out.push(color.probe.probe_support.show("format=text visible", txt_text))
+
+        // The three artifacts, byte-for-byte the Python's outputs.
+        std.sys.write_text("${ev}/probe-ansi-visible.txt", ansi_text)?
+        std.sys.write_text("${ev}/probe-text-visible.txt", txt_text)?
+        std.sys.write_text("${ev}/probe-ansi-escapes.txt", color.support.json_str(ansi_text))?
+
+        // Close the scratch and verify preservation.
+        let cl_req: str = "{\"tab_id\":"
+        cl_req.push(color.support.json_str(tab_id))
+        cl_req.push("}")
+        let closed: str = color.probe.probe_support.api("tab.close", cl_req, "probe")?
+        let cl_cur = std.json.Cursor.new(std.bytes.of_str(closed))
+        out.push("tab.close: ")
+        let cl_res = cl_cur.field("result")?
+        out.push(color.probe.probe_support.dict_repr(mut cl_res)?)
+        out.push("\n")
+
+        let pl2: str = color.probe.probe_support.api("pane.list", "{}", "probe")?
+        let pl2_cur = std.json.Cursor.new(std.bytes.of_str(pl2))
+        let pl2_panes = pl2_cur.field("result")?.field("panes")?
+        let n2: u64 = 0
+        let still: bool = false
+        let foc2: Vec<str> = Vec.new()
+        for _i in 0..4096 {
+            match pl2_panes.next_elem()? {
+                .Some(p) => {
+                    n2 = n2 + 1u64
+                    let pid: str = p.str_or("pane_id", "")?
+                    if pid == pane_id {
+                        still = true
+                    }
+                    if p.bool_or("focused", false)? {
+                        foc2.push(pid)
+                    }
+                }
+                .None => break
+            }
+        }
+        let gone: str = if still { "False" } else { "True" }
+        out.push("scratch gone: ${gone}; panes now: ${n2}\n")
+        out.push("focused after: ")
+        out.push(color.support.list_repr(foc2))
+        out.push("\n")
+
+        std.sys.Stdio.write_out(std.bytes.of_str(out))?
+        return 0
+    }
+}

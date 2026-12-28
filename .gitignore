@@ -10,3 +10,5 @@ __pycache__/
 # log; frames/manifest.txt carries the replay manifest).
 evidence/tiled-view/stdout.txt
 evidence/tiled-view/frames.log
+evidence/color/probe/probe_ansi
+evidence/color/verify-colors

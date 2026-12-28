@@ -1,0 +1,1394 @@
+namespace client.theme
+
+// ---------------------------------------------------------------------------
+// client.theme — P9 (AUDIT UG6): herdr's theme system, ported.
+//
+// herdr grounding (.refs/herdr-src @ 2ecf19a9):
+//   - Palette: 18 tokens (accent, panel_bg, sidebar_bg, active_row_bg,
+//     selection_bg, surface0, surface1, surface_dim, overlay0, overlay1,
+//     text, subtext0, mauve, green, yellow, red, blue, teal, peach) —
+//     src/app/state.rs:35-70; the 18 built-ins state.rs:78-527;
+//     from_name state.rs:528-551; with_overrides / with_mode_overrides
+//     state.rs:553-640.
+//   - Theme names + aliases: src/config/theme.rs:4-49 (THEME_NAMES,
+//     canonical_theme_name); custom token overrides theme.rs:104-137;
+//     parse_color theme.rs:139-197 (hex #rrggbb/#rgb, rgb(r,g,b), named,
+//     reset aliases; unknown -> cyan).
+//   - Runtime resolution: src/app/mod.rs:239-349 — sibling_theme_names
+//     (dark/light pairs), theme_runtime_config (manual_name default
+//     catppuccin; dark/light_name default the sibling pair; legacy ui.accent
+//     only when != "cyan" and no custom accent), resolve_palette_for_theme_name
+//     (base -> custom overrides -> legacy accent -> mode overrides; unknown
+//     name -> fallback -> catppuccin), resolve_effective_theme (auto_switch
+//     picks dark_name/light_name by host appearance, None -> Dark).
+//   - Chrome styling: tabs.rs:18,100-115 (bar bg panel_bg; focused tab
+//     fg panel_contrast_fg bg accent; unfocused fg overlay0 bg surface0),
+//     render.rs:51-68 (mode bar: base fg overlay0 bg panel_bg; mode segment
+//     bg accent — mauve in Resize — fg contrast, bold), sidebar.rs:8-23,
+//     74-88,149-169 (selection_background; workspace/pane rows), shell.rs
+//     178-238 (status_icon dots/symbols, status_color), widgets.rs:8-14
+//     (panel_contrast_fg), notifications.rs:85-100,185-200 (card fg text
+//     bg panel_bg; dot red/blue/accent by kind), settings_overlay.rs:10-30
+//     (draw_choice: " ▸ label ✓").
+//   - Host appearance: terminal_theme.rs:8-31 (inferred_appearance:
+//     luminance r*299+g*587+b*114 >= 128000 -> Light) and :135-165
+//     (parse_rgb_color: "rgb:hh[/hh]/hh" 1-4 hex digits scaled to u8, or
+//     "#hhh..." forms).
+//
+// venule color model: the client.ansi packed wire format (herdr
+// protocol/wire.rs:1518-1536 — the same encoding venule's P6f path emits):
+//   0x00_t tag named/reset (tags 1-16 below), 0x01_x indexed, 0x02_rrggbb.
+// Palette tokens are packed u64; chrome spans emit through
+// client.ansi.sgr_for (self-contained "\x1b[0;<mods>;<fg>;<bg>m" runs —
+// venule's established per-line discipline; escapes are invisible to the
+// P2 width invariant).
+// ---------------------------------------------------------------------------
+
+// --- packed colors (herdr wire tags) ---------------------------------------
+
+// Pack an RGB triple into the herdr wire color format (0x02_rrggbb).
+pub fn rgb(r: u64, g: u64, b: u64) -> u64 {
+    33554432 | (r << 16) | (g << 8) | b
+}
+
+pub const C_RESET: u64 = 0 // -> SGR 39/49 (terminal default)
+pub const C_BLACK: u64 = 1 // -> 30/40
+pub const C_RED: u64 = 2 // -> 31/41
+pub const C_GREEN: u64 = 3 // -> 32/42
+pub const C_YELLOW: u64 = 4 // -> 33/43
+pub const C_BLUE: u64 = 5 // -> 34/44
+pub const C_MAGENTA: u64 = 6 // -> 35/45
+pub const C_CYAN: u64 = 7 // -> 36/46
+pub const C_GRAY: u64 = 8 // -> 37/47 (herdr: Gray = light gray)
+pub const C_DARKGRAY: u64 = 9 // -> 90/100
+pub const C_LIGHTRED: u64 = 10 // -> 91/101
+pub const C_LIGHTGREEN: u64 = 11 // -> 92/102
+pub const C_LIGHTYELLOW: u64 = 12 // -> 93/103
+pub const C_LIGHTBLUE: u64 = 13 // -> 94/104
+pub const C_LIGHTMAGENTA: u64 = 14 // -> 95/105
+pub const C_LIGHTCYAN: u64 = 15 // -> 96/106
+pub const C_WHITE: u64 = 16 // -> 97/107 (herdr wire: White = bright white)
+
+// --- the palette (herdr app/state.rs:35-70 — 18 tokens) --------------------
+
+pub struct Palette {
+    pub accent: u64
+    pub panel_bg: u64
+    pub sidebar_bg: u64
+    pub active_row_bg: u64
+    pub selection_bg: u64
+    pub surface0: u64
+    pub surface1: u64
+    pub surface_dim: u64
+    pub overlay0: u64
+    pub overlay1: u64
+    pub text: u64
+    pub subtext0: u64
+    pub mauve: u64
+    pub green: u64
+    pub yellow: u64
+    pub red: u64
+    pub blue: u64
+    pub teal: u64
+    pub peach: u64
+}
+
+// The 18 built-ins, verbatim from herdr src/app/state.rs:78-527.
+
+pub fn catppuccin() -> Palette {
+    Palette {
+        accent: rgb(137, 180, 250),
+        panel_bg: rgb(24, 24, 37),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(30, 30, 46),
+        selection_bg: rgb(49, 50, 68),
+        surface0: rgb(49, 50, 68),
+        surface1: rgb(69, 71, 90),
+        surface_dim: rgb(30, 30, 46),
+        overlay0: rgb(108, 112, 134),
+        overlay1: rgb(127, 132, 156),
+        text: rgb(205, 214, 244),
+        subtext0: rgb(166, 173, 200),
+        mauve: rgb(203, 166, 247),
+        green: rgb(166, 227, 161),
+        yellow: rgb(249, 226, 175),
+        red: rgb(243, 139, 168),
+        blue: rgb(137, 180, 250),
+        teal: rgb(148, 226, 213),
+        peach: rgb(250, 179, 135)
+    }
+}
+
+pub fn catppuccin_latte() -> Palette {
+    Palette {
+        accent: rgb(30, 102, 245),
+        panel_bg: rgb(239, 241, 245),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(230, 233, 239),
+        selection_bg: rgb(189, 208, 245),
+        surface0: rgb(204, 208, 218),
+        surface1: rgb(188, 192, 204),
+        surface_dim: rgb(230, 233, 239),
+        overlay0: rgb(156, 160, 176),
+        overlay1: rgb(140, 143, 161),
+        text: rgb(76, 79, 105),
+        subtext0: rgb(108, 111, 133),
+        mauve: rgb(136, 57, 239),
+        green: rgb(64, 160, 43),
+        yellow: rgb(223, 142, 29),
+        red: rgb(210, 15, 57),
+        blue: rgb(30, 102, 245),
+        teal: rgb(23, 146, 153),
+        peach: rgb(254, 100, 11)
+    }
+}
+
+// The terminal 16-color theme (state.rs:128-150) — the only built-in on
+// named colors; the tag mapping is herdr's wire format (Gray->37,
+// DarkGray->90, White->97).
+pub fn terminal() -> Palette {
+    Palette {
+        accent: C_BLUE,
+        panel_bg: C_RESET,
+        sidebar_bg: C_RESET,
+        active_row_bg: C_DARKGRAY,
+        selection_bg: C_RESET,
+        surface0: C_RESET,
+        surface1: C_DARKGRAY,
+        surface_dim: C_DARKGRAY,
+        overlay0: C_GRAY,
+        overlay1: C_WHITE,
+        text: C_RESET,
+        subtext0: C_GRAY,
+        mauve: C_GRAY,
+        green: C_GREEN,
+        yellow: C_YELLOW,
+        red: C_LIGHTRED,
+        blue: C_BLUE,
+        teal: C_CYAN,
+        peach: C_YELLOW
+    }
+}
+
+pub fn tokyo_night() -> Palette {
+    Palette {
+        accent: rgb(122, 162, 247),
+        panel_bg: rgb(26, 27, 38),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(35, 38, 54),
+        selection_bg: rgb(45, 54, 80),
+        surface0: rgb(36, 40, 59),
+        surface1: rgb(65, 72, 104),
+        surface_dim: rgb(26, 27, 38),
+        overlay0: rgb(86, 95, 137),
+        overlay1: rgb(105, 113, 150),
+        text: rgb(192, 202, 245),
+        subtext0: rgb(169, 177, 214),
+        mauve: rgb(187, 154, 247),
+        green: rgb(158, 206, 106),
+        yellow: rgb(224, 175, 104),
+        red: rgb(247, 118, 142),
+        blue: rgb(122, 162, 247),
+        teal: rgb(125, 207, 255),
+        peach: rgb(255, 158, 100)
+    }
+}
+
+pub fn tokyo_night_day() -> Palette {
+    Palette {
+        accent: rgb(46, 125, 233),
+        panel_bg: rgb(225, 226, 231),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(210, 211, 218),
+        selection_bg: rgb(182, 202, 231),
+        surface0: rgb(196, 200, 218),
+        surface1: rgb(168, 174, 203),
+        surface_dim: rgb(210, 211, 218),
+        overlay0: rgb(137, 144, 179),
+        overlay1: rgb(104, 112, 154),
+        text: rgb(55, 96, 191),
+        subtext0: rgb(97, 114, 176),
+        mauve: rgb(120, 71, 189),
+        green: rgb(88, 117, 57),
+        yellow: rgb(140, 108, 62),
+        red: rgb(245, 42, 101),
+        blue: rgb(46, 125, 233),
+        teal: rgb(17, 140, 116),
+        peach: rgb(177, 92, 0)
+    }
+}
+
+pub fn dracula() -> Palette {
+    Palette {
+        accent: rgb(189, 147, 249),
+        panel_bg: rgb(40, 42, 54),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(55, 60, 82),
+        selection_bg: rgb(70, 63, 93),
+        surface0: rgb(68, 71, 90),
+        surface1: rgb(98, 114, 164),
+        surface_dim: rgb(40, 42, 54),
+        overlay0: rgb(98, 114, 164),
+        overlay1: rgb(130, 140, 180),
+        text: rgb(248, 248, 242),
+        subtext0: rgb(210, 210, 220),
+        mauve: rgb(255, 121, 198),
+        green: rgb(80, 250, 123),
+        yellow: rgb(241, 250, 140),
+        red: rgb(255, 85, 85),
+        blue: rgb(139, 233, 253),
+        teal: rgb(139, 233, 253),
+        peach: rgb(255, 184, 108)
+    }
+}
+
+pub fn nord() -> Palette {
+    Palette {
+        accent: rgb(136, 192, 208),
+        panel_bg: rgb(46, 52, 64),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(67, 76, 94),
+        selection_bg: rgb(64, 80, 93),
+        surface0: rgb(59, 66, 82),
+        surface1: rgb(67, 76, 94),
+        surface_dim: rgb(46, 52, 64),
+        overlay0: rgb(76, 86, 106),
+        overlay1: rgb(100, 110, 130),
+        text: rgb(236, 239, 244),
+        subtext0: rgb(216, 222, 233),
+        mauve: rgb(180, 142, 173),
+        green: rgb(163, 190, 140),
+        yellow: rgb(235, 203, 139),
+        red: rgb(191, 97, 106),
+        blue: rgb(129, 161, 193),
+        teal: rgb(143, 188, 187),
+        peach: rgb(208, 135, 112)
+    }
+}
+
+pub fn gruvbox() -> Palette {
+    Palette {
+        accent: rgb(215, 153, 33),
+        panel_bg: rgb(40, 40, 40),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(50, 49, 48),
+        selection_bg: rgb(75, 63, 39),
+        surface0: rgb(60, 56, 54),
+        surface1: rgb(80, 73, 69),
+        surface_dim: rgb(40, 40, 40),
+        overlay0: rgb(146, 131, 116),
+        overlay1: rgb(168, 153, 132),
+        text: rgb(235, 219, 178),
+        subtext0: rgb(213, 196, 161),
+        mauve: rgb(211, 134, 155),
+        green: rgb(184, 187, 38),
+        yellow: rgb(250, 189, 47),
+        red: rgb(251, 73, 52),
+        blue: rgb(131, 165, 152),
+        teal: rgb(142, 192, 124),
+        peach: rgb(254, 128, 25)
+    }
+}
+
+pub fn gruvbox_light() -> Palette {
+    Palette {
+        accent: rgb(7, 102, 120),
+        panel_bg: rgb(251, 241, 199),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(242, 229, 188),
+        selection_bg: rgb(235, 219, 178),
+        surface0: rgb(235, 219, 178),
+        surface1: rgb(213, 196, 161),
+        surface_dim: rgb(242, 229, 188),
+        overlay0: rgb(146, 131, 116),
+        overlay1: rgb(124, 111, 100),
+        text: rgb(60, 56, 54),
+        subtext0: rgb(80, 73, 69),
+        mauve: rgb(143, 63, 113),
+        green: rgb(121, 116, 14),
+        yellow: rgb(181, 118, 20),
+        red: rgb(157, 0, 6),
+        blue: rgb(7, 102, 120),
+        teal: rgb(66, 123, 88),
+        peach: rgb(175, 58, 3)
+    }
+}
+
+pub fn one_dark() -> Palette {
+    Palette {
+        accent: rgb(97, 175, 239),
+        panel_bg: rgb(40, 44, 52),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(49, 54, 64),
+        selection_bg: rgb(51, 70, 89),
+        surface0: rgb(44, 49, 58),
+        surface1: rgb(62, 68, 81),
+        surface_dim: rgb(40, 44, 52),
+        overlay0: rgb(92, 99, 112),
+        overlay1: rgb(115, 122, 135),
+        text: rgb(171, 178, 191),
+        subtext0: rgb(150, 156, 168),
+        mauve: rgb(198, 120, 221),
+        green: rgb(152, 195, 121),
+        yellow: rgb(229, 192, 123),
+        red: rgb(224, 108, 117),
+        blue: rgb(97, 175, 239),
+        teal: rgb(86, 182, 194),
+        peach: rgb(209, 154, 102)
+    }
+}
+
+pub fn one_light() -> Palette {
+    Palette {
+        accent: rgb(64, 120, 242),
+        panel_bg: rgb(250, 250, 250),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(216, 219, 226),
+        selection_bg: rgb(205, 219, 248),
+        surface0: rgb(240, 240, 241),
+        surface1: rgb(229, 229, 230),
+        surface_dim: rgb(245, 245, 246),
+        overlay0: rgb(160, 161, 167),
+        overlay1: rgb(104, 107, 119),
+        text: rgb(56, 58, 66),
+        subtext0: rgb(104, 107, 119),
+        mauve: rgb(166, 38, 164),
+        green: rgb(80, 161, 79),
+        yellow: rgb(193, 132, 1),
+        red: rgb(228, 86, 73),
+        blue: rgb(64, 120, 242),
+        teal: rgb(1, 132, 188),
+        peach: rgb(152, 104, 1)
+    }
+}
+
+pub fn solarized() -> Palette {
+    Palette {
+        accent: rgb(38, 139, 210),
+        panel_bg: rgb(0, 43, 54),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(22, 75, 87),
+        selection_bg: rgb(8, 62, 85),
+        surface0: rgb(7, 54, 66),
+        surface1: rgb(88, 110, 117),
+        surface_dim: rgb(0, 43, 54),
+        overlay0: rgb(88, 110, 117),
+        overlay1: rgb(101, 123, 131),
+        text: rgb(147, 161, 161),
+        subtext0: rgb(131, 148, 150),
+        mauve: rgb(211, 54, 130),
+        green: rgb(133, 153, 0),
+        yellow: rgb(181, 137, 0),
+        red: rgb(220, 50, 47),
+        blue: rgb(38, 139, 210),
+        teal: rgb(42, 161, 152),
+        peach: rgb(203, 75, 22)
+    }
+}
+
+pub fn solarized_light() -> Palette {
+    Palette {
+        accent: rgb(38, 139, 210),
+        panel_bg: rgb(253, 246, 227),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(238, 232, 213),
+        selection_bg: rgb(201, 220, 223),
+        surface0: rgb(238, 232, 213),
+        surface1: rgb(147, 161, 161),
+        surface_dim: rgb(238, 232, 213),
+        overlay0: rgb(147, 161, 161),
+        overlay1: rgb(88, 110, 117),
+        text: rgb(101, 123, 131),
+        subtext0: rgb(131, 148, 150),
+        mauve: rgb(211, 54, 130),
+        green: rgb(133, 153, 0),
+        yellow: rgb(181, 137, 0),
+        red: rgb(220, 50, 47),
+        blue: rgb(38, 139, 210),
+        teal: rgb(42, 161, 152),
+        peach: rgb(203, 75, 22)
+    }
+}
+
+pub fn kanagawa() -> Palette {
+    Palette {
+        accent: rgb(126, 156, 216),
+        panel_bg: rgb(31, 31, 40),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(54, 54, 70),
+        selection_bg: rgb(50, 56, 75),
+        surface0: rgb(42, 42, 55),
+        surface1: rgb(54, 54, 70),
+        surface_dim: rgb(31, 31, 40),
+        overlay0: rgb(114, 113, 105),
+        overlay1: rgb(135, 134, 125),
+        text: rgb(220, 215, 186),
+        subtext0: rgb(200, 195, 170),
+        mauve: rgb(149, 127, 184),
+        green: rgb(118, 148, 106),
+        yellow: rgb(192, 163, 110),
+        red: rgb(195, 64, 67),
+        blue: rgb(126, 156, 216),
+        teal: rgb(127, 180, 202),
+        peach: rgb(255, 160, 102)
+    }
+}
+
+pub fn kanagawa_lotus() -> Palette {
+    Palette {
+        accent: rgb(77, 105, 155),
+        panel_bg: rgb(242, 236, 188),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(213, 206, 163),
+        selection_bg: rgb(220, 213, 172),
+        surface0: rgb(220, 213, 172),
+        surface1: rgb(201, 203, 209),
+        surface_dim: rgb(213, 206, 163),
+        overlay0: rgb(160, 156, 172),
+        overlay1: rgb(138, 137, 128),
+        text: rgb(84, 84, 100),
+        subtext0: rgb(67, 67, 108),
+        mauve: rgb(98, 76, 131),
+        green: rgb(111, 137, 78),
+        yellow: rgb(119, 113, 63),
+        red: rgb(200, 64, 83),
+        blue: rgb(77, 105, 155),
+        teal: rgb(78, 140, 162),
+        peach: rgb(204, 109, 0)
+    }
+}
+
+pub fn rose_pine() -> Palette {
+    Palette {
+        accent: rgb(196, 167, 231),
+        panel_bg: rgb(25, 23, 36),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(38, 35, 58),
+        selection_bg: rgb(59, 52, 75),
+        surface0: rgb(31, 29, 46),
+        surface1: rgb(38, 35, 58),
+        surface_dim: rgb(38, 35, 58),
+        overlay0: rgb(110, 106, 134),
+        overlay1: rgb(144, 140, 170),
+        text: rgb(224, 222, 244),
+        subtext0: rgb(200, 197, 220),
+        mauve: rgb(196, 167, 231),
+        green: rgb(49, 116, 143),
+        yellow: rgb(246, 193, 119),
+        red: rgb(235, 111, 146),
+        blue: rgb(49, 116, 143),
+        teal: rgb(156, 207, 216),
+        peach: rgb(234, 154, 151)
+    }
+}
+
+pub fn rose_pine_dawn() -> Palette {
+    Palette {
+        accent: rgb(144, 122, 169),
+        panel_bg: rgb(250, 244, 237),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(227, 217, 207),
+        selection_bg: rgb(242, 233, 225),
+        surface0: rgb(242, 233, 225),
+        surface1: rgb(255, 250, 243),
+        surface_dim: rgb(242, 233, 225),
+        overlay0: rgb(152, 147, 165),
+        overlay1: rgb(121, 117, 147),
+        text: rgb(70, 66, 97),
+        subtext0: rgb(121, 117, 147),
+        mauve: rgb(144, 122, 169),
+        green: rgb(40, 105, 131),
+        yellow: rgb(234, 157, 52),
+        red: rgb(180, 99, 122),
+        blue: rgb(40, 105, 131),
+        teal: rgb(86, 148, 159),
+        peach: rgb(215, 130, 126)
+    }
+}
+
+pub fn vesper() -> Palette {
+    Palette {
+        accent: rgb(255, 199, 153),
+        panel_bg: rgb(26, 26, 26),
+        sidebar_bg: C_RESET,
+        active_row_bg: rgb(16, 16, 16),
+        selection_bg: rgb(35, 35, 35),
+        surface0: rgb(35, 35, 35),
+        surface1: rgb(40, 40, 40),
+        surface_dim: rgb(16, 16, 16),
+        overlay0: rgb(92, 92, 92),
+        overlay1: rgb(126, 126, 126),
+        text: rgb(255, 255, 255),
+        subtext0: rgb(160, 160, 160),
+        mauve: rgb(255, 209, 168),
+        green: rgb(153, 255, 228),
+        yellow: rgb(255, 199, 153),
+        red: rgb(255, 128, 128),
+        blue: rgb(176, 176, 176),
+        teal: rgb(102, 221, 204),
+        peach: rgb(255, 199, 153)
+    }
+}
+
+// The default palette (herdr: theme.name defaults to catppuccin).
+pub fn default_palette() -> Palette {
+    catppuccin()
+}
+
+// --- name resolution (herdr config/theme.rs:4-49, app/mod.rs:239-263) ------
+
+// ASCII-lowercase fold + ' '/'_' -> '-' (herdr's to_lowercase().replace).
+priv fn normalize_theme_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let f = c
+        if f >= 65 && f <= 90 {
+            std.text.push_scalar(mut out, f + 32)
+        } else if f == 32 || f == 95 {
+            std.text.push_scalar(mut out, 45) // '-'
+        } else {
+            std.text.push_scalar(mut out, f)
+        }
+    }
+    out
+}
+
+// herdr's canonical_theme_name (config/theme.rs:25-49): "" = unknown.
+pub fn canonical_theme_name(name: str) -> str {
+    let n = normalize_theme_name(name)
+    if n == "catppuccin" || n == "catppuccin-mocha" { return "catppuccin" }
+    if n == "catppuccin-latte" || n == "latte" || n == "light" { return "catppuccin-latte" }
+    if n == "terminal" { return "terminal" }
+    if n == "tokyo-night" || n == "tokyonight" { return "tokyo-night" }
+    if n == "tokyo-night-day" || n == "tokyo-day" || n == "tokyonight-day" { return "tokyo-night-day" }
+    if n == "dracula" { return "dracula" }
+    if n == "nord" { return "nord" }
+    if n == "gruvbox" || n == "gruvbox-dark" { return "gruvbox" }
+    if n == "gruvbox-light" { return "gruvbox-light" }
+    if n == "one-dark" || n == "onedark" { return "one-dark" }
+    if n == "one-light" || n == "onelight" { return "one-light" }
+    if n == "solarized" || n == "solarized-dark" { return "solarized" }
+    if n == "solarized-light" { return "solarized-light" }
+    if n == "kanagawa" { return "kanagawa" }
+    if n == "kanagawa-lotus" || n == "lotus" { return "kanagawa-lotus" }
+    if n == "rose-pine" || n == "rosepine" { return "rose-pine" }
+    if n == "rose-pine-dawn" || n == "rosepine-dawn" || n == "dawn" { return "rose-pine-dawn" }
+    if n == "vesper" { return "vesper" }
+    ""
+}
+
+// herdr's Palette::from_name (state.rs:528-551): unknown -> catppuccin
+// (the resolve fallback chain ends there — app/mod.rs:293-303).
+pub fn palette_from_name(name: str) -> Palette {
+    let c = canonical_theme_name(name)
+    if c == "catppuccin" { return catppuccin() }
+    if c == "catppuccin-latte" { return catppuccin_latte() }
+    if c == "terminal" { return terminal() }
+    if c == "tokyo-night" { return tokyo_night() }
+    if c == "tokyo-night-day" { return tokyo_night_day() }
+    if c == "dracula" { return dracula() }
+    if c == "nord" { return nord() }
+    if c == "gruvbox" { return gruvbox() }
+    if c == "gruvbox-light" { return gruvbox_light() }
+    if c == "one-dark" { return one_dark() }
+    if c == "one-light" { return one_light() }
+    if c == "solarized" { return solarized() }
+    if c == "solarized-light" { return solarized_light() }
+    if c == "kanagawa" { return kanagawa() }
+    if c == "kanagawa-lotus" { return kanagawa_lotus() }
+    if c == "rose-pine" { return rose_pine() }
+    if c == "rose-pine-dawn" { return rose_pine_dawn() }
+    if c == "vesper" { return vesper() }
+    catppuccin()
+}
+
+// herdr's sibling_theme_names (app/mod.rs:239-263): the (dark, light) pair
+// an auto_switch runtime falls back to. Unknown -> (name, name).
+pub fn sibling_theme_names(name: str) -> (str, str) {
+    let n = normalize_theme_name(name)
+    if n == "catppuccin" || n == "catppuccin-mocha" || n == "catppuccin-latte" || n == "latte" || n == "light" {
+        return ("catppuccin", "catppuccin-latte")
+    }
+    if n == "tokyo-night" || n == "tokyonight" || n == "tokyo-night-day" || n == "tokyo-day" || n == "tokyonight-day" {
+        return ("tokyo-night", "tokyo-night-day")
+    }
+    if n == "gruvbox" || n == "gruvbox-dark" || n == "gruvbox-light" {
+        return ("gruvbox", "gruvbox-light")
+    }
+    if n == "one-dark" || n == "onedark" || n == "one-light" || n == "onelight" {
+        return ("one-dark", "one-light")
+    }
+    if n == "solarized" || n == "solarized-dark" || n == "solarized-light" {
+        return ("solarized", "solarized-light")
+    }
+    if n == "kanagawa" || n == "kanagawa-lotus" || n == "lotus" {
+        return ("kanagawa", "kanagawa-lotus")
+    }
+    if n == "rose-pine" || n == "rosepine" || n == "rose-pine-dawn" || n == "rosepine-dawn" || n == "dawn" {
+        return ("rose-pine", "rose-pine-dawn")
+    }
+    (name.clone(), name.clone())
+}
+
+// --- parse_color (herdr config/theme.rs:139-197) ---------------------------
+
+// One hex digit's value; -1 when not a hex digit.
+priv fn hex_val(c: u64) -> i64 {
+    if c >= 48 && c <= 57 { return (c - 48).to_i64() }
+    if c >= 97 && c <= 102 { return (c - 87).to_i64() }
+    if c >= 65 && c <= 70 { return (c - 55).to_i64() }
+    -1
+}
+
+// herdr's parse_color: reset aliases, #rrggbb, #rgb (each digit x17),
+// rgb(r,g,b), named colors; unknown -> cyan (herdr warns and defaults).
+pub fn parse_color(s: str) -> u64 {
+    let t = lower_trim(s)
+    if t == "reset" || t == "default" || t == "none" || t == "transparent" { return C_RESET }
+    let n = t.len()
+    if n > 0 && t.byte(0) == 35 { // '#'...
+        let body = t[1..n]
+        if body.len() == 6 {
+            let r = hex2(body, 0)
+            let g = hex2(body, 2)
+            let b = hex2(body, 4)
+            if r >= 0 && g >= 0 && b >= 0 { return rgb(r.to_u64(), g.to_u64(), b.to_u64()) }
+        }
+        if body.len() == 3 {
+            let r = hex_val(body.byte(0).to_u64())
+            let g = hex_val(body.byte(1).to_u64())
+            let b = hex_val(body.byte(2).to_u64())
+            if r >= 0 && g >= 0 && b >= 0 { return rgb((r * 17).to_u64(), (g * 17).to_u64(), (b * 17).to_u64()) }
+        }
+    }
+    if t.starts_with("rgb(") && t.ends_with(")") {
+        let inner_end = n - 1
+        let inner = t[4..inner_end]
+        let parts = split_commas(inner)
+        if parts.len() == 3 {
+            let r = std.num.parse_u64(parts[0].trim()) ?? 4294967296
+            let g = std.num.parse_u64(parts[1].trim()) ?? 4294967296
+            let b = std.num.parse_u64(parts[2].trim()) ?? 4294967296
+            if r <= 255 && g <= 255 && b <= 255 { return rgb(r, g, b) }
+        }
+    }
+    if t == "black" { return C_BLACK }
+    if t == "red" { return C_RED }
+    if t == "green" { return C_GREEN }
+    if t == "yellow" { return C_YELLOW }
+    if t == "blue" { return C_BLUE }
+    if t == "magenta" || t == "purple" { return C_MAGENTA }
+    if t == "cyan" { return C_CYAN }
+    if t == "white" { return C_WHITE }
+    if t == "gray" || t == "grey" { return C_GRAY }
+    if t == "darkgray" || t == "darkgrey" { return C_DARKGRAY }
+    if t == "lightred" { return C_LIGHTRED }
+    if t == "lightgreen" { return C_LIGHTGREEN }
+    if t == "lightyellow" { return C_LIGHTYELLOW }
+    if t == "lightblue" { return C_LIGHTBLUE }
+    if t == "lightmagenta" { return C_LIGHTMAGENTA }
+    if t == "lightcyan" { return C_LIGHTCYAN }
+    C_CYAN
+}
+
+// Lowercase + trim (ASCII fold; herdr trims then lowercases).
+priv fn lower_trim(s: str) -> str {
+    let t = s.trim()
+    let out = ""
+    for c in t.chars() {
+        let f = c
+        if f >= 65 && f <= 90 { std.text.push_scalar(mut out, f + 32) } else { std.text.push_scalar(mut out, f) }
+    }
+    out
+}
+
+// Two hex digits at `at`; -1 when either is not a hex digit.
+priv fn hex2(s: str, at: u64) -> i64 {
+    if at + 1 >= s.len() { return -1 }
+    let hi = hex_val(s.byte(at).to_u64())
+    let lo = hex_val(s.byte(at + 1).to_u64())
+    if hi < 0 || lo < 0 { -1 } else { hi * 16 + lo }
+}
+
+// Split on ',' (trim-free; callers trim).
+priv fn split_commas(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let cur = ""
+    for c in s.chars() {
+        if c == 44 {
+            out.push(cur.clone())
+            cur = ""
+            continue
+        }
+        std.text.push_scalar(mut cur, c)
+    }
+    out.push(cur)
+    out
+}
+
+// --- custom token overrides (herdr config/theme.rs:104-137) ----------------
+
+// Per-token color overrides. "" = absent (herdr's Option<String>). The
+// shape serves BOTH CustomThemeColors and ModeThemeColors (herdr's two
+// structs carry the same 19 tokens; theme.rs:104-137).
+pub struct ModeThemeColors {
+    pub accent: str
+    pub panel_bg: str
+    pub sidebar_bg: str
+    pub active_row_bg: str
+    pub selection_bg: str
+    pub surface0: str
+    pub surface1: str
+    pub surface_dim: str
+    pub overlay0: str
+    pub overlay1: str
+    pub text: str
+    pub subtext0: str
+    pub mauve: str
+    pub green: str
+    pub yellow: str
+    pub red: str
+    pub blue: str
+    pub teal: str
+    pub peach: str
+}
+
+pub struct CustomThemeColors {
+    pub accent: str
+    pub panel_bg: str
+    pub sidebar_bg: str
+    pub active_row_bg: str
+    pub selection_bg: str
+    pub surface0: str
+    pub surface1: str
+    pub surface_dim: str
+    pub overlay0: str
+    pub overlay1: str
+    pub text: str
+    pub subtext0: str
+    pub mauve: str
+    pub green: str
+    pub yellow: str
+    pub red: str
+    pub blue: str
+    pub teal: str
+    pub peach: str
+    // auto_switch per-appearance overrides (herdr's custom.light/.dark).
+    pub light: ModeThemeColors
+    pub dark: ModeThemeColors
+}
+
+pub fn empty_mode() -> ModeThemeColors {
+    ModeThemeColors {
+        accent: "",
+        panel_bg: "",
+        sidebar_bg: "",
+        active_row_bg: "",
+        selection_bg: "",
+        surface0: "",
+        surface1: "",
+        surface_dim: "",
+        overlay0: "",
+        overlay1: "",
+        text: "",
+        subtext0: "",
+        mauve: "",
+        green: "",
+        yellow: "",
+        red: "",
+        blue: "",
+        teal: "",
+        peach: ""
+    }
+}
+
+pub fn empty_custom() -> CustomThemeColors {
+    CustomThemeColors {
+        accent: "",
+        panel_bg: "",
+        sidebar_bg: "",
+        active_row_bg: "",
+        selection_bg: "",
+        surface0: "",
+        surface1: "",
+        surface_dim: "",
+        overlay0: "",
+        overlay1: "",
+        text: "",
+        subtext0: "",
+        mauve: "",
+        green: "",
+        yellow: "",
+        red: "",
+        blue: "",
+        teal: "",
+        peach: "",
+        light: empty_mode(),
+        dark: empty_mode()
+    }
+}
+
+// herdr's with_overrides (state.rs:553-613) — token order verbatim; only
+// set fields replace the base.
+pub fn with_overrides(p: Palette, custom: CustomThemeColors) -> Palette {
+    let q = p
+    if custom.accent != "" { q.accent = parse_color(custom.accent) }
+    if custom.panel_bg != "" { q.panel_bg = parse_color(custom.panel_bg) }
+    if custom.sidebar_bg != "" { q.sidebar_bg = parse_color(custom.sidebar_bg) }
+    if custom.active_row_bg != "" { q.active_row_bg = parse_color(custom.active_row_bg) }
+    if custom.selection_bg != "" { q.selection_bg = parse_color(custom.selection_bg) }
+    if custom.surface0 != "" { q.surface0 = parse_color(custom.surface0) }
+    if custom.surface1 != "" { q.surface1 = parse_color(custom.surface1) }
+    if custom.surface_dim != "" { q.surface_dim = parse_color(custom.surface_dim) }
+    if custom.overlay0 != "" { q.overlay0 = parse_color(custom.overlay0) }
+    if custom.overlay1 != "" { q.overlay1 = parse_color(custom.overlay1) }
+    if custom.text != "" { q.text = parse_color(custom.text) }
+    if custom.subtext0 != "" { q.subtext0 = parse_color(custom.subtext0) }
+    if custom.mauve != "" { q.mauve = parse_color(custom.mauve) }
+    if custom.green != "" { q.green = parse_color(custom.green) }
+    if custom.yellow != "" { q.yellow = parse_color(custom.yellow) }
+    if custom.red != "" { q.red = parse_color(custom.red) }
+    if custom.blue != "" { q.blue = parse_color(custom.blue) }
+    if custom.teal != "" { q.teal = parse_color(custom.teal) }
+    if custom.peach != "" { q.peach = parse_color(custom.peach) }
+    q
+}
+
+// herdr's with_mode_overrides (state.rs:615-640) — same 19 tokens.
+pub fn with_mode_overrides(p: Palette, mode: ModeThemeColors) -> Palette {
+    let q = p
+    if mode.accent != "" { q.accent = parse_color(mode.accent) }
+    if mode.panel_bg != "" { q.panel_bg = parse_color(mode.panel_bg) }
+    if mode.sidebar_bg != "" { q.sidebar_bg = parse_color(mode.sidebar_bg) }
+    if mode.active_row_bg != "" { q.active_row_bg = parse_color(mode.active_row_bg) }
+    if mode.selection_bg != "" { q.selection_bg = parse_color(mode.selection_bg) }
+    if mode.surface0 != "" { q.surface0 = parse_color(mode.surface0) }
+    if mode.surface1 != "" { q.surface1 = parse_color(mode.surface1) }
+    if mode.surface_dim != "" { q.surface_dim = parse_color(mode.surface_dim) }
+    if mode.overlay0 != "" { q.overlay0 = parse_color(mode.overlay0) }
+    if mode.overlay1 != "" { q.overlay1 = parse_color(mode.overlay1) }
+    if mode.text != "" { q.text = parse_color(mode.text) }
+    if mode.subtext0 != "" { q.subtext0 = parse_color(mode.subtext0) }
+    if mode.mauve != "" { q.mauve = parse_color(mode.mauve) }
+    if mode.green != "" { q.green = parse_color(mode.green) }
+    if mode.yellow != "" { q.yellow = parse_color(mode.yellow) }
+    if mode.red != "" { q.red = parse_color(mode.red) }
+    if mode.blue != "" { q.blue = parse_color(mode.blue) }
+    if mode.teal != "" { q.teal = parse_color(mode.teal) }
+    if mode.peach != "" { q.peach = parse_color(mode.peach) }
+    q
+}
+
+// --- theme runtime resolution (herdr app/mod.rs:264-349) -------------------
+
+pub struct ThemeRuntime {
+    pub manual_name: str
+    pub dark_name: str
+    pub light_name: str
+    pub auto_switch: bool
+    pub custom: CustomThemeColors
+    // The legacy ui.accent override: "" = inactive (herdr: set only when
+    // ui.accent != "cyan" && no custom accent — app/mod.rs:280-288; the
+    // use_legacy_ui_accent flag is true at both call sites, :353,491).
+    pub legacy_accent: str
+}
+
+// herdr's theme_runtime_config (app/mod.rs:264-289). Inputs are the raw
+// config values; "" = unset.
+pub fn runtime_from_values(theme_name: str, dark_name: str, light_name: str, auto_switch: bool, custom: CustomThemeColors, ui_accent: str) -> ThemeRuntime {
+    let manual = if theme_name == "" { "catppuccin" } else { theme_name.clone() }
+    let sib = sibling_theme_names(manual.clone())
+    let dn = if dark_name == "" { sib.0.clone() } else { dark_name.clone() }
+    let ln = if light_name == "" { sib.1.clone() } else { light_name.clone() }
+    let la = if ui_accent != "cyan" && ui_accent != "" && custom.accent == "" { ui_accent.clone() } else { "" }
+    ThemeRuntime {
+        manual_name: manual,
+        dark_name: dn,
+        light_name: ln,
+        auto_switch: auto_switch,
+        custom: custom.clone(),
+        legacy_accent: la
+    }
+}
+
+// herdr's resolve_palette_for_theme_name (app/mod.rs:291-315): base (name,
+// fallback, catppuccin) -> custom overrides -> legacy accent -> mode
+// overrides. The settings preview (client_palette_for_theme) calls this
+// with mode = empty.
+pub fn resolve_for_name(name: str, fallback: str, runtime: ThemeRuntime, mode: ModeThemeColors) -> Palette {
+    let base = if canonical_theme_name(name) != "" {
+        palette_from_name(name)
+    } else if canonical_theme_name(fallback) != "" {
+        palette_from_name(fallback)
+    } else {
+        catppuccin()
+    }
+    let q = with_overrides(base, runtime.custom)
+    if runtime.legacy_accent != "" { q.accent = parse_color(runtime.legacy_accent) }
+    with_mode_overrides(q, mode)
+}
+
+// Host appearance (herdr terminal_theme.rs HostAppearance; venule codes it
+// -1 unknown / 0 dark / 1 light). resolve_effective_theme treats None as
+// Dark (app/mod.rs:324-326).
+pub const AP_NONE: i64 = -1
+pub const AP_DARK: i64 = 0
+pub const AP_LIGHT: i64 = 1
+
+// herdr's RgbColor::inferred_appearance (terminal_theme.rs:22-28): the
+// perceived-luminance rule (r*299 + g*587 + b*114 >= 128000 -> Light).
+pub fn appearance_from_rgb(r: u64, g: u64, b: u64) -> i64 {
+    let lum = r * 299 + g * 587 + b * 114
+    if lum >= 128000 { AP_LIGHT } else { AP_DARK }
+}
+
+// herdr's resolve_effective_theme (app/mod.rs:317-349).
+pub fn resolve_effective(runtime: ThemeRuntime, appearance: i64) -> Palette {
+    if runtime.auto_switch {
+        if appearance == AP_LIGHT {
+            let mode = runtime.custom.light
+            return resolve_for_name(runtime.light_name, "catppuccin-latte", runtime, mode)
+        }
+        let mode = runtime.custom.dark
+        return resolve_for_name(runtime.dark_name, "catppuccin", runtime, mode)
+    }
+    resolve_for_name(runtime.manual_name, "catppuccin", runtime, empty_mode())
+}
+
+// --- chrome semantics (herdr shell.rs / widgets.rs / notifications.rs) -----
+
+// herdr's panel_contrast_fg (ui/widgets.rs:8-14): the focused-tab /
+// mode-segment foreground — panel_bg itself, or surface_dim when the theme
+// leaves panel_bg on the terminal default.
+pub fn panel_contrast_fg(p: Palette) -> u64 {
+    if p.panel_bg == C_RESET { p.surface_dim } else { p.panel_bg }
+}
+
+// herdr's status_color (client/shell.rs:225-238) keyed by venule's
+// status_label vocabulary: working->yellow, blocked->red, done->teal,
+// idle->green, unknown->overlay0. venule's "input" (blocked + needs_input)
+// and "stale" map to the blocked/unknown families (documented divergence —
+// herdr's AgentStatus has no input/stale variant).
+pub fn status_color(label: str, p: Palette) -> u64 {
+    if label == "working" { return p.yellow }
+    if label == "blocked" || label == "input" { return p.red }
+    if label == "done" { return p.teal }
+    if label == "idle" { return p.green }
+    p.overlay0
+}
+
+// herdr's status_icon (client/shell.rs:178-197): Dots vs Symbols style.
+// Same label mapping as status_color (input->blocked family, stale->
+// unknown family).
+pub fn status_icon(label: str, symbols: bool) -> str {
+    if symbols {
+        if label == "blocked" || label == "input" { return "\u{00d7}" } // \u{d7}
+        if label == "working" { return "\u{25d0}" } // \u{25d0}
+        if label == "done" { return "\u{2713}" } // \u{2713}
+        if label == "idle" { return "\u{25cb}" } // \u{25cb}
+        return "\u{00b7}" // \u{b7}
+    }
+    if label == "working" || label == "blocked" || label == "input" || label == "done" {
+        return "\u{25cf}" // \u{25cf}
+    }
+    if label == "idle" { return "\u{25cb}" } // \u{25cb}
+    "\u{00b7}" // \u{b7}
+}
+
+// herdr's notification dot color (client/shell/notifications.rs:88-96,
+// 188-195): NeedsAttention red, Finished blue, UpdateInstalled/Custom
+// accent. venule's notification kind codes: 0 NeedsAttention, 1 Finished,
+// 2 UpdateInstalled, 3 Custom (endpoint.blood tag-14 decode).
+pub fn notif_dot_color(kind: u64, p: Palette) -> u64 {
+    if kind == 0 { return p.red }
+    if kind == 1 { return p.blue }
+    p.accent
+}
+
+// --- host appearance responses (herdr terminal_theme.rs:135-165) -----------
+
+// Split on one codepoint.
+priv fn split_char(s: str, sep: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let cur = ""
+    for c in s.chars() {
+        if c.to_u64() == sep {
+            out.push(cur.clone())
+            cur = ""
+            continue
+        }
+        std.text.push_scalar(mut cur, c)
+    }
+    out.push(cur)
+    out
+}
+
+// herdr's parse_hex_component (terminal_theme.rs:167-177): 1-4 hex digits,
+// scaled to u8 as (value*255 + max/2) / max. -1 = invalid.
+priv fn parse_hex_component(s: str) -> i64 {
+    let n = s.len()
+    if n == 0 || n > 4 { return -1 }
+    let value: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let d = hex_val(s.byte(i).to_u64())
+        if d < 0 { return -1 }
+        value = value * 16 + d.to_u64()
+        i = i + 1
+    }
+    let max = (1 << (n * 4)) - 1
+    ((value * 255 + max / 2) / max).to_i64()
+}
+
+// herdr's parse_rgb_color (terminal_theme.rs:135-165): "rgb:hh[..]/hh[..]/
+// hh[..]" or "#hhh.." forms; 1-4 hex digits per component, scaled to u8.
+// Returns (ok, packed rgb color).
+pub fn parse_rgb_response(value: str) -> (bool, u64) {
+    let v = value.trim()
+    let n = v.len()
+    if v.starts_with("rgb:") {
+        let inner = v[4..n]
+        let parts = split_char(inner, 47) // '/'
+        if parts.len() == 3 {
+            let r = parse_hex_component(parts[0])
+            let g = parse_hex_component(parts[1])
+            let b = parse_hex_component(parts[2])
+            if r >= 0 && g >= 0 && b >= 0 {
+                return (true, rgb(r.to_u64(), g.to_u64(), b.to_u64()))
+            }
+        }
+        return (false, 0)
+    }
+    if v.starts_with("#") {
+        let digits = v[1..n]
+        let total = digits.len()
+        let dn = total / 3
+        if dn >= 1 && dn <= 4 && dn * 3 == total {
+            let e1 = dn
+            let e2 = dn * 2
+            let e3 = dn * 3
+            let r = parse_hex_component(digits[0..e1])
+            let g = parse_hex_component(digits[e1..e2])
+            let b = parse_hex_component(digits[e2..e3])
+            if r >= 0 && g >= 0 && b >= 0 {
+                return (true, rgb(r.to_u64(), g.to_u64(), b.to_u64()))
+            }
+        }
+        return (false, 0)
+    }
+    (false, 0)
+}
+
+// --- chrome SGR helpers (client.ansi discipline) ---------------------------
+
+// One self-contained styled span: herdr's build_sgr shape (\x1b[0;<mods>;
+
+// <fg>;<bg>m — the leading 0 makes every run absolute, so venule's
+// full-frame overwrite carries no SGR state between lines or frames.
+pub fn style_span(fg: u64, bg: u64, mods: u64) -> str {
+    client.ansi.sgr_for(client.ansi.CellStyle { fg: fg, bg: bg, modifier: mods })
+}
+
+// n styled spaces — background coverage padding for exactly-cols rows
+// (the P2 width invariant: escapes are invisible; vis_width_rev measures).
+pub fn span_pad(fg: u64, bg: u64, n: u64) -> str {
+    let out = style_span(fg, bg, 0)
+    if n > 0 { out.push(std.text.repeat(" ", n)) }
+    out
+}
+
+// --- Fixtures (hermetic; values verbatim from herdr-src) --------------------
+
+test "catppuccin default palette matches herdr state.rs:78-100" {
+    let p = catppuccin()
+    assert p.accent == rgb(137, 180, 250)
+    assert p.panel_bg == rgb(24, 24, 37)
+    assert p.sidebar_bg == C_RESET
+    assert p.active_row_bg == rgb(30, 30, 46)
+    assert p.selection_bg == rgb(49, 50, 68)
+    assert p.surface0 == rgb(49, 50, 68)
+    assert p.surface1 == rgb(69, 71, 90)
+    assert p.surface_dim == rgb(30, 30, 46)
+    assert p.overlay0 == rgb(108, 112, 134)
+    assert p.overlay1 == rgb(127, 132, 156)
+    assert p.text == rgb(205, 214, 244)
+    assert p.subtext0 == rgb(166, 173, 200)
+    assert p.mauve == rgb(203, 166, 247)
+    assert p.green == rgb(166, 227, 161)
+    assert p.yellow == rgb(249, 226, 175)
+    assert p.red == rgb(243, 139, 168)
+    assert p.blue == rgb(137, 180, 250)
+    assert p.teal == rgb(148, 226, 213)
+    assert p.peach == rgb(250, 179, 135)
+}
+
+test "all 18 built-in themes resolve with herdr accent values" {
+    let names = client.config.theme_names()
+    assert names.len() == 18
+    let exp: Vec<u64> = Vec.new()
+    exp.push(rgb(137, 180, 250)) // catppuccin
+    exp.push(rgb(30, 102, 245)) // catppuccin-latte
+    exp.push(C_BLUE) // terminal
+    exp.push(rgb(122, 162, 247)) // tokyo-night
+    exp.push(rgb(46, 125, 233)) // tokyo-night-day
+    exp.push(rgb(189, 147, 249)) // dracula
+    exp.push(rgb(136, 192, 208)) // nord
+    exp.push(rgb(215, 153, 33)) // gruvbox
+    exp.push(rgb(7, 102, 120)) // gruvbox-light
+    exp.push(rgb(97, 175, 239)) // one-dark
+    exp.push(rgb(64, 120, 242)) // one-light
+    exp.push(rgb(38, 139, 210)) // solarized
+    exp.push(rgb(38, 139, 210)) // solarized-light
+    exp.push(rgb(126, 156, 216)) // kanagawa
+    exp.push(rgb(77, 105, 155)) // kanagawa-lotus
+    exp.push(rgb(196, 167, 231)) // rose-pine
+    exp.push(rgb(144, 122, 169)) // rose-pine-dawn
+    exp.push(rgb(255, 199, 153)) // vesper
+    let i: u64 = 0
+    while i < 18 {
+        let p = palette_from_name(names[i])
+        assert p.accent == exp[i]
+        // Every built-in leaves sidebar_bg on the terminal default.
+        assert p.sidebar_bg == C_RESET
+        i = i + 1
+    }
+    // Spot panel_bg values (state.rs verbatim).
+    assert vesper().panel_bg == rgb(26, 26, 26)
+    assert catppuccin_latte().panel_bg == rgb(239, 241, 245)
+    assert solarized_light().surface_dim == rgb(238, 232, 213)
+}
+
+test "terminal theme uses herdr named-color tags" {
+    let p = terminal()
+    assert p.accent == C_BLUE
+    assert p.panel_bg == C_RESET
+    assert p.active_row_bg == C_DARKGRAY
+    assert p.selection_bg == C_RESET
+    assert p.surface0 == C_RESET
+    assert p.surface1 == C_DARKGRAY
+    assert p.surface_dim == C_DARKGRAY
+    assert p.overlay0 == C_GRAY
+    assert p.overlay1 == C_WHITE
+    assert p.text == C_RESET
+    assert p.subtext0 == C_GRAY
+    assert p.mauve == C_GRAY
+    assert p.green == C_GREEN
+    assert p.yellow == C_YELLOW
+    assert p.red == C_LIGHTRED
+    assert p.blue == C_BLUE
+    assert p.teal == C_CYAN
+    assert p.peach == C_YELLOW
+}
+
+test "canonical_theme_name normalizes herdr aliases" {
+    assert canonical_theme_name("catppuccin") == "catppuccin"
+    assert canonical_theme_name("Catppuccin-Mocha") == "catppuccin"
+    assert canonical_theme_name("latte") == "catppuccin-latte"
+    assert canonical_theme_name("LIGHT") == "catppuccin-latte"
+    assert canonical_theme_name("tokyonight") == "tokyo-night"
+    assert canonical_theme_name("Tokyo-Day") == "tokyo-night-day"
+    assert canonical_theme_name("gruvbox-dark") == "gruvbox"
+    assert canonical_theme_name("onedark") == "one-dark"
+    assert canonical_theme_name("solarized-dark") == "solarized"
+    assert canonical_theme_name("lotus") == "kanagawa-lotus"
+    assert canonical_theme_name("rosepine") == "rose-pine"
+    assert canonical_theme_name("dawn") == "rose-pine-dawn"
+    assert canonical_theme_name("vesper") == "vesper"
+    assert canonical_theme_name("terminal") == "terminal"
+    assert canonical_theme_name("nonsense") == ""
+    assert canonical_theme_name("") == ""
+}
+
+test "sibling_theme_names pairs dark/light like herdr app/mod.rs:239-263" {
+    let a = sibling_theme_names("catppuccin")
+    assert a.0 == "catppuccin"
+    assert a.1 == "catppuccin-latte"
+    let b = sibling_theme_names("tokyo-night-day")
+    assert b.0 == "tokyo-night"
+    assert b.1 == "tokyo-night-day"
+    let c = sibling_theme_names("gruvbox")
+    assert c.0 == "gruvbox"
+    assert c.1 == "gruvbox-light"
+    let d = sibling_theme_names("vesper")
+    assert d.0 == "vesper"
+    assert d.1 == "vesper"
+    let e = sibling_theme_names("nonexistent")
+    assert e.0 == "nonexistent"
+    assert e.1 == "nonexistent"
+}
+
+test "parse_color handles herdr's formats (theme.rs:139-197)" {
+    assert parse_color("#89b4fa") == rgb(137, 180, 250)
+    assert parse_color("#abc") == rgb(170, 187, 204)
+    assert parse_color("rgb(255, 85, 85)") == rgb(255, 85, 85)
+    assert parse_color("rgb(0,0,0)") == rgb(0, 0, 0)
+    assert parse_color("reset") == C_RESET
+    assert parse_color("DEFAULT") == C_RESET
+    assert parse_color(" none ") == C_RESET
+    assert parse_color("transparent") == C_RESET
+    assert parse_color("black") == C_BLACK
+    assert parse_color("red") == C_RED
+    assert parse_color("green") == C_GREEN
+    assert parse_color("yellow") == C_YELLOW
+    assert parse_color("blue") == C_BLUE
+    assert parse_color("magenta") == C_MAGENTA
+    assert parse_color("purple") == C_MAGENTA
+    assert parse_color("cyan") == C_CYAN
+    assert parse_color("white") == C_WHITE
+    assert parse_color("gray") == C_GRAY
+    assert parse_color("grey") == C_GRAY
+    assert parse_color("darkgray") == C_DARKGRAY
+    assert parse_color("darkgrey") == C_DARKGRAY
+    assert parse_color("lightred") == C_LIGHTRED
+    assert parse_color("lightcyan") == C_LIGHTCYAN
+    // Unknown -> cyan (herdr warns and defaults, theme.rs:194-196).
+    assert parse_color("bogus") == C_CYAN
+    // Out-of-range rgb() falls through to the unknown default.
+    assert parse_color("rgb(256, 0, 0)") == C_CYAN
+}
+
+test "with_overrides replaces only the set tokens" {
+    let custom = empty_custom()
+    custom.accent = "#ff0000"
+    custom.text = "reset"
+    let p = with_overrides(catppuccin(), custom)
+    assert p.accent == rgb(255, 0, 0)
+    assert p.text == C_RESET
+    // Untouched tokens keep the base.
+    assert p.panel_bg == rgb(24, 24, 37)
+    assert p.red == rgb(243, 139, 168)
+}
+
+test "runtime_from_values applies herdr defaults (app/mod.rs:264-289)" {
+    let rt = runtime_from_values("", "", "", false, empty_custom(), "cyan")
+    assert rt.manual_name == "catppuccin"
+    assert rt.dark_name == "catppuccin"
+    assert rt.light_name == "catppuccin-latte"
+    assert rt.auto_switch == false
+    assert rt.legacy_accent == ""
+    let rt2 = runtime_from_values("dracula", "", "", false, empty_custom(), "cyan")
+    assert rt2.manual_name == "dracula"
+    let rt3 = runtime_from_values("dracula", "", "", false, empty_custom(), "#ff0000")
+    assert rt3.legacy_accent == "#ff0000"
+    // A custom accent suppresses the legacy override (app/mod.rs:280-288).
+    let custom = empty_custom()
+    custom.accent = "#00ff00"
+    let rt4 = runtime_from_values("dracula", "", "", false, custom, "#ff0000")
+    assert rt4.legacy_accent == ""
+    // Explicit dark/light names win over the sibling defaults.
+    let rt5 = runtime_from_values("dracula", "nord", "one-light", false, empty_custom(), "cyan")
+    assert rt5.dark_name == "nord"
+    assert rt5.light_name == "one-light"
+}
+
+test "resolve_effective honors manual name and auto_switch" {
+    let rt = runtime_from_values("dracula", "", "", false, empty_custom(), "cyan")
+    let p = resolve_effective(rt, AP_NONE)
+    assert p.accent == rgb(189, 147, 249)
+    // auto_switch: None appearance resolves DARK (app/mod.rs:324-326).
+    let rt2 = runtime_from_values("dracula", "tokyo-night", "catppuccin-latte", true, empty_custom(), "cyan")
+    let pd = resolve_effective(rt2, AP_NONE)
+    assert pd.accent == rgb(122, 162, 247)
+    let pd2 = resolve_effective(rt2, AP_DARK)
+    assert pd2.accent == rgb(122, 162, 247)
+    let pl = resolve_effective(rt2, AP_LIGHT)
+    assert pl.accent == rgb(30, 102, 245)
+}
+
+test "resolve fallback chain ends at catppuccin" {
+    let rt = runtime_from_values("nonsense", "", "", false, empty_custom(), "cyan")
+    let p = resolve_effective(rt, AP_NONE)
+    assert p.accent == rgb(137, 180, 250)
+    // resolve_for_name tries the fallback before catppuccin.
+    let q = resolve_for_name("nonsense", "nord", rt, empty_mode())
+    assert q.accent == rgb(136, 192, 208)
+}
+
+test "mode overrides layer last (auto_switch custom.light)" {
+    let custom = empty_custom()
+    custom.light.text = "#123456"
+    let rt = runtime_from_values("dracula", "tokyo-night", "catppuccin-latte", true, custom, "cyan")
+    let pl = resolve_effective(rt, AP_LIGHT)
+    assert pl.text == rgb(0x12, 0x34, 0x56)
+    // The dark appearance is unaffected by custom.light.
+    let pd = resolve_effective(rt, AP_DARK)
+    assert pd.text == rgb(192, 202, 245)
+}
+
+test "panel_contrast_fg follows herdr widgets.rs:8-14" {
+    let c = catppuccin()
+    assert panel_contrast_fg(c) == c.panel_bg
+    let t = terminal()
+    assert panel_contrast_fg(t) == t.surface_dim
+}
+
+test "status_color and status_icon follow herdr shell.rs:178-238" {
+    let p = catppuccin()
+    assert status_color("working", p) == p.yellow
+    assert status_color("blocked", p) == p.red
+    assert status_color("input", p) == p.red
+    assert status_color("done", p) == p.teal
+    assert status_color("idle", p) == p.green
+    assert status_color("unknown", p) == p.overlay0
+    assert status_color("stale", p) == p.overlay0
+    assert status_icon("working", false) == "\u{25cf}"
+    assert status_icon("blocked", false) == "\u{25cf}"
+    assert status_icon("done", false) == "\u{25cf}"
+    assert status_icon("idle", false) == "\u{25cb}"
+    assert status_icon("unknown", false) == "\u{00b7}"
+    assert status_icon("blocked", true) == "\u{00d7}"
+    assert status_icon("working", true) == "\u{25d0}"
+    assert status_icon("done", true) == "\u{2713}"
+    assert status_icon("idle", true) == "\u{25cb}"
+    assert status_icon("unknown", true) == "\u{00b7}"
+}
+
+test "notif_dot_color follows herdr notifications.rs:88-96" {
+    let p = catppuccin()
+    assert notif_dot_color(0, p) == p.red
+    assert notif_dot_color(1, p) == p.blue
+    assert notif_dot_color(2, p) == p.accent
+    assert notif_dot_color(3, p) == p.accent
+}
+
+test "appearance_from_rgb luminance threshold (terminal_theme.rs:22-28)" {
+    assert appearance_from_rgb(255, 255, 255) == AP_LIGHT
+    assert appearance_from_rgb(0, 0, 0) == AP_DARK
+    assert appearance_from_rgb(128, 128, 128) == AP_LIGHT
+    assert appearance_from_rgb(127, 127, 127) == AP_DARK
+}
+
+test "parse_rgb_response scales host color responses" {
+    let a = parse_rgb_response("rgb:cccc/dddd/eeee")
+    assert a.0
+    assert a.1 == rgb(204, 221, 238)
+    let b = parse_rgb_response("#89b4fa")
+    assert b.0
+    assert b.1 == rgb(137, 180, 250)
+    let c = parse_rgb_response("rgb:ff/ff")
+    assert !c.0
+    let d = parse_rgb_response("")
+    assert !d.0
+    let e = parse_rgb_response("rgb:gg/ff/ff")
+    assert !e.0
+    // 1-digit components scale x17 (herdr parse_hex_component).
+    let f = parse_rgb_response("rgb:c/c/c")
+    assert f.0
+    assert f.1 == rgb(204, 204, 204)
+}
+
+test "style_span and span_pad emit herdr build_sgr shapes" {
+    let s = style_span(rgb(1, 2, 3), 0, 0)
+    assert s == "\x1b[0;38;2;1;2;3;49m"
+    let b = style_span(rgb(1, 2, 3), rgb(4, 5, 6), client.ansi.MOD_BOLD)
+    assert b == "\x1b[0;1;38;2;1;2;3;48;2;4;5;6m"
+    let r = style_span(0, 0, 0)
+    assert r == "\x1b[0;39;49m"
+    let pad = span_pad(rgb(1, 2, 3), 0, 2)
+    assert pad == "\x1b[0;38;2;1;2;3;49m  "
+    let pad0 = span_pad(rgb(1, 2, 3), 0, 0)
+    assert pad0 == "\x1b[0;38;2;1;2;3;49m"
+}
+
+
+

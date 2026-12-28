@@ -45,3 +45,9 @@ cd harness && ~/.blood/bin/blood build && ~/.blood/bin/blood build harness.rende
 
 - herdr parity reference: `.refs/herdr-src` @ `2ecf19a92fc3a7fff75b6ce3655ef04f4625ec01` (gitignored clone of herdrdev/herdr 0.9.5)
 - Original client patch baseline: `~/config/configs/herdr/client.patch` (agent-sidebar features venule must parity)
+
+## License
+
+Apache-2.0 — see [LICENSE](LICENSE).
+
+Venule is a client-side port of the [herdr](https://github.com/herdrdev/herdr) terminal client (Apache-2.0), rewritten in the [Blood](https://blood-lang.org) language (MIT). It replaces only the herdr TUI; the herdr server is unchanged. Not affiliated with or endorsed by the herdr project.

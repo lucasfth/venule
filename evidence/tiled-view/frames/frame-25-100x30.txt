@@ -1,0 +1,30 @@
+┌─ venule · COPY · w9:p43 ─────────────────────────────────────────────────────────────────────────┐
+│  on Gimle and determine if it/native Hermes                                                      │
+│  expose notice-binding read/activate/revoke                                                      │
+│  (4bf7d012-b072-4e09-b8b9-2c7a182cc59a)                                                          │
+│  ○ Read W123 candidate patches + qualification                                                   │
+│  docs; identify the notice-binding activation                                                    │
+│  gap precisely                                                                                   │
+│  (26d9cf73-0797-4d34-8ce7-54c6ec68a603)                                                          │
+│  ○ Find current W123 tracking card + any                                                         │
+│  active writer to coordinate single-writer                                                       │
+│  before editing                                                                                  │
+│  (a24d6be6-0206-405c-9f6f-464abfac2100)                                                          │
+│  ○ Design smallest supported runtime change                                                      │
+│  (default-deny, scoped to supervisor                                                             │
+│  14ae01f53087 + owning Bot Chat, commit-time                                                     │
+│  enforcement, auditable revocation)                                                              │
+│  (49726d0e-df2e-4f08-9436-6ee16a51dfc5)                                                          │
+│  ○ Prove on isolated agent-backed supervisor:                                                    │
+│  one notice after reload; none after                                                             │
+│  revoke/hold/stale/wrong-chat                                                                    │
+│  (80182945-f5f9-4d51-b233-e522d79058f6)                                                          │
+│  ○ Return exact revision +                                                                       │
+│  activate/status/rollback commands; flag                                                         │
+│  native consent / gateway restart gate if                                                        │
+│  needed                                                                                          │
+│  (cecda6ad-00fc-4815-bd48-c4e54fcefee8)                                                          │
+│ [0;38;2;203;166;247;49m╭─ [0;1;38;2;203;166;247;49mFROM[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mLOKI:[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mFIX[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mTHE[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mW123[0;38;2;203;166;247;49m [0;1;38;2;203;166;247;49mBLOCKER-NOTIC[0;1;38;2;198;167;247;49mE[0;38;2;194;168;247;49m [0;1;38;2;189;169;248;49mA[0;1;38;2;184;170;248;49mC[0;1;38;2;179;171;248;49m…[0;38;2;175;172;248;49m [0;38;2;170;173;249;49m╮[0m                                                  │
+│ [0;38;2;187;170;248;49m│[0;7;39;49m [0m                                            [0;38;2;154;177;249;49m│[0m                                                  │
+│▸[0;7;38;2;170;173;249;49m╰[0;38;2;170;173;249;49m  ▏ Mimer Swift Qwen4 35B… 52% ctx · me[0;38;2;165;174;249;49md[0;38;2;161;175;249;49mi[0;38;2;156;176;249;49mu[0;38;2;151;177;249;49mm[0;38;2;146;178;250;49m [0;38;2;142;179;250;49m [0;38;2;137;180;250;49m╯[0m                                                  │
+└─ [COPY] r1000/1000 · copy mode — /? search n/N q:exit · q:exit esc:back v:vis V:line y:copy ─────┘

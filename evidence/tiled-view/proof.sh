@@ -25,6 +25,14 @@
 # Preservation (the rule): pane.list 8=8 before/after, identical pane_id
 # sets, focus preserved, zero scratch leaks, server never restarted (pid).
 #
+# Zoom parity (drift guard): herdr renders a ZOOMED tab as the focused pane
+# ALONE over the whole surface (herdr-src ui/panes.rs
+# compute_pane_infos_for_tab `if tab.zoomed`; ui/tab_surface.rs:66-74 drops
+# the splits) — a zoomed tab legitimately tiles ONE pane, so the multi-pane
+# headline check needs the tab unzoomed. The proof reads the live zoom state
+# from `herdr pane layout`, unzooms if set, and restores it before the
+# post-run inventory (the zoom state is then a preservation check too).
+#
 # Usage: bash evidence/tiled-view/proof.sh   (run from the repo root)
 # ---------------------------------------------------------------------------
 set -uo pipefail
@@ -91,6 +99,20 @@ SRV_PID_BEFORE=$(printf '%s' "$SERVER_BEFORE" | awk '{print $1}')
 log "  panes=$N_BEFORE focus=$FOCUS_BEFORE ($FOCUS_LR/$FOCUS_TB) server_pid=$SRV_PID_BEFORE"
 log "  demo click=$DEMO_LR/$DEMO_TB  restore click=$FOCUS_LR/$FOCUS_TB"
 
+# --- 1b. zoom parity: a zoomed tab renders the focused pane alone ---------
+ZOOMED_BEFORE=$(printf '%s' "$LAYOUT_BEFORE" | grep -o '"zoomed":[a-z]*' | head -1 | cut -d: -f2)
+UNZOOMED=0
+log "  tab zoomed=$ZOOMED_BEFORE"
+if [ "$ZOOMED_BEFORE" = "true" ]; then
+  ZOUT=$(herdr pane zoom "$FOCUS_BEFORE" --off 2>/dev/null)
+  case "$ZOUT" in
+    *'"zoomed":false'*) UNZOOMED=1
+      log "  unzoomed (herdr renders a zoomed tab as the focused pane alone —"
+      log "  ui/panes.rs compute_pane_infos_for_tab; restored before section 5)" ;;
+    *) log "  WARN — pane zoom --off unconfirmed: $(printf '%s' "$ZOUT" | head -c 160)" ;;
+  esac
+fi
+
 # --- 2. the PTY proof run (Blood harness) ------------------------------------
 log ""
 log "--- PTY proof run (harness/pty_harness) ---"
@@ -144,6 +166,16 @@ STATUS=$(cat "$FRAMES"/frame-*.txt 2>/dev/null | grep -oE 'working|blocked|idle|
 log "  Huginn raven (U+EDEA) frames: $ICON_HUGINN · status labels seen: $STATUS"
 chk "$([ "$ICON_HUGINN" -ge 1 ] && echo 1 || echo 0)" "agent icons render (P3a)"
 
+# Restore the pre-run tab zoom (if section 1b unzoomed) BEFORE the post-run
+# inventory, so preservation compares against the state the proof found.
+if [ "$UNZOOMED" = "1" ]; then
+  ZOUT=$(herdr pane zoom "$FOCUS_BEFORE" --on 2>/dev/null)
+  case "$ZOUT" in
+    *'"zoomed":true'*)  log "  restored the pre-run tab zoom (on)" ;;
+    *) log "  WARN — pane zoom --on unconfirmed: $(printf '%s' "$ZOUT" | head -c 160)" ;;
+  esac
+fi
+
 # --- 5. post-run inventory + preservation ------------------------------------
 log ""
 log "--- post-run inventory + preservation ---"
@@ -163,6 +195,8 @@ chk "$([ "$FOCUS_BEFORE" = "$FOCUS_AFTER" ] && echo 1 || echo 0)" "focus preserv
 chk "$([ "$SRV_PID_BEFORE" = "$SRV_PID_AFTER" ] && echo 1 || echo 0)" "server never restarted (pid $SRV_PID_BEFORE -> $SRV_PID_AFTER)"
 # zero scratch leaks: the proof creates no tabs; the panel set is unchanged.
 chk "$([ "$PANES_BEFORE" = "$PANES_AFTER" ] && echo 1 || echo 0)" "zero scratch leaks (no panes added/removed)"
+ZOOMED_AFTER=$(printf '%s' "$LAYOUT_AFTER" | grep -o '"zoomed":[a-z]*' | head -1 | cut -d: -f2)
+chk "$([ "$ZOOMED_BEFORE" = "$ZOOMED_AFTER" ] && echo 1 || echo 0)" "tab zoom state preserved ($ZOOMED_BEFORE -> $ZOOMED_AFTER)"
 
 # --- 6. verdict ---------------------------------------------------------------
 log ""

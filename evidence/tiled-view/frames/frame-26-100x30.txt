@@ -1,0 +1,30 @@
+┌─ venule · COPY · w9:p43 ─────────────────────────────────────────────────────────────────────────┐
+│  [0;3;38;2;150;160;164;49mhave [0;38;2;166;227;161;49msrc/gateway[0;3;38;2;150;160;164;49m or                           [0m                                                  │
+│  [0;38;2;166;227;161;49msrc/persistence/sqlite/conversation/_store/de [0m                                                  │
+│  [0;38;2;166;227;161;49mtached_results.py[0;3;38;2;150;160;164;49m at the expected paths. Wait [0m                                                  │
+│  [0;3;38;2;150;160;164;49m— but earlier [0;38;2;166;227;161;49mgrep -rln "w123" "$PAY/src"[0;3;38;2;150;160;164;49m ran [0m                                                  │
+│  [0;3;38;2;150;160;164;49mwithout errors (returned nothing but didn't   [0m                                                  │
+│  [0;3;38;2;150;160;164;49merror out). Let me reconsider — maybe the     [0m                                                  │
+│  [0;3;38;2;150;160;164;49mpayload's layout is different. Let me check   [0m                                                  │
+│  [0;3;38;2;150;160;164;49mwhat's actually in [0;38;2;166;227;161;49m$PAY/src[0;3;38;2;150;160;164;49m.[0m                                                                    │
+│                                                                                                  │
+│  [0;3;38;2;150;160;164;49mHmm, wait. Actually, the P20 patch references [0m                                                  │
+│  [0;3;38;2;150;160;164;49m                                              [0m                                                  │
+│  [0;38;2;166;227;161;49msrc/persistence/sqlite/conversation/_store/de [0m                                                  │
+│  [0;38;2;166;227;161;49mtached_results.py[0;3;38;2;150;160;164;49m. But the installed payload  [0m                                                  │
+│  [0;3;38;2;150;160;164;49mdoesn't have that path. So the patch's base   [0m                                                  │
+│  [0;3;38;2;150;160;164;49misn't the installed payload's layout. This    [0m                                                  │
+│  [0;3;38;2;150;160;164;49mmeans the W123 candidate is being developed   [0m                                                  │
+│  [0;3;38;2;150;160;164;49magainst a different hermes-agent source tree  [0m                                                  │
+│  [0;3;38;2;150;160;164;49m(a git checkout with the full [0;38;2;166;227;161;49msrc/[0;3;38;2;150;160;164;49m layout),   [0m                                                  │
+│  [0;3;38;2;150;160;164;49mnot the installed payload.[0m                                                                      │
+│                                                                                                  │
+│  [0;3;38;2;150;160;164;49mWait, but the installed payload should also   [0m                                                  │
+│  [0;3;38;2;150;160;164;49mhave a [0;38;2;166;227;161;49msrc/[0;3;38;2;150;160;164;49m tree. Let me check. Actually, [0;38;2;166;227;161;49mls  [0m                                                  │
+│  [0;38;2;166;227;161;49m-d "$PAY/src/gateway"[0;3;38;2;150;160;164;49m returned "No such file  [0m                                                  │
+│  [0;3;38;2;150;160;164;49mor directory". So [0;38;2;166;227;161;49m$PAY/src/gateway[0;3;38;2;150;160;164;49m doesn't    [0m                                                  │
+│  [0;3;38;2;150;160;164;49mexist. Let me check what [0;38;2;166;227;161;49m$PAY/src[0;3;38;2;150;160;164;49m contains.   [0m                                                  │
+│  [0;3;38;2;150;160;164;49mMaybe the payload's layout is flatter (e.g.,  [0m                                                  │
+│  [0;38;2;166;227;161;49m$PAY/hermes_cli/[0;3;38;2;150;160;164;49m, [0;38;2;166;227;161;49m$PAY/gateway/[0;3;38;2;150;160;164;49m, etc.,        [0m                                                  │
+│▸[0;7;39;49m [0;3;38;2;150;160;164;49mwithout the [0;38;2;166;227;161;49msrc/[0;3;38;2;150;160;164;49m prefix).[0m                                                                       │
+└─ [COPY] r1000/1000 · copy mode — /? search n/N q:exit · q:exit esc:back v:vis V:line y:copy ─────┘

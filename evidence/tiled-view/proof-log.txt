@@ -3,32 +3,37 @@ repo: /Users/lucasfreytorreshanson/Desktop/code/venule
 host grid: 100x30 (client declares a 100x29 pane surface)
 
 --- pre-run inventory ---
-  panes=8 focus=w9:p47 (right/bottom) server_pid=1672
-  demo click=left/top  restore click=right/bottom
+  panes=8 focus=w9:p43 (right/top) server_pid=1716
+  demo click=left/bottom  restore click=right/top
+  tab zoomed=true
+  unzoomed (herdr renders a zoomed tab as the focused pane alone —
+  ui/panes.rs compute_pane_infos_for_tab; restored before section 5)
 
 --- PTY proof run (harness/pty_harness) ---
   harness exit=0
   ok   — pty_harness exited 0 (client quit cleanly)
 
 --- frame replay (harness/render_capture) ---
-  frames captured: 14
+  frames captured: 47
   ok   — at least 3 distinct frames replayed
 
 --- frame content checks ---
-  tiled multi-pane frames (tab bar + >=2 pane borders): 9
+  tiled multi-pane frames (tab bar + >=2 pane borders): 37
   ok   — tiled multi-pane desktop captured
   ok   — sidebar view captured (P3a agents) (1 frames)
-  ok   — copy-mode view captured (P6b) (1 frames)
-  ok   — click-to-focus note captured (P6h layout click) (4 frames)
-  Huginn raven (U+EDEA) frames: 10 · status labels seen: done,idle,stale,unknown,working,
+  ok   — copy-mode view captured (P6b) (5 frames)
+  ok   — click-to-focus note captured (P6h layout click) (13 frames)
+  Huginn raven (U+EDEA) frames: 3 · status labels seen: done,idle,stale,unknown,working,
   ok   — agent icons render (P3a)
+  restored the pre-run tab zoom (on)
 
 --- post-run inventory + preservation ---
-  panes=8 focus=w9:p47 server_pid=1672
+  panes=8 focus=w9:p43 server_pid=1716
   ok   — pane count 8=8 (8 -> 8)
   ok   — identical pane_id sets
-  ok   — focus preserved (w9:p47 -> w9:p47)
-  ok   — server never restarted (pid 1672 -> 1672)
+  ok   — focus preserved (w9:p43 -> w9:p43)
+  ok   — server never restarted (pid 1716 -> 1716)
   ok   — zero scratch leaks (no panes added/removed)
+  ok   — tab zoom state preserved (true -> true)
 
 RESULT: PASS — all checks green; the tiled desktop view renders all panes of the active workspace simultaneously.

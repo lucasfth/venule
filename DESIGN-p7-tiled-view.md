@@ -213,6 +213,22 @@ prefix+d (quit). Frames replayed via `harness/render_capture --colors=1`.
   preserves whatever the current focus is), server pid 1672 unchanged
   (never restarted), zero scratch leaks.
 
+**Zoom-awareness (2026-12-28 drift incident).** The post-merge smoke of the
+headline check failed with ONE pane rendered — a server-state drift, not a
+client regression: the live tab w9:t1 had drifted to `zoomed=true` (the tab
+bar showed the " Z" suffix), and herdr renders a zoomed tab as the focused
+pane ALONE over the whole surface (§1: "with it zoomed, a single full-bleed
+pane" — `ui/panes.rs compute_pane_infos_for_tab`, `ui/tab_surface.rs:66-74`
+drop the splits). The client faithfully blitted the server's one-pane
+surface. proof.sh is now zoom-aware: section 1b reads `"zoomed"` from
+`herdr pane layout`, unzooms the focused pane when set (`herdr pane zoom
+<pane> --off`, confirmed via the response), and restores the pre-run zoom
+(`--on`) before the post-run inventory; the zoom state is itself a
+preservation check (before == after). Verified both ways against the live
+server: unzoomed pre-run → PASS (36 tiled frames); zoomed pre-run →
+unzoom → PASS (37 tiled frames) → zoom restored (true → true), focus
+w9:p43 held, 8=8 panes, pid 1716.
+
 A bounds bug was found and fixed by the proof: `split_hit_at` looped over
 `surface.panes.len()` while indexing `surface.splits[i]` — the live 4-pane /
 3-split shape trapped at i=3. Fixed to loop over `splits.len()`; the hit-test

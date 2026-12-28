@@ -116,10 +116,10 @@ config-reload wiring and the help/settings chrome so venule reaches the
     `ui.confirm_close`, default true); tab close confirms when it is the last
     tab of its workspace; pane close when it is the last pane of the last
     tab. y/enter dispatches, n/esc cancels (herdr's accept/cancel parity).
-  - Navigate mode: a SCOPED client-side preview (the workspace list + the
-    previewed workspace's active-tab panes); enter commits via
-    workspace.focus + pane.focus; esc/prefix cancel; digits switch workspace;
-    the navigate registry moves the preview; tab/shift+tab cycle panes.
+  - Navigate mode: composed workspace preview beside the tiled desktop; workspace
+    and pane preview moves update server focus live. Enter accepts; esc/prefix
+    cancels; digits 1-9 switch workspace; the configured navigate registry
+    drives workspace/pane movement.
   - Workspace-scoped next/prev: WorkspaceFocus over the workspace list
     (wrapping) — herdr `actions.rs:944-966` parity.
   - `last_pane` tracks `previous_pane_id` from the snapshot focus changes
@@ -129,17 +129,17 @@ config-reload wiring and the help/settings chrome so venule reaches the
   - Help lists the effective table (prefix+label — field); settings shows the
     theme picker (selection recorded; full theming is P9) + indicator/sound/
     toast toggles + the plugin.list integrations.
-  - The overlay render branches replace the grid while active (the
-    picker/copy contract); the P7 tiled desktop, P3a sidebar, P6a-h views
-    compose unchanged.
+  - Navigate mode composes a sidebar-width preview with the existing tiled
+    desktop, instead of replacing the frame. The navigation registry remains
+    config-faithful; live preview focus uses workspace.focus/pane.focus.
 
 ## 3. Divergences from herdr (documented, deliberate)
 
-1. **Navigate mode is a scoped preview.** herdr floats the workspace-preview
-   surface beside the tiled desktop and moves the SERVER focus live during
-   the preview; venule renders a full-view list and commits on Enter
-   (workspace.focus + pane.focus). The audit sanctions "a scoped lighter
-   version"; the key registry is config-faithful.
+1. **Navigate target revalidation is narrower than herdr.** Herdr guards a
+   preview against endpoint identity and target validity (workspace_navigation.rs:
+   78-97), then routes focus via focus_or_activate (166-200). Venule's local
+   API path has current IDs/snapshots but does not expose endpoint status or
+   snapshot generation, so it cannot reproduce that stale-target guard.
 2. **The confirm dialog is a centered bordered box**, not herdr's popup
    chrome; the target re-validation against a live snapshot (herdr
    `accept_close_confirmation`) is approximated by the dialog's short life.
@@ -195,7 +195,9 @@ ok.
   toasts (the settings toggles precede the behaviors).
 - **P6i/P9**: the persistent sidebar column (P7 §3.6) and sidebar token
   fidelity — noted in the P7 residuals, still open.
-- The navigate preview does not move the server focus live (§3.1).
+- Navigate preview focus is live. Venule cannot fully reproduce herdr's
+  endpoint/status/generation validity guard because its local API snapshot
+  carries no equivalent ownership/generation state.
 - No herdr-style target re-validation in the confirm dialog (§3.2).
 - `open_notification_target`, worktree overlays, remote machines — P6i/P10
   (out of P8 scope per the audit §4).

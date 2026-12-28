@@ -1,0 +1,9 @@
+# Workspace navigation PTY evidence
+
+Trigger resolved in `client/config.blood` default key table and `configs/herdr/config.toml`: prefix is Ctrl+B; `workspace_picker = prefix+w`. Exact trigger is Ctrl+B then `w`. In Navigate mode, digits `1`..`9` preview/switch workspace; Enter accepts; Esc cancels.
+
+`proof.sh` schedules Ctrl+B+w, digit 1, Enter, then Ctrl+B+w, digit 1, Esc. Capture files are under `frames/`; frames 13–19 (74x30) show `NAVIGATE` in a bounded column adjacent to the existing desktop/panes, proving composed rather than full-screen replacement. Note: this actual narrower capture came after PTY changed terminal size from 100 to 74 columns; desktop and pane content remains visible alongside the navigation column. Frame 22 shows workspace 1 (EcoRay), while the preceding Navigate session was workspace 2 (Personal), consistent with digit preview. Frame 20 reports `focused workspace w6`, proving Enter acceptance. Frames 20–30 show workspace 1 after the second run; Esc exits Navigate, but this was also preceded by the accepted first-run workspace change, so the isolated cancel semantics cannot be inferred solely from later workspace state.
+
+Preservation baseline (`*-before.json`): pane IDs w6:p1,pB,pE,pG and w9:p120,p12Y,p12Z,p131; workspaces w6,w9; focused pane w9:p12Z; zoomed false; focused workspace w9. PTY run changed live focus to w6 (Enter is intentionally a live accept). Afterward the workspace was restored to w9, but available `herdr pane focus` CLI only supports directional neighbors and could not restore w9:p12Z exactly; final focus ended at w9:p12Y. Pane set unchanged. This focus preservation criterion is not fully met; do not treat as parity proof of restoration. No panes were created/closed/resized and herdr was not restarted.
+
+Validation: `cd client && ~/.blood/bin/blood test` => 205 passed, 0 failed.

@@ -27,10 +27,9 @@ namespace client.overlays
 //     (last pane of the last tab) — overlay_input.rs:997-1123. Accept pushes
 //     the close method; cancel drops the overlay.
 //
-// The overlay contract is the picker/copy one: a full-view rows x cols frame
-// replacing the grid while active, every row exactly `cols` visible
-// codepoints wide, CRLF-separated (the P2 invariant). Basic SGR chrome —
-// the theme palette is P9/UG6.
+// Navigate is a compact sidebar surface composed beside the desktop; it must not
+// replace the rows x cols client frame. The other utility overlays retain their
+// existing full-view contract.
 // ---------------------------------------------------------------------------
 
 // --- Navigate mode (workspace preview + pane preview) ------------------------
@@ -45,12 +44,8 @@ pub struct NavigateInput {
     pub hint: str
 }
 
-// The workspace rows as rendered lines (hit-free — Navigate mode is key-only
-// in venule). The previewed workspace carries a reverse-videoed row; its
-// panes are listed beneath with the pane preview reverse-videoed. herdr's
-// preview shows workspace + pane rows in the sidebar surface; the content
-// parity is the workspace list, the pane list of the preview, and the
-// focused marker.
+// The workspace preview is rendered in a bounded sidebar column while the
+// tiled desktop remains visible. The server focus is updated by navigation.
 pub fn navigate_lines(input: NavigateInput, inner: u64) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for w in 0..input.workspaces.len() {
@@ -90,19 +85,17 @@ pub fn navigate_frame(rows: u64, cols: u64, input: NavigateInput) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 { return client.render.cell(input.hint, cols, " ") }
     let body: Vec<str> = Vec.new()
-    body.push(client.render.border_row("┌", "┐", "venule · navigate", cols))
-    if rows >= 3 {
-        let inner = if cols >= 4 { cols - 3 } else { 0 }
-        let lines = navigate_lines(input, inner)
-        let item_rows = rows - 2
-        for i in 0..item_rows {
-            let row = ""
-            if cols >= 4 { row.push("│ ") }
-            if i < lines.len() { row.push(lines[i]) }
-            else { row.push(std.text.repeat(" ", inner)) }
-            if cols >= 4 { row.push("│") }
-            body.push(row)
-        }
+    let title = client.render.border_row("┌", "┐", "navigate", cols)
+    body.push(title)
+    let inner = if cols >= 4 { cols - 3 } else { 0 }
+    let lines = navigate_lines(input, inner)
+    let item_rows = if rows > 2 { rows - 2 } else { 0 }
+    for i in 0..item_rows {
+        let row = ""
+        if cols >= 4 { row.push("│ ") }
+        if i < lines.len() { row.push(lines[i]) } else { row.push(std.text.repeat(" ", inner)) }
+        if cols >= 4 { row.push("│") }
+        body.push(row)
     }
     body.push(client.render.border_row("└", "┘", client.render.cell(input.hint, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
     std.text.join(body, "\r\n")

@@ -1025,3 +1025,435 @@ test "ui mouse accessors honor [ui] overrides and fall back to herdr defaults" {
         assert ui_mouse_scroll_lines(cfg4) == 3
     }
 }
+
+// --- P9 (UG6/UG7/UG13): the theme + host-integration config reads -----------
+
+// herdr's ThemeConfig (config/theme.rs:55-67): name (theme_name above,
+// default catppuccin), auto_switch, dark_name, light_name, custom token
+// overrides. "" = unset.
+pub fn theme_auto_switch(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "theme.auto_switch", false)
+}
+
+pub fn theme_dark_name(cfg: ParsedConfig) -> str {
+    get_str(cfg, "theme.dark_name", "")
+}
+
+pub fn theme_light_name(cfg: ParsedConfig) -> str {
+    get_str(cfg, "theme.light_name", "")
+}
+
+// [theme.custom] token overrides (herdr theme.rs:104-137) — "" = unset.
+// The light/dark sub-modes (auto_switch per-appearance overrides) carry the
+// same 19 tokens.
+pub fn theme_custom(cfg: ParsedConfig) -> client.theme.CustomThemeColors {
+    let c = client.theme.empty_custom()
+    c.accent = get_str(cfg, "theme.custom.accent", "")
+    c.panel_bg = get_str(cfg, "theme.custom.panel_bg", "")
+    c.sidebar_bg = get_str(cfg, "theme.custom.sidebar_bg", "")
+    c.active_row_bg = get_str(cfg, "theme.custom.active_row_bg", "")
+    c.selection_bg = get_str(cfg, "theme.custom.selection_bg", "")
+    c.surface0 = get_str(cfg, "theme.custom.surface0", "")
+    c.surface1 = get_str(cfg, "theme.custom.surface1", "")
+    c.surface_dim = get_str(cfg, "theme.custom.surface_dim", "")
+    c.overlay0 = get_str(cfg, "theme.custom.overlay0", "")
+    c.overlay1 = get_str(cfg, "theme.custom.overlay1", "")
+    c.text = get_str(cfg, "theme.custom.text", "")
+    c.subtext0 = get_str(cfg, "theme.custom.subtext0", "")
+    c.mauve = get_str(cfg, "theme.custom.mauve", "")
+    c.green = get_str(cfg, "theme.custom.green", "")
+    c.yellow = get_str(cfg, "theme.custom.yellow", "")
+    c.red = get_str(cfg, "theme.custom.red", "")
+    c.blue = get_str(cfg, "theme.custom.blue", "")
+    c.teal = get_str(cfg, "theme.custom.teal", "")
+    c.peach = get_str(cfg, "theme.custom.peach", "")
+    c.light.accent = get_str(cfg, "theme.custom.light.accent", "")
+    c.light.panel_bg = get_str(cfg, "theme.custom.light.panel_bg", "")
+    c.light.sidebar_bg = get_str(cfg, "theme.custom.light.sidebar_bg", "")
+    c.light.active_row_bg = get_str(cfg, "theme.custom.light.active_row_bg", "")
+    c.light.selection_bg = get_str(cfg, "theme.custom.light.selection_bg", "")
+    c.light.surface0 = get_str(cfg, "theme.custom.light.surface0", "")
+    c.light.surface1 = get_str(cfg, "theme.custom.light.surface1", "")
+    c.light.surface_dim = get_str(cfg, "theme.custom.light.surface_dim", "")
+    c.light.overlay0 = get_str(cfg, "theme.custom.light.overlay0", "")
+    c.light.overlay1 = get_str(cfg, "theme.custom.light.overlay1", "")
+    c.light.text = get_str(cfg, "theme.custom.light.text", "")
+    c.light.subtext0 = get_str(cfg, "theme.custom.light.subtext0", "")
+    c.light.mauve = get_str(cfg, "theme.custom.light.mauve", "")
+    c.light.green = get_str(cfg, "theme.custom.light.green", "")
+    c.light.yellow = get_str(cfg, "theme.custom.light.yellow", "")
+    c.light.red = get_str(cfg, "theme.custom.light.red", "")
+    c.light.blue = get_str(cfg, "theme.custom.light.blue", "")
+    c.light.teal = get_str(cfg, "theme.custom.light.teal", "")
+    c.light.peach = get_str(cfg, "theme.custom.light.peach", "")
+    c.dark.accent = get_str(cfg, "theme.custom.dark.accent", "")
+    c.dark.panel_bg = get_str(cfg, "theme.custom.dark.panel_bg", "")
+    c.dark.sidebar_bg = get_str(cfg, "theme.custom.dark.sidebar_bg", "")
+    c.dark.active_row_bg = get_str(cfg, "theme.custom.dark.active_row_bg", "")
+    c.dark.selection_bg = get_str(cfg, "theme.custom.dark.selection_bg", "")
+    c.dark.surface0 = get_str(cfg, "theme.custom.dark.surface0", "")
+    c.dark.surface1 = get_str(cfg, "theme.custom.dark.surface1", "")
+    c.dark.surface_dim = get_str(cfg, "theme.custom.dark.surface_dim", "")
+    c.dark.overlay0 = get_str(cfg, "theme.custom.dark.overlay0", "")
+    c.dark.overlay1 = get_str(cfg, "theme.custom.dark.overlay1", "")
+    c.dark.text = get_str(cfg, "theme.custom.dark.text", "")
+    c.dark.subtext0 = get_str(cfg, "theme.custom.dark.subtext0", "")
+    c.dark.mauve = get_str(cfg, "theme.custom.dark.mauve", "")
+    c.dark.green = get_str(cfg, "theme.custom.dark.green", "")
+    c.dark.yellow = get_str(cfg, "theme.custom.dark.yellow", "")
+    c.dark.red = get_str(cfg, "theme.custom.dark.red", "")
+    c.dark.blue = get_str(cfg, "theme.custom.dark.blue", "")
+    c.dark.teal = get_str(cfg, "theme.custom.dark.teal", "")
+    c.dark.peach = get_str(cfg, "theme.custom.dark.peach", "")
+    c
+}
+
+// The resolved theme runtime (herdr's theme_runtime_config +
+// client_theme_runtime_from_config, app/mod.rs:264-354).
+pub fn theme_runtime(cfg: ParsedConfig) -> client.theme.ThemeRuntime {
+    client.theme.runtime_from_values(
+        theme_name(cfg),
+        theme_dark_name(cfg),
+        theme_light_name(cfg),
+        theme_auto_switch(cfg),
+        theme_custom(cfg),
+        ui_accent(cfg)
+    )
+}
+
+// ui.accent — the legacy accent override (herdr model.rs:1005-1015; default
+// "cyan" = inactive).
+pub fn ui_accent(cfg: ParsedConfig) -> str {
+    get_str(cfg, "ui.accent", "cyan")
+}
+
+// --- P9 (UG7): host-integration config reads --------------------------------
+
+// ui.status_indicators — "dots" | "symbols" (herdr model.rs:111-126; default
+// dots). venule's sidebar status-icon style switch.
+pub fn ui_status_indicators(cfg: ParsedConfig) -> str {
+    get_str(cfg, "ui.status_indicators", "dots")
+}
+
+// ui.sound.enabled — default true (herdr config/sound.rs:154-164).
+pub fn ui_sound_enabled(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "ui.sound.enabled", true)
+}
+
+// ui.toast.delivery — herdr's ToastDelivery (model.rs:64-69; serde
+// "off"|"herdr"|"terminal"|"system"; DEFAULT Off, model.rs:1249-1252).
+// venule's internal vocabulary is "off"|"tui"|"off"-only: "herdr" maps to
+// "tui" (the in-client card), "terminal" maps to "tui" (venule has no OSC
+// 9/99 backend — P6i scoped it out; documented divergence). "" = unset.
+pub fn ui_toast_delivery(cfg: ParsedConfig) -> str {
+    get_str(cfg, "ui.toast.delivery", "")
+}
+
+// Map a herdr toast-delivery config value to venule's vocabulary.
+pub fn toast_delivery_venule(delivery: str) -> str {
+    if delivery == "system" { return "system" }
+    if delivery == "off" { return "off" }
+    if delivery == "herdr" || delivery == "terminal" { return "tui" }
+    "off"
+}
+
+// ui.redraw_on_focus_gained — default true (herdr model.rs:963-964).
+pub fn ui_redraw_on_focus_gained(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "ui.redraw_on_focus_gained", true)
+}
+
+// ui.host_cursor — "auto" | "native" | "drawn" (herdr model.rs:127-135;
+// default auto; macOS auto = hidden, platform/macos.rs:184-186).
+pub fn ui_host_cursor(cfg: ParsedConfig) -> str {
+    get_str(cfg, "ui.host_cursor", "auto")
+}
+
+// --- P9 (UG13): herdr's config.toml write helpers ---------------------------
+
+// Ports of herdr's settings-overlay save path: save_settings_edit ->
+// write_edit(ConfigEdit) -> update_file_at (src/config/write.rs:49-77) ->
+// ConfigEdit::apply (write.rs:21-46), built on upsert_section_value /
+// upsert_section_bool / remove_section_key (src/config/io.rs:571-635).
+// Semantics verbatim: section header = trimmed exact "[section]"; a key
+// line = trimmed starts_with "key " or "key="; matches inside the section
+// are replaced in place; with no match the assignment is appended at the
+// section end (before the next header, or at EOF); a missing section is
+// appended with a blank-line separator. Join "\n" + trailing "\n" (Rust
+// lines()/join semantics — a CRLF file normalizes to LF, as in herdr).
+
+pub fn upsert_section_value(content: str, section: str, key: str, value: str) -> str {
+    let header = "[${section}]"
+    let assignment = "${key} = ${value}"
+    let key_sp = "${key} "
+    let key_eq = "${key}="
+    let lines = content.lines()
+    let nlines = lines.len()
+    let result: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let found_section = false
+    let inserted = false
+    while i < nlines {
+        let line = lines[i]
+        let trimmed = line.trim()
+        if trimmed == header {
+            found_section = true
+            result.push(line.clone())
+            i = i + 1
+            while i < nlines {
+                let current = lines[i]
+                let ct = current.trim()
+                if ct.starts_with("[") && ct.ends_with("]") {
+                    if !inserted {
+                        result.push(assignment.clone())
+                        inserted = true
+                    }
+                    break
+                }
+                if ct.starts_with(key_sp) || ct.starts_with(key_eq) {
+                    result.push(assignment.clone())
+                    inserted = true
+                } else {
+                    result.push(current.clone())
+                }
+                i = i + 1
+            }
+            continue
+        }
+        result.push(line.clone())
+        i = i + 1
+    }
+    if !found_section {
+        if result.len() > 0 {
+            let last_line = result[result.len() - 1]
+            if !last_line.trim().is_empty() { result.push("") }
+        }
+        result.push(header)
+        result.push(assignment)
+    } else if !inserted {
+        result.push(assignment)
+    }
+    let out = std.text.join(result, "\n")
+    out.push("\n")
+    out
+}
+
+pub fn upsert_section_bool(content: str, section: str, key: str, value: bool) -> str {
+    let v = if value { "true" } else { "false" }
+    upsert_section_value(content, section, key, v)
+}
+
+// herdr's remove_section_key (io.rs:606-635): drop the key lines inside the
+// exact "[section]" header; everything else stands.
+pub fn remove_section_key(content: str, section: str, key: str) -> str {
+    let header = "[${section}]"
+    let key_sp = "${key} "
+    let key_eq = "${key}="
+    let lines = content.lines()
+    let nlines = lines.len()
+    let result: Vec<str> = Vec.new()
+    let i: u64 = 0
+    let in_section = false
+    while i < nlines {
+        let line = lines[i]
+        let trimmed = line.trim()
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            in_section = trimmed == header
+            result.push(line.clone())
+            i = i + 1
+            continue
+        }
+        if in_section && (trimmed.starts_with(key_sp) || trimmed.starts_with(key_eq)) {
+            i = i + 1
+            continue
+        }
+        result.push(line.clone())
+        i = i + 1
+    }
+    let out = std.text.join(result, "\n")
+    out.push("\n")
+    out
+}
+
+// ConfigEdit::Theme (write.rs:22-27): [theme] name = "X" AND auto_switch =
+
+// false (herdr clears auto_switch when a theme is picked in the overlay).
+pub fn apply_theme_edit(content: str, name: str) -> str {
+    let quoted = "\"${name}\""
+    let with_name = upsert_section_value(content, "theme", "name", quoted)
+    upsert_section_bool(with_name, "theme", "auto_switch", false)
+}
+
+// ConfigEdit::StatusIndicators (write.rs:28-33).
+pub fn apply_indicators_edit(content: str, symbols: bool) -> str {
+    let v = if symbols { "\"symbols\"" } else { "\"dots\"" }
+    upsert_section_value(content, "ui", "status_indicators", v)
+}
+
+// ConfigEdit::Sound (write.rs:34-36).
+pub fn apply_sound_edit(content: str, enabled: bool) -> str {
+    upsert_section_bool(content, "ui.sound", "enabled", enabled)
+}
+
+// ConfigEdit::ToastDelivery (write.rs:37-46): ui.toast delivery = "X" plus
+// removal of the retired ui.toast enabled key.
+pub fn apply_toast_edit(content: str, delivery: str) -> str {
+    let quoted = "\"${delivery}\""
+    let with_delivery = upsert_section_value(content, "ui.toast", "delivery", quoted)
+    remove_section_key(with_delivery, "ui.toast", "enabled")
+}
+
+// Persist a config rewrite — herdr's update_file_at is a plain truncate
+// write for config.toml (write.rs:60-75; the temp+rename store() belongs to
+// preferences.rs only). true on success.
+pub fn save_text(path: str, content: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, content)?
+    true
+}
+
+// --- P9 (UG6/UG7/UG13) fixtures ---------------------------------------------
+
+test "theme and ui accessors read herdr's config shape" {
+    provide { std.sys.SystemStdio } {
+        let src = "[theme]\nname = \"dracula\"\nauto_switch = true\ndark_name = \"tokyo-night\"\n\n[theme.custom]\naccent = \"#ff0000\"\ntext = \"reset\"\n\n[theme.custom.light]\ntext = \"#123456\"\n\n[ui]\naccent = \"#00ff00\"\nstatus_indicators = \"symbols\"\nredraw_on_focus_gained = false\nhost_cursor = \"drawn\"\n\n[ui.sound]\nenabled = false\n\n[ui.toast]\ndelivery = \"herdr\"\nenabled = true\n"
+        let cfg = match parse(src) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert theme_name(cfg) == "dracula"
+        assert theme_auto_switch(cfg) == true
+        assert theme_dark_name(cfg) == "tokyo-night"
+        assert theme_light_name(cfg) == ""
+        let custom = theme_custom(cfg)
+        assert custom.accent == "#ff0000"
+        assert custom.text == "reset"
+        assert custom.panel_bg == ""
+        assert custom.light.text == "#123456"
+        assert custom.dark.text == ""
+        assert ui_accent(cfg) == "#00ff00"
+        assert ui_status_indicators(cfg) == "symbols"
+        assert ui_sound_enabled(cfg) == false
+        assert ui_toast_delivery(cfg) == "herdr"
+        assert toast_delivery_venule("herdr") == "tui"
+        assert toast_delivery_venule("terminal") == "tui"
+        assert toast_delivery_venule("system") == "system"
+        assert toast_delivery_venule("off") == "off"
+        assert toast_delivery_venule("") == "off"
+        assert ui_redraw_on_focus_gained(cfg) == false
+        assert ui_host_cursor(cfg) == "drawn"
+        // Defaults when unset (herdr defaults).
+        let empty = match parse("") { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert theme_name(empty) == "catppuccin"
+        assert theme_auto_switch(empty) == false
+        assert ui_accent(empty) == "cyan"
+        assert ui_status_indicators(empty) == "dots"
+        assert ui_sound_enabled(empty) == true
+        assert ui_toast_delivery(empty) == ""
+        assert ui_redraw_on_focus_gained(empty) == true
+        assert ui_host_cursor(empty) == "auto"
+    }
+}
+
+test "theme_runtime wires herdr's runtime-config defaults" {
+    provide { std.sys.SystemStdio } {
+        let src = "[theme]\nname = \"dracula\"\n\n[ui]\naccent = \"#ff0000\"\n"
+        let cfg = match parse(src) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        let rt = theme_runtime(cfg)
+        assert rt.manual_name == "dracula"
+        // Dracula has no light sibling — the pair is (dracula, dracula).
+        assert rt.dark_name == "dracula"
+        assert rt.light_name == "dracula"
+        assert rt.auto_switch == false
+        assert rt.legacy_accent == "#ff0000"
+        // A custom accent suppresses the legacy override (app/mod.rs:280-288).
+        let src2 = "[theme]\nname = \"dracula\"\n\n[theme.custom]\naccent = \"#00ff00\"\n\n[ui]\naccent = \"#ff0000\"\n"
+        let cfg2 = match parse(src2) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        let rt2 = theme_runtime(cfg2)
+        assert rt2.legacy_accent == ""
+        // The catppuccin sibling pair + auto_switch pass through.
+        let src3 = "[theme]\nname = \"catppuccin\"\nauto_switch = true\n"
+        let cfg3 = match parse(src3) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        let rt3 = theme_runtime(cfg3)
+        assert rt3.dark_name == "catppuccin"
+        assert rt3.light_name == "catppuccin-latte"
+        assert rt3.auto_switch == true
+    }
+}
+
+test "upsert_section_value replaces, inserts and creates (herdr io.rs:571-616)" {
+    // Replace in an existing section.
+    let src = "[theme]\nname = \"catppuccin\"\nauto_switch = false\n"
+    let out = upsert_section_value(src, "theme", "name", "\"nord\"")
+    assert out.contains("name = \"nord\"")
+    assert !out.contains("catppuccin")
+    assert out.contains("auto_switch = false")
+    // Insert a missing key at the section end.
+    let out2 = upsert_section_value(src, "theme", "dark_name", "\"tokyo-night\"")
+    assert out2.contains("dark_name = \"tokyo-night\"")
+    assert out2.contains("name = \"catppuccin\"")
+    // Create a missing section (blank-line separator + header + assignment).
+    let out3 = upsert_section_value(src, "ui.sound", "enabled", "false")
+    assert out3.contains("[ui.sound]")
+    assert out3.contains("enabled = false")
+    let lines3 = out3.lines()
+    assert lines3[lines3.len() - 1] == "enabled = false"
+    // The inserted assignment stays INSIDE its section (before the next header).
+    let src2 = "[theme]\nname = \"x\"\n\n[ui]\naccent = \"cyan\"\n"
+    let out4 = upsert_section_value(src2, "theme", "dark_name", "\"y\"")
+    let l4 = out4.lines()
+    let n4 = l4.len()
+    let ui_at: i64 = -1
+    let dn_at: i64 = -1
+    let k: u64 = 0
+    while k < n4 {
+        if l4[k] == "[ui]" { ui_at = k.to_i64() }
+        if l4[k].starts_with("dark_name") { dn_at = k.to_i64() }
+        k = k + 1
+    }
+    assert dn_at >= 0
+    assert ui_at >= 0
+    assert dn_at < ui_at
+}
+
+test "remove_section_key drops the key inside its section only (io.rs:606-635)" {
+    let src = "[ui.toast]\ndelivery = \"system\"\nenabled = true\n\n[ui]\nmouse_capture = false\n"
+    let out = remove_section_key(src, "ui.toast", "enabled")
+    assert !out.contains("enabled")
+    assert out.contains("delivery = \"system\"")
+    assert out.contains("[ui]")
+    assert out.contains("mouse_capture = false")
+    // A missing section is a no-op.
+    let out2 = remove_section_key(src, "ui.nope", "enabled")
+    assert out2.contains("enabled = true")
+}
+
+test "apply edits mirror herdr's ConfigEdit::apply (write.rs:21-46)" {
+    let src = "[theme]\nname = \"nord\"\nauto_switch = true\n"
+    let t = apply_theme_edit(src, "dracula")
+    assert t.contains("name = \"dracula\"")
+    assert t.contains("auto_switch = false")
+    assert !t.contains("auto_switch = true")
+    // Missing sections are created.
+    let t2 = apply_theme_edit("", "nord")
+    assert t2.contains("[theme]")
+    assert t2.contains("name = \"nord\"")
+    assert t2.contains("auto_switch = false")
+    let ind = apply_indicators_edit("[ui]\nstatus_indicators = \"dots\"\n", true)
+    assert ind.contains("status_indicators = \"symbols\"")
+    let snd = apply_sound_edit("[ui.sound]\nenabled = true\n", false)
+    assert snd.contains("enabled = false")
+    let toast = apply_toast_edit("[ui.toast]\nenabled = true\ndelivery = \"system\"\n", "off")
+    assert toast.contains("delivery = \"off\"")
+    assert !toast.contains("enabled")
+}
+
+test "save_text round trips and truncates on rewrite (MemFs)" {
+    provide { std.sys.MemFs } {
+        let ok = save_text("/venule-p9-config.toml", "[theme]\nname = \"nord\"\n")?
+        assert ok
+        let back = std.sys.Fs.read_text("/venule-p9-config.toml")?
+        assert back == "[theme]\nname = \"nord\"\n"
+        let ok2 = save_text("/venule-p9-config.toml", "[theme]\nname = \"nord-2\"\n")?
+        assert ok2
+        let back2 = std.sys.Fs.read_text("/venule-p9-config.toml")?
+        assert back2 == "[theme]\nname = \"nord-2\"\n"
+    }
+}

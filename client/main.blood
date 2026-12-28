@@ -3491,14 +3491,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push(client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols))
                 let _: i64 = client.host.write(out)
             } else if confirm_active {
-                // P8 (UG9): the confirm-close dialog (herdr's ConfirmClose
-                // overlay, state.rs:283 — venule renders a bordered box).
+                // herdr composition.rs:561-582 layers a cleared, bordered popup over the desktop.
                 let msg = "close ${confirm_kind} ${confirm_id}"
                 if !confirm_label.is_empty() { msg.push(" (${confirm_label})") }
                 msg.push("?")
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.overlays.confirm_frame(rows, cols, msg, "y close · n/esc cancel", active_palette))
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let desktop = client.desktop.desktop_frame(rows, cols, din)
+                let panel_cols = if cols > 58 { 58u64 } else { cols }
+                let panel = client.overlays.confirm_frame(3, panel_cols, msg, "y close · n/esc cancel", active_palette)
+                let out = client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols)
                 let _: i64 = client.host.write(out)
             } else if navigate_active {
                 // Render a navigation column beside the live tiled desktop.
@@ -3519,17 +3520,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push(client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop))
                 let _: i64 = client.host.write(out)
             } else if help_active {
-                // Searchable keybind overlay; query filtering is case-insensitive.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.overlays.help_frame(rows, cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette))
+                // Searchable keybind popup over the desktop; herdr composition.rs:561-582.
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let desktop = client.desktop.desktop_frame(rows, cols, din)
+                let panel_rows = if rows > 4 { rows - 4 } else { rows }
+                let panel_cols = if cols > 8 { cols - 8 } else { cols }
+                let panel = client.overlays.help_frame(panel_rows, panel_cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette)
+                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
                 let _: i64 = client.host.write(out)
-                // P8 (UG5): the settings overlay (minimal).
+            } else if settings_active {
+                // P8 (UG5): settings popup layered over the visible desktop.
                 let cur_theme = client.config.theme_name(cfg)
                 let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicator_style: settings_indicator_style.clone(), sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close", palette: active_palette.clone() }
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.overlays.settings_frame(rows, cols, sin))
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let desktop = client.desktop.desktop_frame(rows, cols, din)
+                let panel_rows = if rows > 4 { rows - 4 } else { rows }
+                let panel_cols = if cols > 8 { cols - 8 } else { cols }
+                let panel = client.overlays.settings_frame(panel_rows, panel_cols, sin)
+                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
                 let _: i64 = client.host.write(out)
             } else {
                 // P7: mode_label for the tiled mode bar (herdr's mode

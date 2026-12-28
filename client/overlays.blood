@@ -27,12 +27,30 @@ namespace client.overlays
 //     (last pane of the last tab) — overlay_input.rs:997-1123. Accept pushes
 //     the close method; cancel drops the overlay.
 //
-// Navigate is a compact sidebar surface composed beside the desktop; it must not
-// replace the rows x cols client frame. The other utility overlays retain their
-// existing full-view contract.
+// Navigate is composed beside the desktop. Utility popups layer over it, matching
+// herdr composition.rs:561-582: resolve outer popup geometry, clear the rect,
+// draw the accent-bordered panel on panel_bg, then place contents inside.
+//
 // ---------------------------------------------------------------------------
 
 // --- Navigate mode (workspace preview + pane preview) ------------------------
+// Composite a bounded popup over a full desktop frame. The panel renderer owns
+// its border/background; cursor positioning leaves desktop visible elsewhere.
+pub fn compose_popup(rows: u64, cols: u64, desktop: str, panel: str, panel_rows: u64, panel_cols: u64) -> str {
+    let top = if rows > panel_rows { (rows - panel_rows) / 2 } else { 0 }
+    let left = if cols > panel_cols { (cols - panel_cols) / 2 } else { 0 }
+    let out = "\x1b[H"
+    out.push(desktop)
+    let lines = panel.split("\r\n")
+    for i in 0..lines.len() {
+        if i < panel_rows {
+            out.push("\x1b[${top + i + 1};${left + 1}H")
+            out.push(lines[i])
+        }
+    }
+    out
+}
+
 
 pub struct NavigateInput {
     pub workspaces: Vec<client.api.WorkspaceRef> // workspace list (server order)

@@ -165,6 +165,182 @@ pub fn codepoint_count(s: str) -> u64 {
     n
 }
 
+// ---------------------------------------------------------------------------
+// P6i item 4: copy-mode word-wise motion (herdr's PaneCopyMotion word family
+// + paragraph). herdr computes these server-side over terminal cells
+// (RetainedTextBuffer atoms — src/pane/terminal.rs:943-1090; the copy-mode
+// bindings are client/shell/copy_mode.rs:233-259: w=NextWordStart,
+// b=PreviousWordStart, e=NextWordEnd, W/B/E big-word, {/} paragraph).
+// venule's copy mode is client-side over codepoint-indexed scrollback text
+// (copy_lines), so the same atom-class semantics are reproduced here.
+//
+// text_class (terminal.rs:1133-1145): whitespace | separator | word.
+//   whitespace  = space/tab (matches venule's existing "^" convention).
+//   separator   = herdr's COPY_MODE_WORD_SEPARATORS ASCII punctuation
+//                 (terminal.rs:97).
+//   word        = everything else (incl. non-ASCII / CJK).
+// Big-word motions merge separator+word into one non-whitespace class
+// (terminal.rs:1041-1090). Line boundaries act as whitespace atoms
+// (terminal.rs:815-820): whitespace skips cross lines; same-class skips
+// stop at a boundary. Paragraph motion ({/}) jumps to the nearest blank line
+// preserving the cursor column (app/api/panes.rs:372-381).
+//
+// A (row, col) cursor is a codepoint index; col == codepoint_count(line) is a
+// virtual boundary (whitespace class, no character). Word targets always land
+// on a character; when a motion finds none (snapshot edge) the cursor does
+// not move — herdr's word_motion_target().unwrap_or(current), panes.rs:365-370.
+// ---------------------------------------------------------------------------
+
+// Character class for word motion: 0 whitespace, 1 separator, 2 word (herdr
+// text_class). big=true merges separator+word into 1 (big-word motions).
+priv fn word_class(cp: u32, big: bool) -> u64 {
+    if cp == 32 || cp == 9 { return 0 }
+    if big { return 1 }
+    // COPY_MODE_WORD_SEPARATORS (terminal.rs:97): 33-47 (! through /),
+    // 58-64 (: through @), 91-94 ([ \ ] ^), 96 (`), 123-126 ({ | } ~).
+    // Underscore (95) and alphanumerics are word class.
+    if (cp >= 33 && cp <= 47) || (cp >= 58 && cp <= 64) || (cp >= 91 && cp <= 94) || cp == 96 || (cp >= 123 && cp <= 126) { return 1 }
+    return 2
+}
+
+// Codepoint at (row, col); 32 (space) for a boundary / past-end position.
+priv fn cp_at(lines: Vec<str>, row: u64, col: u64) -> u32 {
+    if row >= lines.len() { return 32 }
+    let idx: u64 = 0
+    for c in lines[row].chars() {
+        if idx == col { return c }
+        idx = idx + 1
+    }
+    return 32
+}
+
+// Class at (row, col); a boundary (col >= line length) or past-end is
+// whitespace.
+priv fn class_at(lines: Vec<str>, row: u64, col: u64, big: bool) -> u64 {
+    if row >= lines.len() { return 0 }
+    if col >= codepoint_count(lines[row]) { return 0 }
+    return word_class(cp_at(lines, row, col), big)
+}
+
+// Advance one atom: within the line (col+1), else cross the boundary to
+// (row+1, 0). Stays put past the last line.
+priv fn advance(lines: Vec<str>, row: u64, col: u64) -> (u64, u64) {
+    if row >= lines.len() { return (row, col) }
+    let len = codepoint_count(lines[row])
+    if col < len { return (row, col + 1) }
+    if row + 1 < lines.len() { return (row + 1, 0) }
+    return (row, col)
+}
+
+// Retreat one atom: within the line (col-1), else cross the boundary up to
+// the previous line's boundary (row-1, len). Stays put before the first line.
+priv fn retreat(lines: Vec<str>, row: u64, col: u64) -> (u64, u64) {
+    if col > 0 { return (row, col - 1) }
+    if row > 0 {
+        let r = row - 1
+        return (r, codepoint_count(lines[r]))
+    }
+    return (row, col)
+}
+
+// Word-wise copy motion. motion: 0 = next word start (w), 1 = previous word
+// start (b), 2 = next word end (e). big = W/B/E. Returns the new (row, col),
+// or the input unchanged when the snapshot edge leaves no character target
+// (herdr's None -> no move).
+pub fn copy_word_motion(lines: Vec<str>, row: u64, col: u64, motion: u64, big: bool) -> (u64, u64) {
+    let nlines = lines.len()
+    if nlines == 0 { return (0, 0) }
+    let r0 = if row < nlines { row } else { nlines - 1 }
+    let c0 = col
+    let cur = class_at(lines, r0, c0, big)
+    let step0 = if motion == 1 { retreat(lines, r0, c0) } else { advance(lines, r0, c0) }
+    let nr = step0.0
+    let nc = step0.1
+    if motion == 0 {
+        // w: skip the rest of the current word, then whitespace, then land.
+        if cur != 0 {
+            while class_at(lines, nr, nc, big) == cur {
+                let s = advance(lines, nr, nc)
+                if s.0 == nr && s.1 == nc { break }
+                nr = s.0
+                nc = s.1
+            }
+        }
+        while class_at(lines, nr, nc, big) == 0 {
+            let s = advance(lines, nr, nc)
+            if s.0 == nr && s.1 == nc { break }
+            nr = s.0
+            nc = s.1
+        }
+    } else if motion == 1 {
+        // b: skip whitespace back, then the rest of the current word back.
+        while class_at(lines, nr, nc, big) == 0 {
+            let s = retreat(lines, nr, nc)
+            if s.0 == nr && s.1 == nc { break }
+            nr = s.0
+            nc = s.1
+        }
+        let wclass = class_at(lines, nr, nc, big)
+        while wclass != 0 {
+            let s = retreat(lines, nr, nc)
+            if s.0 == nr && s.1 == nc { break }
+            if class_at(lines, s.0, s.1, big) != wclass { break }
+            nr = s.0
+            nc = s.1
+        }
+    } else {
+        // e: skip whitespace, then to the last char of the word.
+        while class_at(lines, nr, nc, big) == 0 {
+            let s = advance(lines, nr, nc)
+            if s.0 == nr && s.1 == nc { break }
+            nr = s.0
+            nc = s.1
+        }
+        let wclass = class_at(lines, nr, nc, big)
+        while wclass != 0 {
+            let s = advance(lines, nr, nc)
+            if s.0 == nr && s.1 == nc { break }
+            if class_at(lines, s.0, s.1, big) != wclass { break }
+            nr = s.0
+            nc = s.1
+        }
+    }
+    // Edge fallback: a boundary / past-end result means no character target —
+    // herdr returns the current point unchanged.
+    if nr >= nlines { return (r0, c0) }
+    if nc >= codepoint_count(lines[nr]) { return (r0, c0) }
+    return (nr, nc)
+}
+
+// Paragraph motion ({/}). direction: -1 = previous, +1 = next. Jumps to the
+// nearest blank line (all space/tab), preserving the cursor column (herdr
+// paragraph_motion_target, terminal.rs:382-420; panes.rs:372-381 keeps the
+// column). No blank line within the scan -> the cursor does not move.
+pub fn copy_paragraph_motion(lines: Vec<str>, row: u64, col: u64, direction: i64) -> (u64, u64) {
+    let nlines = lines.len()
+    if nlines == 0 { return (0, 0) }
+    let r0 = if row < nlines { row } else { nlines - 1 }
+    let limit: u64 = if nlines < 1000 { nlines } else { 1000 }
+    let dist: u64 = 1
+    while dist <= limit {
+        let cand: u64 = 0
+        if direction < 0 {
+            if dist > r0 { break }
+            cand = r0 - dist
+        } else {
+            cand = r0 + dist
+            if cand >= nlines { break }
+        }
+        let blank = true
+        for c in lines[cand].chars() {
+            if c != 32 && c != 9 { blank = false }
+        }
+        if blank { return (cand, col) }
+        dist = dist + 1
+    }
+    return (r0, col)
+}
+
 // Order the selection into (ar,ac) <= (cr,cc). Linewise normalizes to whole
 // rows (ac=0; cc unused). Inactive selections yield active=false.
 pub fn order_selection(sel_active: bool, sel_linewise: bool, anchor_row: u64, anchor_col: u64, cursor_row: u64, cursor_col: u64) -> SelRange {
@@ -959,4 +1135,89 @@ test "copy_frame truncates an over-wide CJK row in cells" {
     // Exactly 18 界 survive (split yields 19 pieces); the row's visible
     // width is exactly 40 cells (borders included — asserted above).
     assert content.split("界").len() == 19
+}
+
+test "copy_word_motion walks word starts, ends and mid-word boundaries" {
+    // "hello world" — h0 e1 l2 l3 o4 _5 w6 o7 r8 l9 d10
+    let lines: Vec<str> = Vec.new()
+    lines.push("hello world")
+    // w from the first char lands on the next word start.
+    let (r, c) = copy_word_motion(lines, 0, 0, 0, false)
+    assert r == 0
+    assert c == 6
+    // b from the next word start returns to the previous word start.
+    let (r, c) = copy_word_motion(lines, 0, 6, 1, false)
+    assert r == 0
+    assert c == 0
+    // e from the line start lands on the current word's last char.
+    let (r, c) = copy_word_motion(lines, 0, 0, 2, false)
+    assert r == 0
+    assert c == 4
+    // e from whitespace lands on the NEXT word's last char.
+    let (r, c) = copy_word_motion(lines, 0, 5, 2, false)
+    assert r == 0
+    assert c == 10
+    // b from mid-word lands on the current word's start.
+    let (r, c) = copy_word_motion(lines, 0, 8, 1, false)
+    assert r == 0
+    assert c == 6
+}
+
+test "copy_word_motion crosses line boundaries as whitespace" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("hello world")
+    lines.push("foo bar")
+    // w from the last char of line 0 crosses to line 1's first word.
+    let (r, c) = copy_word_motion(lines, 0, 10, 0, false)
+    assert r == 1
+    assert c == 0
+    // b from line 1's first char crosses back to line 0's last word.
+    let (r, c) = copy_word_motion(lines, 1, 0, 1, false)
+    assert r == 0
+    assert c == 6
+}
+
+test "copy_word_motion big-word merges separators into the run" {
+    // "foo-bar baz" — W skips the whole non-whitespace run "foo-bar".
+    let lines: Vec<str> = Vec.new()
+    lines.push("foo-bar baz")
+    let (r, c) = copy_word_motion(lines, 0, 0, 0, true)
+    assert r == 0
+    assert c == 8
+    // small-word w stops at the separator "-" (herdr lands on it too).
+    let (r, c) = copy_word_motion(lines, 0, 0, 0, false)
+    assert r == 0
+    assert c == 3
+}
+
+test "copy_word_motion at the snapshot edge does not move" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("only")
+    // w past the last word -> no target -> unchanged.
+    let (r, c) = copy_word_motion(lines, 0, 3, 0, false)
+    assert r == 0
+    assert c == 3
+    // b before the first word -> no target -> unchanged.
+    let (r, c) = copy_word_motion(lines, 0, 0, 1, false)
+    assert r == 0
+    assert c == 0
+}
+
+test "copy_paragraph_motion jumps to blank lines preserving the column" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("aaa")
+    lines.push("")
+    lines.push("bbb")
+    // } from line 0 -> nearest blank line below (line 1), column preserved.
+    let (r, c) = copy_paragraph_motion(lines, 0, 2, 1)
+    assert r == 1
+    assert c == 2
+    // { from line 2 -> nearest blank line above (line 1).
+    let (r, c) = copy_paragraph_motion(lines, 2, 1, -1)
+    assert r == 1
+    assert c == 1
+    // } from the last line with no blank below -> unchanged.
+    let (r, c) = copy_paragraph_motion(lines, 2, 1, 1)
+    assert r == 2
+    assert c == 1
 }

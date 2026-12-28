@@ -1333,6 +1333,74 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 idx = idx + 1
                             }
                             copy_col = if found { fnb } else { 0 }
+                        } else if label == "w" {
+                            // P6i item 4: next word start (herdr copy_mode.rs:
+                            // 233-235, PaneCopyMotion::NextWordStart). herdr
+                            // computes this server-side via pane.copy_motion;
+                            // venule's copy mode is client-side over the
+                            // scrollback snapshot (render.copy_word_motion).
+                            let (wr, wc) = client.render.copy_word_motion(copy_lines, copy_cursor, copy_col, 0, false)
+                            copy_cursor = wr
+                            copy_col = wc
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "b" {
+                            // previous word start (copy_mode.rs:236-239,
+                            // PreviousWordStart).
+                            let (wr, wc) = client.render.copy_word_motion(copy_lines, copy_cursor, copy_col, 1, false)
+                            copy_cursor = wr
+                            copy_col = wc
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "e" {
+                            // next word end (copy_mode.rs:240-242, NextWordEnd).
+                            let (wr, wc) = client.render.copy_word_motion(copy_lines, copy_cursor, copy_col, 2, false)
+                            copy_cursor = wr
+                            copy_col = wc
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "W" {
+                            // next BIG word start (copy_mode.rs:243-246,
+                            // NextBigWordStart).
+                            let (wr, wc) = client.render.copy_word_motion(copy_lines, copy_cursor, copy_col, 0, true)
+                            copy_cursor = wr
+                            copy_col = wc
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "B" {
+                            // previous BIG word start (copy_mode.rs:247-250).
+                            let (wr, wc) = client.render.copy_word_motion(copy_lines, copy_cursor, copy_col, 1, true)
+                            copy_cursor = wr
+                            copy_col = wc
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "E" {
+                            // next BIG word end (copy_mode.rs:251-252).
+                            let (wr, wc) = client.render.copy_word_motion(copy_lines, copy_cursor, copy_col, 2, true)
+                            copy_cursor = wr
+                            copy_col = wc
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "{" {
+                            // previous paragraph (copy_mode.rs:253-256,
+                            // PreviousParagraph) — jump to the nearest blank
+                            // line, preserving the column (panes.rs:372-381).
+                            let (wr, wc) = client.render.copy_paragraph_motion(copy_lines, copy_cursor, copy_col, -1)
+                            copy_cursor = wr
+                            copy_col = wc
+                            let pnl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
+                            if copy_col >= pnl { copy_col = if pnl > 0 { pnl - 1 } else { 0 } }
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                        } else if label == "}" {
+                            // next paragraph (copy_mode.rs:257-259, NextParagraph).
+                            let (wr, wc) = client.render.copy_paragraph_motion(copy_lines, copy_cursor, copy_col, 1)
+                            copy_cursor = wr
+                            copy_col = wc
+                            let pnl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
+                            if copy_col >= pnl { copy_col = if pnl > 0 { pnl - 1 } else { 0 } }
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
                         } else if label == "v" || label == " " {
                             copy_sel_active = true
                             copy_sel_linewise = false

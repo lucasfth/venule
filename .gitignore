@@ -19,3 +19,6 @@ evidence/mouse/proof
 # P6j item-3 proof: stdout.txt is byte-identical to session.log (the
 # harness mirrors its log to stdout) — redundant 1.4MB duplicate.
 evidence/p6j/input/stdout.txt
+# P6j item-2 proof: same harness stdout==log duplication (see above).
+evidence/p6j/live-copy/stdout-a.txt
+evidence/p6j/live-copy/stdout-b.txt

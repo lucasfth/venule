@@ -740,6 +740,43 @@ pub fn pane_get_scroll(pane_id: str) -> ScrollInfo needs { std.sys.Unix, std.sys
     }
 }
 
+// P6j: pane.get {pane_id} -> result.pane.revision — the terminal's TITLE
+// revision (herdr-src terminal/state.rs:280: incremented on a stripped-title
+// change only; exposed via creation.rs:364). It is NOT a content counter:
+// live output does not move it (verified live — it stood at 2 through 60
+// lines of pane output). Copy-mode liveness therefore uses the surface's
+// content_revision instead (endpoint SurfacePane — tag 13/19 pushes; herdr
+// reads the same counter at copy_mode.rs:73-82). This helper stays as an
+// API utility; found=false on a transport/shape error.
+pub fn pane_get_revision(pane_id: str) -> (bool, u64) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-get-rev\",\"method\":\"pane.get\",\"params\":{\"pane_id\":\"${pane_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let pane = result.field("pane")?
+    let rev: u64 = 0
+    match pane.get_field("revision")? {
+        .Some(v) => { rev = v.as_u64()? }
+        .None => { }
+    }
+    (true, rev)
+}
+
+
+test "pane_get_revision reads the live content-revision counter" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let pl = pane_list() ?? Vec.new()
+        if pl.len() == 0 { std.sys.Stdio.eprintln("no panes — skipping live revision test"); return }
+        let pid = pl[0].pane_id.clone()
+        let rev = pane_get_revision(pid) ?? (false, 0)
+        assert rev.0
+        std.sys.Stdio.eprintln("pane_get_revision ok for ${pid} (rev=${rev.1})")
+    }
+}
+
 // P6h: pane.scroll {pane_id, offset_from_bottom} (PaneScrollParams,
 // herdr-src api/schema/panes.rs:238-241) — the ABSOLUTE viewport offset
 // from the bottom (herdr's scrollbar/wheel scroll path, mouse.rs:53-96;

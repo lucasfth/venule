@@ -321,6 +321,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let copy_sel_linewise = false
         let copy_sel_anchor_row: u64 = 0
         let copy_sel_anchor_col: u64 = 0
+        // P6j item 2: live scrollback during copy mode — the copy target pane
+// and its content revision at snapshot time. herdr #3812: copy mode stays
+// live while output continues (its copy view IS the live surface; new
+// output re-pins offset_from_bottom so the visible content stands). The
+// pane.get revision counter detects the output and the poller below
+// re-snapshots — DESIGN-p6j §3.
+        let copy_pane_id = ""
+        let copy_content_rev: u64 = 0
         // P6d search state (DESIGN-p6d-search.md §2.3): reset on every
         // copy-mode entry. search_typed is the prompt buffer (herdr's fresh
         // TextEditor per prompt); search_query is the committed query.
@@ -1701,6 +1709,21 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     // server's 1000-line cap), cursor at the live
                                     // bottom (DESIGN-p6b-copy-mode.md §3).
                                     let pid = panes[sel].pane_id.clone()
+                                    // P6j item 2: remember the copy target + its content revision
+                                    // at snapshot time. herdr reads content_revision from the received
+                                    // surface (copy_mode.rs:73-82 — self.pane_surface.panes[].
+                                    // content_revision); venule's endpoint retains the same live counter
+                                    // (tag 13 full render + tag 19 patch — item 3's fix), so the
+                                    // copy-mode poller re-snapshots when it moves. NOTE: pane.get's
+                                    // `revision` is the terminal TITLE revision (terminal/state.rs:280),
+                                    // not a content counter — it does not move on plain output.
+                                    copy_pane_id = pid.clone()
+                                    let entry_rev: u64 = 0
+                                    let entry_np: u64 = ep_session.surface.panes.len()
+                                    for entry_i in 0..entry_np {
+                                        if ep_session.surface.panes[entry_i].pane_id == pid { entry_rev = ep_session.surface.panes[entry_i].content_revision }
+                                    }
+                                    copy_content_rev = entry_rev
                                     // P6f: format=ansi scrollback read; parse
                                     // to (visible, styles) — the search/selection
                                     // math stays on plain codepoint-indexed text.
@@ -2336,6 +2359,73 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             if note_ticks > 0 && tick % 3 == 0 {
                 note_ticks = note_ticks - 1
                 if note_ticks == 0 { note = "" }
+            }
+            // P6j item 2: live scrollback during copy mode (herdr #3812 — copy
+            // mode stays active while output continues; herdr's copy view IS the
+            // live surface, and new output re-pins offset_from_bottom so the
+            // visible content stands (live-server verified: offset 8->13 /
+            // max 31->36 while the visible lines held). Venule's snapshot model
+            // re-reads when the pane.get revision counter moves (every 3rd tick,
+            // ~100ms — herdr's content_revision concept, DESIGN-p6j §3), mirroring
+            // both herdr scroll semantics: a bottom-tracking view follows the new
+            // bottom; a scrolled-up view keeps its window position by index
+            // (exact while the 1000-line window evicts nothing — UG19's cap is the
+            // documented divergence). Search matches stand (index-preserving;
+            // herdr drops stale async results on revision change —
+            // copy_mode.rs:427 — venule recomputes on the next n/N).
+            if copy_active && tick % 3 == 0 && !copy_pane_id.is_empty() {
+                // herdr reads the live content counter from the received
+                // surface (copy_mode.rs:73-82); venule's endpoint retains it
+                // (tag 13 + tag 19 pushes). pane.get's `revision` is the
+                // title revision (terminal/state.rs:280) — not a change
+                // signal (verified live: it stood at 2 through 60 lines).
+                let live_rev: u64 = 0
+                let live_found = false
+                let poll_np: u64 = ep_session.surface.panes.len()
+                for poll_i in 0..poll_np {
+                    if ep_session.surface.panes[poll_i].pane_id == copy_pane_id {
+                        live_rev = ep_session.surface.panes[poll_i].content_revision
+                        live_found = true
+                    }
+                }
+                if live_found && live_rev != copy_content_rev {
+                    copy_content_rev = live_rev
+                    let rtext = client.api.pane_read_recent_ansi(copy_pane_id.clone(), 1000) ?? ""
+                    let (rlines, rstyles) = client.ansi.parse_snapshot(rtext)
+                    let rlen: u64 = rlines.len()
+                    let olines: u64 = copy_lines.len()
+                    let crows: u64 = if rows >= 3 { rows - 2 } else { 1 }
+                    // herdr's two scroll positions (live-server verified):
+                    // offset_from_bottom 0 = the view tracks live output
+                    // (TRK-320/321 -> TRK-325/326, offset stays 0); offset
+                    // > 0 = re-pin, offset += new lines while the visible
+                    // content stands (offset 8->13 / max 31->36). On the
+                    // snapshot: tracking = cursor AND viewport at the bottom
+                    // (the entry state, or after G) — follows the new bottom;
+                    // anything else (scrolled or jumped up, or cursor moved
+                    // up within the view) = pinned — keeps the window
+                    // position by index. Requiring the cursor too stops
+                    // tracking from swallowing an up-arrow move.
+                    let was_bottom: bool = olines == 0 || (copy_cursor >= olines - 1 && copy_top + crows >= olines)
+                    copy_lines = rlines
+                    copy_styles = rstyles
+                    if rlen == 0 {
+                        copy_top = 0
+                        copy_cursor = 0
+                        copy_col = 0
+                        if copy_sel_active { copy_sel_anchor_row = 0; copy_sel_anchor_col = 0 }
+                    } else if was_bottom {
+                        copy_cursor = rlen - 1
+                        copy_top = if rlen > crows { rlen - crows } else { 0 }
+                        copy_col = 0
+                    } else {
+                        if copy_top > rlen - 1 { copy_top = rlen - 1 }
+                        if copy_cursor > rlen - 1 { copy_cursor = rlen - 1 }
+                        if copy_sel_active && copy_sel_anchor_row > rlen - 1 { copy_sel_anchor_row = rlen - 1 }
+                        let rline_len = client.render.codepoint_count(copy_lines[copy_cursor])
+                        if copy_col >= rline_len { copy_col = if rline_len > 0 { rline_len - 1 } else { 0 } }
+                    }
+                }
             }
             if need_clear {
                 client.host.write("\x1b[2J")

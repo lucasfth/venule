@@ -222,6 +222,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let ep_fd: std.os.Fd = std.os.from_raw(ep_raw)
         defer std.sys.Net.close_quiet(move ep_fd)
         let ep_session: client.endpoint.Session = client.endpoint.new_session()
+        // P7: tiled-desktop state. ep_tiled = the endpoint connected AND the
+        // hello succeeded — the tiled view is then the grid; otherwise
+        // render_once falls back to the pre-P7 single-pane frame. last_sync_
+        // focus tracks the snapshot's focused pane so the selection follows
+        // the SERVER focus (the tiled surface highlights it). The split-drag
+        // state replaces P6h's border-resize drag — the tiled grid has real
+        // split dividers to grab (herdr mouse.rs:2205-2218).
+        let ep_tiled = false
+        let last_sync_focus = ""
+        let mouse_split_drag = false
+        let mouse_split_idx: u64 = 0
+        let mouse_split_grab: u64 = 0
         if ep_raw < 0 {
             note = "endpoint unavailable — command bindings degrade"
             note_ticks = 40
@@ -230,10 +242,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // the server pushes NOTHING to this connection (no snapshot ->
             // no command_ids -> every command binding falls back; the
             // probe proved the bare connect stays silent, DESIGN-p6g §3.1).
-            let hello_ok = client.endpoint.send_hello(ep_fd, rows, cols) ?? false
+            // P7: declare the PANE-SURFACE area — the host grid minus the
+            // tab-bar row (herdr surface_size = the pane_surface rect,
+            // client/shell/state.rs:1231-1237). The mode bar renders INSIDE
+            // that area (over its bottom row), so only the tab bar is
+            // subtracted here.
+            let surf_rows = if rows >= 2 { rows - 1 } else { rows }
+            let hello_ok = client.endpoint.send_hello(ep_fd, surf_rows, cols) ?? false
             if !hello_ok {
                 note = "endpoint hello failed — command bindings degrade"
                 note_ticks = 40
+            } else {
+                ep_tiled = true
             }
         }
         // P6b copy-mode state (DESIGN-p6b-copy-mode.md §3): a scrollback
@@ -281,24 +301,21 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // copy_or_terminal_mode resumes the copy view on exit).
         let resize_active = false
 
-// P6h mouse state (DESIGN-p6h-mouse.md §3.3): the partial-sequence carry,
-// the copy-mode selection-drag flag + edge-autoscroll direction (-1 up,
-// +1 down), and the border resize-drag state (handle 1 top / 2 bottom /
-// 3 left / 4 right + the grab cell + the last processed drag cell for
-// duplicate suppression). herdr's gesture state lives in mouse.rs; venule's
-// is the minimum its single-pane views need.
+        // P6h/P7 mouse state (DESIGN-p6h-mouse.md §3.3, DESIGN-p7): the
+        // partial-sequence carry, the copy-mode selection-drag flag +
+        // edge-autoscroll direction (-1 up, +1 down), and the split-divider
+        // drag's last-processed cell for duplicate suppression (the split
+        // index + grab offset live with the endpoint state above). P7
+        // replaces P6h's border resize-drag with the tiled grid's real split
+        // dividers (herdr mouse.rs:2205-2218).
         let mouse_carry: Vec<u8> = Vec.new()
         let mouse_sel_drag = false
         let mouse_edge: i64 = 0
-        let mouse_resizing = false
-        let mouse_handle: u64 = 0
-        let mouse_grab_row: u64 = 0
-        let mouse_grab_col: u64 = 0
         let mouse_last_row: u64 = 0
         let mouse_last_col: u64 = 0
 
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "")
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs.clone(), ep_session.snapshot.focused_workspace_id.clone())
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -314,6 +331,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     rows = r
                     cols = c
                     need_clear = true
+                    // P7/UG18: re-declare the surface size to the endpoint so
+                    // the server reflows the pane PTYs and re-renders the
+                    // surface (ClientShellResize; herdr client_transport.rs
+                    // :1154-1174 -> headless.rs:2240-2260 resize_shell_tab).
+                    // Before P7 a resize only re-rendered locally — the pane
+                    // PTYs kept stale dimensions after every terminal resize.
+                    if ep_raw >= 0 {
+                        let sr = if rows >= 2 { rows - 1 } else { rows }
+                        let _: Option<std.sys.IoError> = try { { client.endpoint.send_resize(ep_fd, cols, sr)?; Option.None } } catch { e => Option.Some(e) }
+                    }
                 }
             }
 
@@ -336,6 +363,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     total = panes.len()
                     if total > 0 && sel >= total { sel = total - 1 }
                 }
+            }
+            // P7: the SERVER focus is authoritative for the tiled view — the
+            // surface highlights the focused pane, so the selection follows it
+            // whenever the snapshot's focused pane changes (the initial push,
+            // a click-to-focus, a focus-direction op, or another client's
+            // focus move). Client-side cycling also moves the server focus
+            // (herdr parity, below), keeping sel == server focus.
+            let fp = ep_session.snapshot.focused_pane_id.clone()
+            let fp_changed = !fp.is_empty() && fp != last_sync_focus
+            if fp_changed {
+                last_sync_focus = fp.clone()
+                let hit: u64 = panes.len()
+                for i in 0..panes.len() {
+                    if panes[i].pane_id == fp { hit = i }
+                }
+                if hit < panes.len() { sel = hit }
             }
             // Non-blocking key poll; the 33ms timeout doubles as the tick
             // (P6a: ~30Hz redraw so forwarded echoes are instant).
@@ -382,7 +425,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             // end. Map the screen cell to the snapshot:
                             // abs_row = copy_top + (row-1), col = (col-2),
                             // both clamped.
-                            mouse_resizing = false
                             let abs_raw = copy_top + (me.row - 1)
                             let ar = if abs_raw < n_lines { abs_raw } else { n_lines - 1 }
                             let ln = client.render.codepoint_count(copy_lines[ar])
@@ -395,8 +437,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             copy_cursor = ar
                             copy_col = ac
                             mouse_sel_drag = true
-                            mouse_grab_row = me.row
-                            mouse_grab_col = me.col
                             mouse_edge = 0
                             continue
                         }
@@ -454,7 +494,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 // copy_on_select=false: the selection stays for
                                 // y — venule's existing flow (DESIGN §5).
                             }
-                            mouse_resizing = false
                             continue
                         }
                         if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
@@ -475,99 +514,130 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
                         continue
                     }
-                    // --- grid view (terminal mode) ---
-                    if sidebar_mode { continue } // row->pane map not exposed (DESIGN §5.2)
+                    // --- grid view (tiled desktop) — P7: real pane-grid
+                    // hit-testing (the P6h-deferred layout clicks,
+                    // DESIGN-p6h §5.1-§5.2; herdr mouse.rs:2195-2280 hit
+                    // order: splits -> panes; the tab-bar row hit-tests tabs).
+                    if sidebar_mode { continue }
                     if total == 0 { continue }
-                    // Hit regions from the frame geometry (DESIGN §3.3):
-                    // row 0 / row rows-1 = vertical border handles; col 0 /
-                    // col cols-1 = horizontal handles; corners vertical.
-                    let handle: u64 = 0
-                    if rows >= 2 && (me.row == 0 || me.row + 1 >= rows) {
-                        handle = if me.row == 0 { 1 } else { 2 }
-                    } else if cols >= 2 && (me.col == 0 || me.col + 1 >= cols) {
-                        handle = if me.col == 0 { 3 } else { 4 }
-                    }
+                    // Screen -> surface coords: row 0 = the tab bar; rows 1..
+                    // map to surface rows (sy = row-1). me.col/me.row are the
+                    // SGR cell coords (0-based).
+                    let sx = me.col
+                    let in_tab_bar = me.row == 0
+                    let sy: u64 = if me.row >= 1 { me.row - 1 } else { 0 }
+                    let surf = ep_session.surface
                     if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT {
-                        let vrow = if me.row >= 1 { me.row - 1 } else { 0 }
-                        let vcol = if me.col >= 2 { me.col - 2 } else { 0 }
-                        let pid = panes[sel].pane_id.clone()
-                        if handle != 0 {
-                            // Border grab: start the resize drag AND focus the
-                            // pane (herdr's pane-rect click pushes PaneFocus
-                            // for border-area clicks too, mouse.rs:2222-2280).
-                            mouse_sel_drag = false
-                            mouse_resizing = true
-                            mouse_handle = handle
-                            mouse_grab_row = me.row
-                            mouse_grab_col = me.col
-                            mouse_last_row = me.row
-                            mouse_last_col = me.col
-                            let fok = client.api.pane_focus(pid) ?? false
-                            if fok { note = "focus ${pid} (click)"; note_ticks = 30 }
+                        if in_tab_bar {
+                            // Tab-bar click -> tab.focus (herdr's tab hit).
+                            let segs = client.desktop.tab_segments(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols)
+                            let thit = client.desktop.tab_hit_at(segs, sx)
+                            match thit {
+                                .Some(ti) => {
+                                    let seg = segs[ti]
+                                    if !seg.focused {
+                                        let tok = client.api.tab_focus(seg.tab_id.clone()) ?? false
+                                        if tok { note = "focused tab ${seg.tab_id}"; note_ticks = 30 }
+                                        else { note = "ERR tab.focus"; note_ticks = 20 }
+                                    }
+                                }
+                                .None => { }
+                            }
                             continue
                         }
                         if me.ctrl {
-                            // herdr's Ctrl+click: link activation (mouse.rs:
-                            // 948-990; wire pane.link.activate — live-probed,
-                            // evidence/mouse/).
-                            let lok = client.api.pane_link_activate(pid, vrow, vcol) ?? false
-                            if lok { note = "link activate r${vrow} c${vcol}"; note_ticks = 20 }
+                            // Ctrl+click: link activation in the clicked
+                            // pane's inner rect (herdr mouse.rs:948-990).
+                            let phit = client.desktop.pane_hit_at(surf, sx, sy)
+                            match phit {
+                                .Some(pi) => {
+                                    let sp = surf.panes[pi]
+                                    let lrow: u64 = if sy >= sp.inner_rect.y { sy - sp.inner_rect.y } else { 0 }
+                                    let lcol: u64 = if sx >= sp.inner_rect.x { sx - sp.inner_rect.x } else { 0 }
+                                    let lok = client.api.pane_link_activate(sp.pane_id.clone(), lrow, lcol) ?? false
+                                    if lok { note = "link activate ${sp.pane_id} r${lrow} c${lcol}"; note_ticks = 20 }
+                                }
+                                .None => { }
+                            }
                             continue
                         }
-                        // Click-to-focus (herdr parity): the pane under the
-                        // cursor focuses. venule renders ONE pane — the
-                        // clicked pane is panes[sel]; the call restores the
-                        // server focus to the displayed pane (DESIGN §3.3).
-                        let fok = client.api.pane_focus(pid) ?? false
-                        if fok { note = "focus ${pid} (click)"; note_ticks = 30 } else { note = "ERR pane.focus"; note_ticks = 20 }
-                        continue
-                    }
-                    if me.kind == client.mouse.KIND_DRAG && me.button == client.mouse.BUTTON_LEFT && mouse_resizing {
-                        // Border drag: the drag vector's sign picks the
-                        // direction; one pane.resize step per moved event (the
-                        // P6e path, server default 0.05 ratio — herdr's
-                        // continuous LayoutSetSplitRatio is a documented
-                        // divergence, DESIGN §5.4). herdr's resize direction
-                        // semantics: right/down grow the ratio, left/up shrink
-                        // it (layout.rs:300-325 resize_focused).
-                        if me.row != mouse_last_row || me.col != mouse_last_col {
-                            let dir = ""
-                            if mouse_handle == 1 || mouse_handle == 2 {
-                                if me.row < mouse_grab_row { dir = "up" } else if me.row > mouse_grab_row { dir = "down" }
-                            } else {
-                                if me.col < mouse_grab_col { dir = "left" } else if me.col > mouse_grab_col { dir = "right" }
-                            }
-                            if !dir.is_empty() {
+                        // Split-divider grab takes precedence (herdr hit order).
+                        let shit = client.desktop.split_hit_at(surf, sx, sy)
+                        match shit {
+                            .Some(si) => {
+                                let sp = surf.splits[si]
+                                mouse_split_drag = true
+                                mouse_split_idx = si
+                                let pointer = if sp.horizontal { sx } else { sy }
+                                mouse_split_grab = if sp.pos >= pointer { sp.pos - pointer } else { 0 }
                                 mouse_last_row = me.row
                                 mouse_last_col = me.col
-                                let pid2 = panes[sel].pane_id.clone()
-                                let rz_fail = client.api.ResizeOutcome { changed: false, width: 0, height: 0, pane_id: "" }
-                                let rz = client.api.pane_resize(pid2, dir) ?? rz_fail
-                                if rz.changed {
-                                    note = "resized ${pid2} ${dir} -> ${rz.width}x${rz.height}"
-                                } else {
-                                    note = "resize ${dir}: unchanged"
-                                }
+                                continue
+                            }
+                            .None => { }
+                        }
+                        // Pane-rect click -> focus that pane (herdr; border
+                        // clicks included — the rect spans the borders).
+                        let phit = client.desktop.pane_hit_at(surf, sx, sy)
+                        match phit {
+                            .Some(pi) => {
+                                let sp = surf.panes[pi]
+                                let fok = client.api.pane_focus(sp.pane_id.clone()) ?? false
+                                if fok {
+                                    note = "focus ${sp.pane_id} (click)"
+                                    note_ticks = 30
+                                    // sel follows immediately (the snapshot
+                                    // sync confirms it next tick).
+                                    for i in 0..panes.len() {
+                                        if panes[i].pane_id == sp.pane_id { sel = i }
+                                    }
+                                } else { note = "ERR pane.focus"; note_ticks = 20 }
+                            }
+                            .None => { } // gap/empty: ignored (herdr: no hit)
+                        }
+                        continue
+                    }
+                    if me.kind == client.mouse.KIND_DRAG && me.button == client.mouse.BUTTON_LEFT && mouse_split_drag {
+                        // Split-divider drag: ratio = (pointer + grab_offset -
+                        // origin) / length clamped 0.1..0.9 (herdr
+                        // pane_split_ratio mouse.rs:441-451); per-mille integer
+                        // math; layout.set_split_ratio on movement (herdr
+                        // throttles to 33ms — venule's tick is 33ms). This is
+                        // the continuous-ratio path P6h §5.4 deferred.
+                        if me.row != mouse_last_row || me.col != mouse_last_col {
+                            if mouse_split_idx < surf.splits.len() {
+                                let sp = surf.splits[mouse_split_idx]
+                                let pointer = if sp.horizontal { me.col } else { if me.row >= 1 { me.row - 1 } else { 0 } }
+                                let permille = client.desktop.split_ratio_permille(sp.horizontal, pointer, mouse_split_grab, sp.area)
+                                mouse_last_row = me.row
+                                mouse_last_col = me.col
+                                let rok = client.api.layout_set_split_ratio(ep_session.snapshot.focused_tab_id, sp.path, permille) ?? false
+                                if rok { note = "split ratio ${permille}/1000" } else { note = "ERR set_split_ratio" }
                                 note_ticks = 30
                             }
                         }
                         continue
                     }
                     if me.kind == client.mouse.KIND_UP && me.button == client.mouse.BUTTON_LEFT {
-                        mouse_resizing = false
+                        mouse_split_drag = false
                         mouse_sel_drag = false
                         mouse_edge = 0
                         continue
                     }
                     if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
-                        // Terminal-mode wheel: the server-side wheel semantics
-                        // — a scrollback scroll of mouse_scroll_lines per notch
-                        // (herdr's pane_input.rs apply_scroll; DESIGN
-                        // §1.3/§3.3). pane.scroll is ABSOLUTE: read the current
-                        // offset first (pane.get). herdr's wheel-also-focuses is
-                        // a documented divergence (§5.10 — venule's wheel never
-                        // changes focus).
+                        // Terminal-mode wheel: scroll the pane UNDER THE
+                        // CURSOR (herdr), falling back to the selected pane.
+                        // pane.scroll is ABSOLUTE: read the current offset
+                        // first (pane.get). herdr's wheel-also-focuses is a
+                        // documented divergence (§5.10).
                         let pid3 = panes[sel].pane_id.clone()
+                        if !in_tab_bar && sy < surf.height {
+                            let phit = client.desktop.pane_hit_at(surf, sx, sy)
+                            match phit {
+                                .Some(pi) => { pid3 = surf.panes[pi].pane_id.clone() }
+                                .None => { }
+                            }
+                        }
                         let si_fail = client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
                         let si = client.api.pane_get_scroll(pid3) ?? si_fail
                         if si.found {
@@ -1071,15 +1141,78 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         .Some(act) => {
                             match act {
                                 .Quit => { quit = true }
-                                .CycleNext => { sel = (sel + 1) % total }
-                                .CyclePrev => { sel = if sel == 0 { total - 1 } else { sel - 1 } }
-                                .Select(d) => {
-                                    if d >= 1 && d <= total {
-                                        sel = d - 1
-                                        note = "selected [${d}/${total}] ${panes[sel].pane_id}"
-                                        note_ticks = 20
+                                .CycleNext => {
+                                    // P7b/UG2 (herdr parity): cycle within the
+                                    // FOCUSED TAB (herdr cycle_pane_next,
+                                    // actions.rs:1058-1082) and move the SERVER
+                                    // focus (herdr's cycle is a focus action;
+                                    // the tiled highlight follows the server).
+                                    // The flat-list cycle across tabs/
+                                    // workspaces (P2/P3) is replaced.
+                                    let cur_tab = if total > 0 { panes[sel].tab_id.clone() } else { "" }
+                                    let members: Vec<u64> = Vec.new()
+                                    for i in 0..total {
+                                        if panes[i].tab_id == cur_tab { members.push(i) }
+                                    }
+                                    if members.len() > 1 {
+                                        let pos: u64 = 0
+                                        for k in 0..members.len() {
+                                            if members[k] == sel { pos = k }
+                                        }
+                                        let next = members[(pos + 1) % members.len()]
+                                        let npid = panes[next].pane_id.clone()
+                                        let fok = client.api.pane_focus(npid.clone()) ?? false
+                                        if fok { sel = next; note = "focus ${npid} (cycle)"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
                                     } else {
-                                        note = "no pane ${d} (have ${total})"
+                                        note = "single pane in tab — nothing to cycle"
+                                        note_ticks = 20
+                                    }
+                                }
+                                .CyclePrev => {
+                                    // P7b/UG2: cycle backward within the
+                                    // focused tab + move the server focus.
+                                    let cur_tab = if total > 0 { panes[sel].tab_id.clone() } else { "" }
+                                    let members: Vec<u64> = Vec.new()
+                                    for i in 0..total {
+                                        if panes[i].tab_id == cur_tab { members.push(i) }
+                                    }
+                                    if members.len() > 1 {
+                                        let pos: u64 = 0
+                                        for k in 0..members.len() {
+                                            if members[k] == sel { pos = k }
+                                        }
+                                        let next = members[(pos + members.len() - 1) % members.len()]
+                                        let npid = panes[next].pane_id.clone()
+                                        let fok = client.api.pane_focus(npid.clone()) ?? false
+                                        if fok { sel = next; note = "focus ${npid} (cycle)"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    } else {
+                                        note = "single pane in tab — nothing to cycle"
+                                        note_ticks = 20
+                                    }
+                                }
+                                .Select(d) => {
+                                    // P7b/UG2 (herdr parity): switch_tab digits
+                                    // select TABS of the focused workspace
+                                    // (actions.rs:975-991 TabFocus). The flat
+                                    // pane-list selection (P2/P3) is replaced;
+                                    // panes are selected by click / focus
+                                    // direction / cycle, as in herdr.
+                                    let fws = ep_session.snapshot.focused_workspace_id
+                                    let ws = if fws.is_empty() && total > 0 { panes[sel].workspace_id } else { fws }
+                                    let tab_ids: Vec<str> = Vec.new()
+                                    for i in 0..ep_session.snapshot.tabs.len() {
+                                        let t = ep_session.snapshot.tabs[i]
+                                        if t.workspace_id == ws { tab_ids.push(t.tab_id.clone()) }
+                                    }
+                                    if d >= 1 && d <= tab_ids.len() {
+                                        let tid = tab_ids[d - 1]
+                                        let tok = client.api.tab_focus(tid.clone()) ?? false
+                                        if tok { note = "focused tab ${tid}"; note_ticks = 20 }
+                                        else { note = "ERR tab.focus"; note_ticks = 20 }
+                                    } else {
+                                        note = "no tab ${d} in ${ws} (have ${tab_ids.len()})"
                                         note_ticks = 20
                                     }
                                 }
@@ -1541,27 +1674,46 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push(client.render.picker_frame(picker_filter, items, rows, cols))
                 let _: i64 = client.host.write(out)
             } else {
+                // P7: mode_label for the tiled mode bar (herdr's mode
+                // segments, render.rs:31-100). The hint carries the status
+                // text; the mode bar renders "[MODE] hint".
+                let mode_label = if prefix_active { "PREFIX" } else if resize_active { "RESIZE" } else { "" }
                 let hint = if rename_mode && !rename_label.is_empty() {
                     "rename: ${rename_label}_"
                 } else if prefix_active {
                     if table.prefixes.len() > 0 {
-                        "PREFIX ${table.prefixes[0]} — next key = command"
+                        "next key = command · ${table.prefixes[0]} again sends prefix"
                     } else {
-                        "PREFIX — next key = command"
+                        "next key = command"
                     }
                 } else {
                     note
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, hint)
+                // P7: the tiled view's default status (empty note) keeps the
+                // pre-P7 status string so evidence continuity holds.
+                let eff_hint = if hint.is_empty() && total > 0 {
+                    "ctrl+b:commands · [${sel + 1}/${total}] ${panes[sel].pane_id} · ${cols}x${rows}"
+                } else {
+                    hint
+                }
+                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs.clone(), ep_session.snapshot.focused_workspace_id.clone())
             }
         }
         return 0
     }
 }
 
-// Pick the initial pane: CLI arg pane_id or 1-based index, else the first.
+// Pick the initial pane: CLI arg pane_id or 1-based index; with NO argument
+// the SERVER-FOCUSED pane (P7 herdr parity — the tiled view renders the
+// focused workspace/tab, so the selection starts there; the P2 "first pane
+// in server order" choice predates the desktop view).
 priv fn initial_selection(panes: Vec<client.api.PaneRef>, arg: str) -> u64 {
-    if arg.is_empty() { return 0 }
+    if arg.is_empty() {
+        for i in 0..panes.len() {
+            if panes[i].focused { return i }
+        }
+        return 0
+    }
     for i in 0..panes.len() {
         if panes[i].pane_id == arg { return i }
     }
@@ -1598,10 +1750,11 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
     }
 }
 
-// Read the selected pane's screen (grid view) or build the sidebar frame
-// (sidebar view), and write one home + overwrite frame. The hint rides the
-// status line (prefix indicator / transient notes / errors).
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+// Render one frame: the sidebar view, the P7 TILED DESKTOP (tab bar +
+// server-rendered pane surface + mode bar), or — when the endpoint never
+// connected — the pre-P7 single-pane frame fallback. The hint rides the
+// mode bar / status line.
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     out.push("\x1b[H")
     if panes.len() == 0 {
@@ -1613,8 +1766,24 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
     if sidebar_mode {
         let frame = client.sidebar.sidebar_frame(rows, cols, groups, sel, panes.len(), pane.pane_id, hint)
         out.push(frame)
+    } else if ep_tiled {
+        // P7: the tiled desktop view — all panes of the active workspace at
+        // once (the server renders the surface; venule blits it under the
+        // tab bar and over the mode bar).
+        let din = client.desktop.DesktopInput {
+            surface: sess_surface.clone(),
+            tabs: sess_tabs.clone(),
+            focused_workspace_id: sess_focused_ws.clone(),
+            mode_label: mode_label.clone(),
+            hint: hint.clone(),
+            sel_idx: sel,
+            total: panes.len(),
+            sel_pane_id: pane.pane_id.clone()
+        }
+        let frame = client.desktop.desktop_frame(rows, cols, din)
+        out.push(frame)
     } else {
-        // P6f: format=ansi screen read; frame() parses SGR per row.
+        // Endpoint degraded: the pre-P7 single-pane frame (pane.read).
         let screen = client.api.pane_read_ansi(pane.pane_id, rows) ?? ""
         let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: hint.clone() }
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)

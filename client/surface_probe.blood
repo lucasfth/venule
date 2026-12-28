@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let path = client.endpoint.client_socket_path()
         std.sys.Stdio.eprintln("PROBE connecting to ${path}")
         let raw: i32 = -1
-        let conn_err: Option<std.sys.IoError> = try {
+        let _conn_err: Option<std.sys.IoError> = try {
             {
                 let fd: i32 = client.endpoint.connect_raw(path)?
                 raw = fd

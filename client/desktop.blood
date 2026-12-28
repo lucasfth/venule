@@ -1,0 +1,362 @@
+namespace client.desktop
+
+// ---------------------------------------------------------------------------
+// client.desktop — P7: the TILED DESKTOP view model (AUDIT UG1).
+//
+// herdr grounding (herdr-src rev 2ecf19a9):
+//   - The SERVER renders the active tab's tiled surface — every pane at its
+//     layout rect with borders, gaps, scrollbars and the zoomed treatment
+//     baked into styled cells (ui/tab_surface.rs compute_tab_surface_for,
+//     ui/panes.rs render_panes/render_pane_borders; the live probe
+//     evidence/tiled-view/probe-surface.txt confirms the chrome rides the
+//     cells: titled borders, scrollbar lane).
+//   - The CLIENT composes: tab bar row, the surface blitted into the
+//     pane-surface area, the mode bar restored over the area's bottom row
+//     (client/shell/composition.rs:344-352 blit_pane_surface +
+//     restore_mode_bar; render.rs render_mode_bar; tabs.rs render_tab_bar).
+//   - herdr's surface_size = the pane_surface rect = grid minus the tab bar
+//     (client/shell/state.rs:1231-1237); venule declares the same at hello.
+//
+// venule's layout (rows x cols, the P2 invariant — every row exactly cols
+// codepoints wide, escapes invisible):
+//   row 0        tab bar: the focused workspace's tabs (label, focused
+//                highlight, zoomed " Z" suffix — herdr tabs.rs:374-380
+//                tab_label). Truncation instead of herdr's scroll buttons
+//                (documented divergence; Lucas runs 1 tab/workspace).
+//   rows 1..=rows-1   the pane-surface area: the server's surface cells
+//                blitted 1:1 (CellData -> CellStyle is field-for-field —
+//                DESIGN-p6g §1.4; emitted through the P6f client.ansi
+//                path, so colors compose like every other venule view).
+//   row rows-1   the mode bar OVERWRITES the surface's bottom row (herdr
+//                parity: the mode bar renders inside the pane-surface area
+//                and is restored after the blit). Always drawn in venule —
+//                herdr hides it in plain terminal mode, but venule's status
+//                notes need a home (documented divergence).
+//
+// Degraded modes (documented):
+//   - surface.has == false (endpoint degraded or first ticks): placeholder
+//     rows; main.blood falls back to the pre-P7 single-pane frame when the
+//     endpoint never connected.
+//   - Surface/geometry mismatch after a resize: clip + pad (UG18's
+//     ClientShellResize re-declares the size on SIGWINCH).
+//   - One codepoint = one column (the P2 width approximation; CJK/emoji
+//     display width is P6i).
+// ---------------------------------------------------------------------------
+
+// One rendered tab-bar segment (hit geometry included — the tab-bar click
+// path hit-tests these, herdr's tab hits, mouse.rs tab path).
+pub struct TabSeg {
+    pub tab_id: str
+    pub label: str // herdr tab_label: label + " Z" when zoomed
+    pub focused: bool
+    pub x0: u64 // first column of the segment (inclusive)
+    pub x1: u64 // last column (inclusive)
+}
+
+pub struct DesktopInput {
+    pub surface: client.endpoint.SurfaceState
+    pub tabs: Vec<client.endpoint.SnapshotTab>
+    pub focused_workspace_id: str
+    pub mode_label: str // "" | "PREFIX" | "RESIZE" (the mode-bar segment)
+    pub hint: str // status hint / transient note (already default-filled)
+    pub sel_idx: u64
+    pub total: u64
+    pub sel_pane_id: str
+}
+
+// The focused workspace's tabs as rendered segments: " label " each (herdr's
+// tab segments are space-padded), zoomed tabs carry the " Z" suffix
+// (tabs.rs:374-380). x positions accumulate from 0; the caller truncates to
+// the host width. Segments beyond `budget` columns are dropped.
+pub fn tab_segments(tabs: Vec<client.endpoint.SnapshotTab>, focused_ws: str, budget: u64) -> Vec<TabSeg> {
+    let out: Vec<TabSeg> = Vec.new()
+    let used: u64 = 0
+    for i in 0..tabs.len() {
+        let t = tabs[i]
+        if t.workspace_id != focused_ws { continue }
+        let label = if t.zoomed { "${t.label} Z" } else { t.label.clone() }
+        let seg = " ${label} "
+        let w = client.render.codepoint_count(seg)
+        if used + w > budget { break }
+        out.push(TabSeg { tab_id: t.tab_id.clone(), label: seg, focused: t.focused, x0: used, x1: used + w - 1 })
+        used = used + w
+    }
+    out
+}
+
+// Pad an escape-carrying line to exactly `cols` VISIBLE codepoints. cell()
+// counts raw codepoints (escapes included), so it mis-pads styled lines;
+// this strips to measure and pads the visible remainder. Callers guarantee
+// the visible width never EXCEEDS cols (segments fit a budget; the hint is
+// cell-truncated), so only padding is needed here.
+pub fn fit_visible(line: str, cols: u64) -> str {
+    let vis = client.render.codepoint_count(client.render.strip_rev(line))
+    let out = ""
+    out.push(line)
+    if vis < cols { out.push(std.text.repeat(" ", cols - vis)) }
+    out
+}
+// The tab-bar row: segments joined, the focused tab reverse-videoed (venule
+// chrome uses basic SGR — the theme system is P9/UG6), padded to cols visible.
+pub fn tab_bar_row(segs: Vec<TabSeg>, cols: u64) -> str {
+    let line = ""
+    for i in 0..segs.len() {
+        let s = segs[i]
+        if s.focused {
+            line.push("\x1b[7m")
+            line.push(s.label)
+            line.push("\x1b[27m")
+        } else {
+            line.push(s.label)
+        }
+    }
+    if line.is_empty() {
+        line.push("(waiting for workspace snapshot)")
+    }
+    fit_visible(line, cols)
+}
+
+// One surface row blitted to exactly `cols` codepoints: every cell's symbol
+// codepoints + its CellData style (fg/bg/modifier map onto CellStyle
+// field-for-field), emitted through the P6f herdr-run path, then padded.
+// skip cells render their symbol (skip is a diff-rendering hint, not a
+// visibility flag — a full redraw shows the cell).
+pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) -> str {
+    let chars: Vec<u32> = Vec.new()
+    let styles: Vec<client.ansi.CellStyle> = Vec.new()
+    let hls: Vec<u64> = Vec.new()
+    let w = surface.width
+    if surface.has && row < surface.height {
+        let c: u64 = 0
+        while c < w && chars.len() < cols {
+            let idx: u64 = row * w + c
+            if idx < surface.cells.len() {
+                let cell: client.endpoint.PopupCell = surface.cells[idx]
+                let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
+                for cp: u32 in cell.symbol.chars() {
+                    if chars.len() >= cols { break }
+                    chars.push(cp)
+                    styles.push(style)
+                }
+            } else {
+                chars.push(32)
+                styles.push(client.ansi.default_style())
+            }
+            c = c + 1
+        }
+    }
+    while chars.len() < cols {
+        chars.push(32)
+        styles.push(client.ansi.default_style())
+    }
+    client.ansi.emit_styled_row(chars, styles, hls)
+}
+
+// The mode-bar row: "[MODE] hint" when a mode is active, else the hint
+// (herdr's mode segments, render.rs:31-100 — venule keeps them basic-SGR).
+// The mode segment is reverse-videoed; the hint is cell-truncated to the
+// remaining VISIBLE width so the row is exactly cols visible codepoints.
+pub fn mode_bar_row(mode_label: str, hint: str, cols: u64) -> str {
+    let seg = ""
+    if !mode_label.is_empty() { seg.push("${mode_label} ") }
+    let seg_vis = client.render.codepoint_count(seg)
+    let out = ""
+    if seg_vis > 0 && seg_vis < cols {
+        out.push("\x1b[7m")
+        out.push(seg)
+        out.push("\x1b[27m")
+    }
+    // Fit the hint (plain — no escapes, so cell() counts visible codepoints)
+    // to the remaining width; a too-narrow row drops the segment entirely.
+    let remaining = if cols > seg_vis && !(seg_vis > 0 && seg_vis >= cols) { cols - seg_vis } else { cols }
+    out.push(client.render.cell(hint, remaining, "─"))
+    fit_visible(out, cols)
+}
+
+// The full desktop frame: tab bar + surface area + mode bar (rows x cols).
+pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    if rows == 1 {
+        // Degenerate: the status hint only (the P2 frame()'s rows==1 shape).
+        return client.render.cell(input.hint, cols, "─")
+    }
+    let segs = tab_segments(input.tabs, input.focused_workspace_id, cols)
+    let body: Vec<str> = Vec.new()
+    body.push(tab_bar_row(segs, cols))
+    if rows == 2 {
+        // No surface area: tab bar + mode bar.
+        body.push(mode_bar_row(input.mode_label, input.hint, cols))
+        return std.text.join(body, "\r\n")
+    }
+    // Surface area: rows 1..=rows-1 (rows-1 rows — the declared surface
+    // size). The mode bar overwrites the last one (herdr parity).
+    let i: u64 = 1
+    while i < rows - 1 {
+        if input.surface.has {
+            body.push(surface_line(input.surface, i - 1, cols))
+        } else {
+            // Degraded: placeholder rows (main.blood keeps the pre-P7
+            // single-pane frame when the endpoint never connected at all).
+            let mid = i == (rows / 2)
+            if mid {
+                let ph = "waiting for server pane surface (endpoint degraded?) — pane input still forwards"
+                let pad = client.render.cell(ph, cols, " ")
+                body.push(pad)
+            } else {
+                body.push(client.render.cell("", cols, " "))
+            }
+        }
+        i = i + 1
+    }
+    body.push(mode_bar_row(input.mode_label, input.hint, cols))
+    std.text.join(body, "\r\n")
+}
+
+// --- hit-testing (the P6h-deferred layout clicks, DESIGN-p6h §5.1-§5.2) ----
+//
+// Screen coordinates: row 0 = the tab bar; rows 1.. map to surface rows
+// row-1. Split-divider hits take precedence over pane-rect hits (herdr's
+// mouse.rs:2195-2240 hit order). All surface coords are (sx, sy) with sy
+// already offset past the tab bar.
+
+// The tab segment under column `col` (Option — None = between segments).
+pub fn tab_hit_at(segs: Vec<TabSeg>, col: u64) -> Option<u64> {
+    for i in 0..segs.len() {
+        let s = segs[i]
+        if col >= s.x0 && col <= s.x1 { return Option.Some(i) }
+    }
+    Option.None
+}
+
+// The pane whose surface rect contains (sx, sy) (herdr's pane-rect hit;
+// border clicks included — the rect spans the borders).
+pub fn pane_hit_at(surface: client.endpoint.SurfaceState, sx: u64, sy: u64) -> Option<u64> {
+    for i in 0..surface.panes.len() {
+        let p = surface.panes[i]
+        if sx >= p.rect.x && sx < p.rect.x + p.rect.width && sy >= p.rect.y && sy < p.rect.y + p.rect.height {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+// The split whose hit_rect contains (sx, sy).
+pub fn split_hit_at(surface: client.endpoint.SurfaceState, sx: u64, sy: u64) -> Option<u64> {
+    for i in 0..surface.panes.len() {
+        let s = surface.splits[i]
+        if sx >= s.hit_rect.x && sx < s.hit_rect.x + s.hit_rect.width && sy >= s.hit_rect.y && sy < s.hit_rect.y + s.hit_rect.height {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
+// The split-drag ratio in per-mille (0.100..0.900 — herdr's clamp,
+// pane_split_ratio mouse.rs:441-451) from the drag pointer, the grab offset
+// (pos - pointer at grab time) and the split's area/length. Integer math —
+// the wire ratio is serialized "0.NNN" by client.api.
+pub fn split_ratio_permille(horizontal: bool, pointer: u64, grab_offset: u64, area: client.endpoint.SurfaceRect) -> u64 {
+    let origin: i64 = (if horizontal { area.x } else { area.y }).to_i64()
+    let length: i64 = (if horizontal { area.width } else { area.height }).to_i64()
+    if length == 0 { return 500 }
+    // num = pointer + grab_offset - origin (i64 so a negative numerator is
+    // representable; the clamp below bounds it to 100..900 per-mille).
+    let p: i64 = pointer.to_i64()
+    let g: i64 = grab_offset.to_i64()
+    let num: i64 = p + g - origin
+    let scaled: i64 = num * 1000
+    let permille: i64 = scaled / length
+    let clamped: i64 = if permille < 100 { 100 } else { if permille > 900 { 900 } else { permille } }
+    clamped.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
+    // A synthetic 40x6 surface: 2x2 of styled cells.
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    let syms: Vec<str> = Vec.new()
+    syms.push("A")
+    syms.push("B")
+    syms.push("C")
+    syms.push("D")
+    for i in 0..4 {
+        let fg = if i == 1 { (1u64 << 24) | 2 } else { 0u64 } // indexed color 2 (packed 0x01NNNNNN)
+        cells.push(client.endpoint.PopupCell { symbol: syms[i].clone(), fg, bg: 0, modifier: 0, skip: false })
+    }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 2, width: 40, height: 6, cells, panes: Vec.new(), splits: Vec.new() }
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
+    tabs.push(client.endpoint.SnapshotTab { tab_id: "w6:t1", workspace_id: "w6", number: 1, label: "EcoRay", custom_label: false, zoomed: false, focused: false, agent_status: "idle" })
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q" }
+    let f = desktop_frame(8, 40, input)
+    let lines = f.split("\r\n")
+    assert lines.len() == 8
+    // The rows x cols invariant with escapes invisible.
+    let ok = true
+    for l in lines {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 40 { ok = false }
+    }
+    assert ok
+    // Row 0: the tab bar — the focused workspace's tab only, reverse-videoed.
+    assert lines[0].contains("Personal")
+    assert !lines[0].contains("EcoRay")
+    assert lines[0].contains("\x1b[7m")
+    // Rows 1..6: the surface blit (row 1 = surface row 0 = "A"/"B"...).
+    assert lines[1].contains("A")
+    assert lines[1].contains("B")
+    assert lines[1].contains("\x1b[0;38;5;2;49m") // the fg-2 cell's herdr run
+    // Row 7: the mode bar with the hint.
+    assert lines[7].contains("ctrl+b:commands")
+}
+
+test "desktop_frame renders the zoom suffix, mode segment and the placeholder" {
+    let surf = client.endpoint.SurfaceState { has: false, boot_id: "", projection_revision: 0, surface_revision: 0, width: 0, height: 0, cells: Vec.new(), panes: Vec.new(), splits: Vec.new() }
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: true, focused: true, agent_status: "working" })
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q" }
+    let f = desktop_frame(6, 40, input)
+    let lines = f.split("\r\n")
+    assert lines.len() == 6
+    // The zoomed tab carries herdr's " Z" suffix (tabs.rs:374-380).
+    assert lines[0].contains("Personal Z")
+    // The mode segment renders.
+    assert lines[5].contains("PREFIX")
+    assert lines[5].contains("next key = command")
+    // No surface: the placeholder row (the mid row of the surface area).
+    assert f.contains("waiting for server pane surface")
+    // Degenerate sizes.
+    assert desktop_frame(0, 40, input) == ""
+    assert desktop_frame(1, 40, input).split("\r\n").len() == 1
+    assert desktop_frame(2, 40, input).split("\r\n").len() == 2
+}
+
+test "hit-testing resolves tab, pane and split targets + the split ratio" {
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    tabs.push(client.endpoint.SnapshotTab { tab_id: "w6:t1", workspace_id: "w6", number: 1, label: "EcoRay", custom_label: false, zoomed: false, focused: false, agent_status: "idle" })
+    tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
+    let segs = tab_segments(tabs, "w9", 40)
+    assert segs.len() == 1
+    assert segs[0].tab_id == "w9:t1"
+    assert tab_hit_at(segs, segs[0].x0).is_some()
+    assert tab_hit_at(segs, 39).is_none() // beyond the segment
+    // A pane surface with one pane + one split.
+    let panes: Vec<client.endpoint.SurfacePane> = Vec.new()
+    panes.push(client.endpoint.SurfacePane { pane_id: "w9:p1Q", content_revision: 0, rect: client.endpoint.SurfaceRect { x: 0, y: 0, width: 20, height: 10 }, inner_rect: client.endpoint.SurfaceRect { x: 1, y: 1, width: 18, height: 8 }, has_scrollbar: false, scrollbar_rect: client.endpoint.SurfaceRect { x: 0, y: 0, width: 0, height: 0 }, has_scroll: false, scroll_offset: 0, scroll_max: 0, scroll_viewport: 0, focused: true, mouse_reporting: false, sgr_pixel_mouse: false, alternate_screen_active: false, pixel_width: 0, pixel_height: 0 })
+    let splits: Vec<client.endpoint.SurfaceSplit> = Vec.new()
+    splits.push(client.endpoint.SurfaceSplit { horizontal: true, pos: 20, area: client.endpoint.SurfaceRect { x: 0, y: 0, width: 40, height: 10 }, hit_rect: client.endpoint.SurfaceRect { x: 19, y: 0, width: 2, height: 10 }, path: Vec.new() })
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 40, height: 10, cells: Vec.new(), panes, splits }
+    assert pane_hit_at(surf, 5, 5).is_some()
+    assert pane_hit_at(surf, 5, 25).is_none() // below the surface
+    assert split_hit_at(surf, 19, 5).is_some()
+    assert split_hit_at(surf, 30, 5).is_none()
+    // The ratio: herdr's clamp + per-mille math.
+    let area = client.endpoint.SurfaceRect { x: 0, y: 0, width: 40, height: 10 }
+    assert split_ratio_permille(true, 20, 0, area) == 500
+    assert split_ratio_permille(true, 4, 0, area) == 100 // 4/40 = 0.1 -> clamped floor
+    assert split_ratio_permille(true, 40, 0, area) == 900 // capped
+    assert split_ratio_permille(true, 0, 30, area) == 750 // grab offset counts
+}

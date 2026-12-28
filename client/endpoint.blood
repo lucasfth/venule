@@ -395,8 +395,11 @@ pub fn connect_raw(path: str) -> i32 needs { std.sys.Unix } fails { std.sys.IoEr
 // pushes NOTHING to the connection (no welcome, no shell.snapshot.v1,
 // no PaneSurface); verified live: a bare connect leaves the snapshot
 // empty and command bindings fall back (DESIGN §1.4; probe_endpoint.py
-// is the proven shape). surface_size is venule's real host grid; herdr
-// sizes popups at 90% of it minus chrome.
+// is the proven shape). P7: surface_size is the tiled view's PANE-SURFACE
+// area — the host grid minus the tab-bar row (herdr's surface_size()
+// returns the pane_surface rect, client/shell/state.rs:1231-1237; the mode
+// bar renders INSIDE that area, over its bottom row, and is restored after
+// the blit — composition.rs:344-352). herdr sizes popups at 90% of it.
 pub fn hello_frame(rows: u64, cols: u64) -> std.bytes.Bytes {
     let hello: str = "{\"generation\":1,\"cell_width_px\":8,\"cell_height_px\":16,\"surface_size\":{\"cols\":${cols},\"rows\":${rows}},\"pixel_mouse\":false,\"direct_graphics\":false,\"endpoint_keybindings\":false,\"mouse_capture\":false,\"surface_active\":true,\"surface_reuse\":false,\"surface_delta\":false,\"surface_scroll\":false,\"snapshot_codecs\":[\"shell.snapshot.v1\"],\"surface_codecs\":[\"shell.surface.v1\"],\"input_codecs\":[\"shell.input.semantic.v1\"],\"blob_codecs\":[\"shell.blob.v1\"]}"
     let body: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -410,6 +413,33 @@ pub fn hello_frame(rows: u64, cols: u64) -> std.bytes.Bytes {
 // "endpoint degraded" (command bindings fall back, DESIGN-p6g §3.5).
 pub fn send_hello(ep_fd: std.os.Fd, rows: u64, cols: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     send_frame(ep_fd, hello_frame(rows, cols))?
+    true
+}
+
+// P7/UG18: ClientShellResize (tag 12, wire.rs:571-583) — re-declare the
+// surface size after SIGWINCH so the server reflows the pane PTYs and
+// re-renders the surface (the ServerEvent::ClientShellResize path,
+// headless.rs:2240-2260: terminal_size + request_repaint +
+// resize_shell_tab_if_controller; AUDIT UG18 — before P7 a resize only
+// re-rendered locally and the pane PTYs kept stale dimensions).
+// Field order: cell_width_px, cell_height_px, surface_size{cols,rows},
+// pixel_mouse — the hello's declared cell size / pixel-mouse values ride
+// unchanged (the resize carries geometry only).
+pub fn resize_frame(cols: u64, rows: u64) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 12) // ClientMessage::ClientShellResize
+    wc_push(mut body, 8) // cell_width_px (hello-declared)
+    wc_push(mut body, 16) // cell_height_px (hello-declared)
+    wc_push(mut body, cols) // surface_size.cols
+    wc_push(mut body, rows) // surface_size.rows
+    wc_push(mut body, 0) // pixel_mouse: false (hello-declared)
+    framed(body)
+}
+
+// Send the resize. IoError (server gone) propagates; main swallows (the
+// session freezes exactly like every other endpoint failure, P6g §3.5).
+pub fn send_resize(ep_fd: std.os.Fd, cols: u64, rows: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, resize_frame(cols, rows))?
     true
 }
 

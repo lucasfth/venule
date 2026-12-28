@@ -649,6 +649,51 @@ pub fn pane_focus(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fail
     true
 }
 
+// P7: tab.focus {tab_id} (TabTarget) — the tab bar's click path and the
+// UG2 tab navigation (herdr's TabFocus action, actions.rs:975-991, drives
+// the same method; switch_workspace_tab moves the focused workspace's tab).
+// Response: TabInfo envelope — ok = no error envelope.
+pub fn tab_focus(tab_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let tab_json = json_escape(tab_id)
+    let req = "{\"id\":\"venule-tab-focus\",\"method\":\"tab.focus\",\"params\":{\"tab_id\":\"${tab_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// P7: layout.set_split_ratio {tab_id, pane_id:null, path, ratio} — the
+// split-divider drag path (herdr's mouse.rs:1182-1190 sends exactly this
+// shape for ClientChromeDrag::PaneSplit). ratio rides as "0.NNN" built from
+// per-mille integer math (herdr clamps 0.1..0.9 — pane_split_ratio,
+// mouse.rs:441-451); no float formatting is needed.
+pub fn layout_set_split_ratio(tab_id: str, path: Vec<bool>, ratio_permille: u64) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let tab_json = json_escape(tab_id)
+    let path_json = "["
+    for p in 0..path.len() {
+        if p > 0 { path_json.push(",") }
+        if path[p] { path_json.push("true") } else { path_json.push("false") }
+    }
+    path_json.push("]")
+    let r = if ratio_permille < 100 { 100 } else { if ratio_permille > 900 { 900 } else { ratio_permille } }
+    let r32: u32 = r.to_u32()
+    let ratio_json = "0."
+    let d1: u32 = r32 / 100
+    let d2: u32 = (r32 / 10) % 10
+    let d3: u32 = r32 % 10
+    std.text.push_scalar(mut ratio_json, 48 + d1)
+    std.text.push_scalar(mut ratio_json, 46) // '.'
+    std.text.push_scalar(mut ratio_json, 48 + d2)
+    std.text.push_scalar(mut ratio_json, 48 + d3)
+    let req = "{\"id\":\"venule-split-ratio\",\"method\":\"layout.set_split_ratio\",\"params\":{\"tab_id\":\"${tab_json}\",\"pane_id\":null,\"path\":${path_json},\"ratio\":${ratio_json}}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
 // P6h: pane.get {pane_id} (PaneTarget) -> result.pane.scroll — the
 // ScrollMetrics {offset_from_bottom, max_offset_from_bottom, viewport_rows}
 // (herdr-src src/pane/terminal.rs:52-56; live-probe verified,

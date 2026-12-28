@@ -394,9 +394,10 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
 
 // Strip the CSI escapes (test helper: the rows x cols invariant counts
 // visible codepoints). Venule's frames carry \x1b[7m/\x1b[27m (selection/
-// cursor) and the P6d search styles \x1b[43m/\x1b[49m, \x1b[1;43m/
-// \x1b[22;49m — every CSI…m sequence is stripped.
-priv fn strip_rev(s: str) -> str {
+// cursor), the P6d search styles \x1b[43m/\x1b[49m, \x1b[1;43m/
+// \x1b[22;49m and the P7 tab-bar/mode-bar reverse video — every CSI…m
+// sequence is stripped. P7: pub for client.desktop's frame tests.
+pub fn strip_rev(s: str) -> str {
     let out = ""
     let i: u64 = 0
     let n = s.len()

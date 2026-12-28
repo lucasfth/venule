@@ -1,0 +1,24 @@
+ ✓ venule P0: Blood toolchain + Probe A (PTY/raw-mode/render) + Probe B (herdr  
+ API attach) — worker running  (0c564739-637f-410a-9f98-62420db16c21)           
+ ✓ venule P1: repo scaffold (README/ARCHITECTURE/ACCEPTANCE, pinned versions) + 
+ push  (8e514d13-ed65-416e-b15d-85a492cb2ff6)                                   
+ ✓ venule P2: Blood client runtime — terminal I/O, cell renderer, herdr API     
+ client, attach + pane grid  (81442284-9b7b-4f44-a79b-99a2aeb628e3)             
+ ✓ venule P3: parity sweep — tabs/sidebar/keymaps/copy-mode/config.toml/plugins 
+ + client.patch agent-sidebar features  (f9df73ff-d52a-4a44-89fa-335875d8686f)  
+ ✓ venule P4: proof run against live herdr server, published + tagged, report   
+ receipts to Lucas  (f5527cb9-6865-46b8-8188-3595c218e661)                      
+ ✓ venule P5: port harness Python (368 LOC) to Blood — pty_harness +            
+ render_capture  (a3b28272-5b04-4e8b-b663-74adeb0acb07)                         
+ ✓ venule P6a: input forwarding + responsive output (pass-through keystrokes to 
+ focused pane, refresh-on-input) — worker 09cd24cc running                      
+ (3d752344-fdfe-4427-b8f0-b18ab1509e33)                                         
+ ✓ venule P6b: copy mode — scrollback navigation + selection + copy (OSC        
+ 52/pbcopy)  (80a1697b-e2b3-4905-8890-aa0951725546)                             
+ ✓ venule P6c: key dispatch parity — herdr model (config direct bindings →      
+ prefix → pane); bare q/n/p/s reach the pane; commands prefix/config-scoped     
+ (89c58e13-7e69-4165-aae5-c2d783900d5c)                                         
+ [0;38;2;157;165;169;49m... (widget truncated)[0m                                                         
+[0;38;2;137;220;235;49m╭─ [0;1;38;2;137;220;235;49mHERDR[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mBLOOD[0;38;2;137;220;235;49m ────────────────────────────────────────────────────────────────╮[0m
+[0;38;2;137;220;235;49m│[0mx[0;38;2;30;30;46;48;2;205;214;244m [0m                                                                            [0;38;2;137;220;235;49m│[0m
+[0;38;2;137;220;235;49m╰  ◉ Mimer Swift Qwen4 35B A3B (Basalt)  ›  config  ⎇ main ─ 45% ctx · medium  ╯[0m

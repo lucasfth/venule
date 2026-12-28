@@ -1,0 +1,5 @@
+                                  ┌─ remove worktree ────────────────────────────────────────────────────┐
+                                  │ remove worktree checkout                                             │
+                                  │   /Users/lucasfreytorreshanson/.herdr/worktrees/config/worktree-quiet│
+                                  │ enter remove · esc cancel                                            │
+                                  └─  ───────────────────────────────────────────────────────────────────┘

@@ -1,0 +1,24 @@
+ [0;1;39;49mlayout[0m, [0;1;39;49mIME[0m, and [0;1;39;49mremote/SSH[0m. Absent that, I'll let P10 run to full surface pari
+ need to do anything.                                                           
+                                                                                
+[0;38;2;157;165;169;49mWorkers · 3 active · /subagents-fleet[0m                                           
+[0;38;2;226;171;136;49m[0m [0;38;2;250;179;135;49m●[0m [0;38;2;222;224;225;49mtask[0;38;2;157;165;169;49m · venule P10 ecosystem p[0m… · mimer/Qwen4-35B-A3B-Q6_K.gguf · medium · To
+[0;38;2;249;226;175;49m[0m [0;38;2;249;226;175;49m?[0m [0;38;2;222;224;225;49mtask[0;38;2;157;165;169;49m · venule P9 themes/UX/pe[0m… · mimer/Qwen4-35B-A3B-Q6_K.gguf · medium · Ne
+[0;38;2;135;204;217;49m[0m [0;38;2;137;220;235;49m●[0m [0;38;2;222;224;225;49mtask[0;38;2;157;165;169;49m · venule P10 ecosystem p[0m… · mimer/Qwen4-35B-A3B-Q6_K.gguf · medium · ac
+ Todos                                                                          
+ ✓ venule P0: Blood toolchain + Probe A (PTY/raw-mode/render) + Probe B (herdr A
+ worker running  (0c564739-637f-410a-9f98-62420db16c21)                         
+ ✓ venule P1: repo scaffold (README/ARCHITECTURE/ACCEPTANCE, pinned versions) + 
+ (8e514d13-ed65-416e-b15d-85a492cb2ff6)                                         
+ ✓ venule P2: Blood client runtime — terminal I/O, cell renderer, herdr API clie
+ pane grid  (81442284-9b7b-4f44-a79b-99a2aeb628e3)                              
+ ✓ venule P3: parity sweep — tabs/sidebar/keymaps/copy-mode/config.toml/plugins 
+ agent-sidebar features  (f9df73ff-d52a-4a44-89fa-335875d8686f)                 
+ ✓ venule P4: proof run against live herdr server, published + tagged, report re
+ Lucas  (f5527cb9-6865-46b8-8188-3595c218e661)                                  
+ ✓ venule P5: port harness Python (368 LOC) to Blood — pty_harness + render_capt
+ (a3b28272-5b04-4e8b-b663-74adeb0acb07)                                         
+ ✓ venule P6a: input forwarding + responsive output (pass-through keystrokes to 
+ refresh-on-input) — worker 09cd24cc running  (3d752344-fdfe-4427-b8f0-b18ab1509
+ ✓ venule P6b: copy mode — scrollback navigation + selection + copy (OSC 52/pbco
+ (80a1697b-e2b3-4905-8890-aa0951725546)                                         

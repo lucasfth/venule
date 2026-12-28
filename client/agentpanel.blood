@@ -1,0 +1,608 @@
+namespace client.agentpanel
+
+// ---------------------------------------------------------------------------
+// client.agentpanel — venule P10/UG17: the herdr-parity agent panel model
+// (DESIGN-p10 §1 UG17, §2).
+//
+// herdr's agent panel (client/shell/agent_sidebar.rs) lists AGENTS ONLY —
+// the server projection carries just is_agent_terminal panes
+// (app/agents.rs:377-381; live: 2 of Lucas's 8 panes are agents). venule's
+// P3a sidebar listed ALL panes (the documented UG17 gap). This module ports
+// herdr's row model:
+//
+//   - ordering: ordered_agent_pane_ids (agent_sidebar.rs:20-46) — an active
+//     agent view (agent_view_label) uses the server-pushed agent_order
+//     filtered to present agents; sort "priority" orders by
+//     (status_priority DESC, state_change_seq DESC) (shell.rs:203-212:
+//     blocked 4, done 3, working 2, idle 1, unknown 0); sort "spaces"
+//     (default; alias "workspaces") keeps the snapshot order (label
+//     "grouped").
+//   - indicator: status_icon(status, ui.status_indicators)
+//     (shell.rs:178-199) — dots ● working/blocked/done, ○ idle, · unknown;
+//     symbols × blocked, ◐ working, ✓ done, ○ idle, · unknown.
+//   - status text: state_labels[status_text(status)] override else
+//     sidebar_status_text (agent_sidebar.rs:270-275, 385-393 —
+//     blocked/done/working/idle; Unknown maps to "idle").
+//   - agent label chain: display_agent -> name -> agent -> title
+//     (agent_sidebar.rs:262-266). Divergence (DESIGN-p10 §3.1): venule
+//     decodes null Option fields to "", so the chain takes the first
+//     NON-EMPTY value (herdr's Option::or would stop at Some("")).
+//
+// Grouping divergence (DESIGN-p10 §3.1): herdr's panel is a FLAT list;
+// venule's sidebar keeps its P3a machine/workspace group headers. Agents
+// group by workspace (first-appearance order over the ordered list); rows
+// within a group follow the ordered list. Selection stays 1:1: every row
+// carries pane_index into the FULL flat pane list.
+//
+// When the endpoint snapshot carries no agents (degraded endpoint),
+// build_sidebar_groups falls back to the P3a all-panes model unchanged.
+// ---------------------------------------------------------------------------
+
+// herdr shell.rs:178-199 — the status indicator glyph for
+// ui.status_indicators ("dots" default | "symbols").
+pub fn status_icon(status: str, indicators: str) -> str {
+    if indicators == "symbols" {
+        if status == "blocked" { return "×" }
+        if status == "working" { return "◐" }
+        if status == "done" { return "✓" }
+        if status == "idle" { return "○" }
+        return "·"
+    }
+    // dots (herdr default)
+    if status == "working" || status == "blocked" || status == "done" { return "●" }
+    if status == "idle" { return "○" }
+    return "·"
+}
+
+// herdr shell.rs:203-212 — priority sort weight.
+pub fn status_priority(status: str) -> u64 {
+    if status == "blocked" { return 4 }
+    if status == "done" { return 3 }
+    if status == "working" { return 2 }
+    if status == "idle" { return 1 }
+    return 0
+}
+
+// herdr shell.rs:214-222 — the state_labels lookup key.
+pub fn status_text(status: str) -> str {
+    if status == "working" { return "working" }
+    if status == "blocked" { return "blocked" }
+    if status == "done" { return "done" }
+    if status == "idle" { return "idle" }
+    return "unknown"
+}
+
+// herdr agent_sidebar.rs:385-393 — the fallback status text.
+pub fn sidebar_status_text(status: str) -> str {
+    if status == "blocked" { return "blocked" }
+    if status == "done" { return "done" }
+    if status == "working" { return "working" }
+    return "idle" // Idle | Unknown -> "idle"
+}
+
+// herdr agent_sidebar.rs:270-275 — the row's status text: the server's
+// per-status label override when present, else sidebar_status_text.
+pub fn agent_state_text(a: client.endpoint.SnapshotAgent) -> str {
+    let want = status_text(a.agent_status)
+    for pair in a.state_labels {
+        if pair.0 == want {
+            if pair.1.trim().len() > 0 {
+                return pair.1.clone()
+            }
+        }
+    }
+    sidebar_status_text(a.agent_status)
+}
+
+// herdr agent_sidebar.rs:262-266 — the agent label chain (first non-empty;
+// DESIGN-p10 §3.1 divergence noted in the header).
+pub fn agent_label_chain(a: client.endpoint.SnapshotAgent) -> str {
+    if a.display_agent.trim().len() > 0 { return a.display_agent.clone() }
+    if a.name.trim().len() > 0 { return a.name.clone() }
+    if a.agent.trim().len() > 0 { return a.agent.clone() }
+    if a.title.trim().len() > 0 { return a.title.clone() }
+    ""
+}
+
+// herdr agent_sidebar.rs:20-46 ordered_agent_pane_ids. `sort` is
+// "spaces" (default) | "priority"; agent_view_label != "" selects the
+// agent-order path. Priority uses std.sort.sort_by_key (STABLE, std/
+// sort.blood:829-857) with an inverted key so the ascending sort yields
+// herdr's (priority DESC, state_change_seq DESC) order; equal keys keep
+// snapshot order (herdr's Rust sort_by_key is stable too).
+
+// P10/UG17: the priority sort key — comparisons inverted so the ascending
+// stable sort places higher priority first, then higher state_change_seq.
+@derive(Copy)
+priv struct PrioritySortKey {
+    pri: u64
+    seq: u64
+}
+
+impl std.Ord for PrioritySortKey {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a.pri != b.pri {
+            return b.pri.cmp(a.pri) // priority DESC
+        }
+        b.seq.cmp(a.seq) // state_change_seq DESC
+    }
+    fn unordered(_v: Self) -> bool { false }
+}
+pub fn ordered_agent_ids(
+    agents: Vec<client.endpoint.SnapshotAgent>,
+    agent_order: Vec<str>,
+    agent_view_label: str,
+    sort: str
+) -> Vec<str> {
+    if agent_view_label.trim().len() > 0 {
+        let out: Vec<str> = Vec.new()
+        for want in agent_order {
+            for a in agents {
+                if a.pane_id == want {
+                    out.push(want.clone())
+                }
+            }
+        }
+        return out
+    }
+    if sort == "priority" {
+        let sorted: Vec<client.endpoint.SnapshotAgent> = agents.clone()
+        sorted.sort_by_key(|a: client.endpoint.SnapshotAgent| -> PrioritySortKey {
+            PrioritySortKey {
+                pri: status_priority(a.agent_status),
+                seq: a.state_change_seq
+            }
+        })
+        let ids: Vec<str> = Vec.new()
+        for a in sorted { ids.push(a.pane_id.clone()) }
+        return ids
+    }
+    // "spaces" (default): snapshot order.
+    let out: Vec<str> = Vec.new()
+    for a in agents { out.push(a.pane_id.clone()) }
+    out
+}
+
+// The workspace label lookup (sidebar.blood's workspace_label_for is priv;
+// duplicated here to keep sidebar.blood untouched for the P9 merge).
+fn workspace_label_for(workspaces: Vec<client.api.WorkspaceRef>, workspace_id: str) -> str {
+    for w in workspaces {
+        if w.workspace_id == workspace_id {
+            return w.label.clone()
+        }
+    }
+    workspace_id.clone()
+}
+
+// The flat pane index of a pane_id (-1 when absent — the row is skipped;
+// herdr's filter_map drops agents whose pane/workspace is missing,
+// agent_sidebar.rs:243-256).
+fn pane_index_of(panes: Vec<client.api.PaneRef>, pane_id: str) -> i64 {
+    for i in 0..panes.len() {
+        if panes[i].pane_id == pane_id {
+            return i.to_i64()
+        }
+    }
+    -1i64
+}
+
+// The herdr-parity agents-only sidebar groups (DESIGN-p10 §2). Returns the
+// P3a SidebarGroup shape so the existing frame renderer, token attach and
+// selection mapping work unchanged. When the snapshot carries no agents,
+// falls back to client.sidebar.build_groups (the degraded-endpoint path).
+pub fn build_sidebar_groups(
+    panes: Vec<client.api.PaneRef>,
+    workspaces: Vec<client.api.WorkspaceRef>,
+    machine: str,
+    snap: client.endpoint.Snapshot,
+    sort: str,
+    indicators: str
+) -> Vec<client.sidebar.SidebarGroup> {
+    if snap.agents.len() == 0 {
+        return client.sidebar.build_groups(panes, workspaces, machine)
+    }
+    let ordered = ordered_agent_ids(snap.agents.clone(), snap.agent_order.clone(), snap.agent_view_label, sort)
+    let groups: Vec<client.sidebar.SidebarGroup> = Vec.new()
+    for want in ordered {
+        // Find the agent record.
+        let found: Option<client.endpoint.SnapshotAgent> = Option.None
+        for a in snap.agents {
+            if a.pane_id == want { found = Option.Some(a.clone()) }
+        }
+        let a = match found {
+            .Some(x) => x,
+            .None => { continue }
+        }
+        let pidx = pane_index_of(panes, want)
+        if pidx < 0 { continue }
+        let wid = a.workspace_id.clone()
+        let wlabel = workspace_label_for(workspaces, wid)
+        let label = agent_label_chain(a)
+        // Title fallback chain (venule P3a): the agent label first; when the
+        // label chain is empty, the pane title chain; then the workspace.
+        let title = label.clone()
+        if title.trim().len() == 0 {
+            let p = panes[pidx.to_u64()]
+            title = client.sidebar.resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel)
+        }
+        let row = client.sidebar.SidebarRow {
+            pane_id: want.clone(),
+            pane_index: pidx.to_u64(),
+            icon: status_icon(a.agent_status, indicators),
+            title,
+            status_label: agent_state_text(a),
+            focused: a.focused
+        }
+        if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
+            let rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+            rows.push(row)
+            groups.push(client.sidebar.SidebarGroup {
+                machine: machine.clone(),
+                workspace_id: wid.clone(),
+                workspace_label: wlabel.clone(),
+                rows,
+                host_load: "",
+                host_storage: "",
+                branch: "",
+                git_ahead: 0,
+                git_behind: 0
+            })
+        } else {
+            groups[groups.len() - 1].rows.push(row)
+        }
+    }
+    groups
+}
+
+// --- Agent-scoped navigation (herdr actions.rs:893-925) --------------------
+
+// FocusAgent(index): the ordered agent list's pane_id at index, or "" when
+// out of range (herdr: agents.get(index)? -> None -> no-op).
+pub fn agent_at(
+    agents: Vec<client.endpoint.SnapshotAgent>,
+    agent_order: Vec<str>,
+    agent_view_label: str,
+    sort: str,
+    index: u64
+) -> str {
+    let ordered = ordered_agent_ids(agents, agent_order, agent_view_label, sort)
+    if index < ordered.len() {
+        return ordered[index].clone()
+    }
+    ""
+}
+
+// Next/PreviousAgent: wrap the ordered list from the focused pane's
+// position (herdr actions.rs:902-925). focused_pane_id absent/not an agent:
+// next -> 0, previous -> len-1. Returns "" when the list is empty.
+pub fn agent_cycle(
+    agents: Vec<client.endpoint.SnapshotAgent>,
+    agent_order: Vec<str>,
+    agent_view_label: str,
+    sort: str,
+    focused_pane_id: str,
+    forward: bool
+) -> str {
+    let ordered = ordered_agent_ids(agents, agent_order, agent_view_label, sort)
+    if ordered.len() == 0 {
+        return ""
+    }
+    let current: i64 = -1i64
+    for i in 0..ordered.len() {
+        if ordered[i] == focused_pane_id { current = i.to_i64() }
+    }
+    let n = ordered.len().to_i64()
+    let next = if current >= 0 {
+        if forward {
+            (current + 1i64) % n
+        } else {
+            (current + n - 1i64) % n
+        }
+    } else if forward {
+        0i64
+    } else {
+        n - 1i64
+    }
+    ordered[next.to_u64()].clone()
+}
+
+// --- Fixture tests ----------------------------------------------------------
+
+test "status icons follow the herdr dots/symbols tables" {
+    assert status_icon("working", "dots") == "●"
+    assert status_icon("blocked", "dots") == "●"
+    assert status_icon("done", "dots") == "●"
+    assert status_icon("idle", "dots") == "○"
+    assert status_icon("unknown", "dots") == "·"
+    assert status_icon("", "dots") == "·"
+    assert status_icon("blocked", "symbols") == "×"
+    assert status_icon("working", "symbols") == "◐"
+    assert status_icon("done", "symbols") == "✓"
+    assert status_icon("idle", "symbols") == "○"
+    assert status_icon("unknown", "symbols") == "·"
+}
+
+test "status priority and text tables match herdr" {
+    assert status_priority("blocked") == 4
+    assert status_priority("done") == 3
+    assert status_priority("working") == 2
+    assert status_priority("idle") == 1
+    assert status_priority("unknown") == 0
+    assert status_text("working") == "working"
+    assert status_text("unknown") == "unknown"
+    assert sidebar_status_text("blocked") == "blocked"
+    assert sidebar_status_text("done") == "done"
+    assert sidebar_status_text("working") == "working"
+    assert sidebar_status_text("idle") == "idle"
+    assert sidebar_status_text("unknown") == "idle"
+}
+
+fn mk_agent(move pane_id: str, move status: str, seq: u64, move ws: str) -> client.endpoint.SnapshotAgent {
+    client.endpoint.SnapshotAgent {
+        pane_id,
+        workspace_id: ws,
+        tab_id: "${ws}:t1",
+        name: "",
+        display_agent: "",
+        agent: "pi",
+        title: "",
+        terminal_title: "",
+        terminal_title_stripped: "",
+        agent_status: status,
+        state_change_seq: seq,
+        state_labels: Vec.new(),
+        tokens: Vec.new(),
+        focused: false
+    }
+}
+
+test "ordered ids: snapshot order, priority order, agent view filter" {
+    let a1 = mk_agent("w9:p1", "idle", 5, "w9")
+    let a2 = mk_agent("w9:p2", "blocked", 9, "w9")
+    let a3 = mk_agent("w6:p1", "working", 7, "w6")
+    let agents: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    agents.push(a1)
+    agents.push(a2)
+    agents.push(a3)
+    // spaces (default): snapshot order.
+    let s = ordered_agent_ids(agents.clone(), Vec.new(), "", "spaces")
+    assert s.len() == 3
+    assert s[0] == "w9:p1"
+    assert s[1] == "w9:p2"
+    assert s[2] == "w6:p1"
+    // priority: blocked(4) > working(2) > idle(1); seq breaks ties only.
+    let p = ordered_agent_ids(agents.clone(), Vec.new(), "", "priority")
+    assert p.len() == 3
+    assert p[0] == "w9:p2"
+    assert p[1] == "w6:p1"
+    assert p[2] == "w9:p1"
+    // priority ties: higher state_change_seq first.
+    let b1 = mk_agent("w1:p1", "working", 3, "w1")
+    let b2 = mk_agent("w1:p2", "working", 8, "w1")
+    let tie: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    tie.push(b1)
+    tie.push(b2)
+    let tp = ordered_agent_ids(tie, Vec.new(), "", "priority")
+    assert tp[0] == "w1:p2"
+    assert tp[1] == "w1:p1"
+    // agent view: the server order filtered to present agents.
+    let order: Vec<str> = Vec.new()
+    order.push("w6:p1")
+    order.push("w9:pX") // absent from agents — dropped (herdr parity).
+    order.push("w9:p1")
+    let v = ordered_agent_ids(agents.clone(), order, "My view", "spaces")
+    assert v.len() == 2
+    assert v[0] == "w6:p1"
+    assert v[1] == "w9:p1"
+}
+
+test "agent label chain and state text follow herdr" {
+    let a = mk_agent("w9:p1", "idle", 1, "w9")
+    a.agent = ""
+    // Fully empty identity -> "" (the chain is total).
+    assert agent_label_chain(a) == ""
+    a.agent = "pi"
+    // The chain falls through to the agent field.
+    assert agent_label_chain(a) == "pi"
+    a.display_agent = "huginn"
+    assert agent_label_chain(a) == "huginn"
+    a.display_agent = ""
+    a.name = "session-name"
+    assert agent_label_chain(a) == "session-name"
+    a.name = ""
+    a.agent = ""
+    a.title = "Some Task"
+    assert agent_label_chain(a) == "Some Task"
+    // state text: the override wins; else sidebar_status_text.
+    assert agent_state_text(a) == "idle"
+    let labels: Vec<(str, str)> = Vec.new()
+    labels.push(("idle", "⏳ 2 subagents (task)"))
+    a.state_labels = labels
+    assert agent_state_text(a) == "⏳ 2 subagents (task)"
+    // A blank override falls through (the trim guard).
+    let blank: Vec<(str, str)> = Vec.new()
+    blank.push(("idle", "   "))
+    a.state_labels = blank
+    assert agent_state_text(a) == "idle"
+}
+
+fn mk_pane(move pane_id: str, move ws: str, move label: str) -> client.api.PaneRef {
+    client.api.PaneRef {
+        pane_id,
+        tab_id: "${ws}:t1",
+        workspace_id: ws,
+        title: label.clone(),
+        label,
+        agent: "pi",
+        display_agent: "huginn",
+        agent_title: "",
+        agent_status: "idle",
+        agent_profile: "",
+        needs_input: false,
+        focused: false
+    }
+}
+
+fn mk_ws(move ws: str, move label: str) -> client.api.WorkspaceRef {
+    client.api.WorkspaceRef {
+        workspace_id: ws,
+        label
+    }
+}
+
+test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w6:p1", "w6", "shell")) // NOT an agent
+    panes.push(mk_pane("w9:p1Q", "w9", "Herdr Blood")) // agent
+    panes.push(mk_pane("w9:p42", "w9", "Remove Nook")) // agent
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w6", "[1] ecoray"))
+    wss.push(mk_ws("w9", "[2] personal"))
+    let agents: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    let a1 = mk_agent("w9:p42", "working", 29, "w9")
+    a1.display_agent = "huginn"
+    a1.title = "Remove Nook"
+    agents.push(a1)
+    let a2 = mk_agent("w9:p1Q", "idle", 32, "w9")
+    a2.display_agent = "huginn"
+    a2.title = "Herdr Blood"
+    a2.focused = true
+    agents.push(a2)
+    let snap = client.endpoint.Snapshot {
+        boot_id: "b",
+        focused_workspace_id: "w9",
+        focused_tab_id: "w9:t1",
+        focused_pane_id: "w9:p1Q",
+        workspaces: Vec.new(),
+        tabs: Vec.new(),
+        commands: Vec.new(),
+        agents,
+        agent_order: Vec.new(),
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
+    }
+    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots")
+    // The non-agent pane w6:p1 has NO row (herdr agents-only parity).
+    assert groups.len() == 1
+    assert groups[0].workspace_id == "w9"
+    assert groups[0].workspace_label == "[2] personal"
+    assert groups[0].rows.len() == 2
+    assert groups[0].rows[0].pane_id == "w9:p42"
+    assert groups[0].rows[0].pane_index == 2 // flat index into panes
+    assert groups[0].rows[0].icon == "●" // working -> dots
+    assert groups[0].rows[0].status_label == "working"
+    assert groups[0].rows[0].title == "huginn"
+    assert groups[0].rows[1].pane_id == "w9:p1Q"
+    assert groups[0].rows[1].pane_index == 1
+    assert groups[0].rows[1].focused
+    // Priority sort reorders within the group (herdr global sort scoped).
+    let snap2 = client.endpoint.Snapshot {
+        boot_id: "b",
+        focused_workspace_id: "w9",
+        focused_tab_id: "w9:t1",
+        focused_pane_id: "w9:p1Q",
+        workspaces: Vec.new(),
+        tabs: Vec.new(),
+        commands: Vec.new(),
+        agents: snap.agents.clone(),
+        agent_order: Vec.new(),
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
+    }
+    let g2 = build_sidebar_groups(panes, wss, "mac", snap2, "priority", "symbols")
+    assert g2[0].rows[0].pane_id == "w9:p42" // working(2) > idle(1)
+    assert g2[0].rows[0].icon == "◐" // symbols indicator
+    assert g2[0].rows[1].pane_id == "w9:p1Q"
+    assert g2[0].rows[1].icon == "○"
+    // Degraded endpoint: no agents -> the P3a all-panes fallback.
+    let snap3 = client.endpoint.Snapshot {
+        boot_id: "",
+        focused_workspace_id: "",
+        focused_tab_id: "",
+        focused_pane_id: "",
+        workspaces: Vec.new(),
+        tabs: Vec.new(),
+        commands: Vec.new(),
+        agents: Vec.new(),
+        agent_order: Vec.new(),
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
+    }
+    let g3 = build_sidebar_groups(panes, wss, "mac", snap3, "spaces", "dots")
+    let n_rows: u64 = 0
+    for g in g3 {
+        // every pane has a row in the fallback model
+    }
+    let count: u64 = 0
+    for g in g3 { count = count + g.rows.len() }
+    assert count == 3
+}
+
+test "agent_cycle wraps from the focused agent (herdr actions.rs:902-925)" {
+    let agents: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    agents.push(mk_agent("w9:p1", "idle", 1, "w9"))
+    agents.push(mk_agent("w9:p2", "idle", 2, "w9"))
+    agents.push(mk_agent("w6:p1", "idle", 3, "w6"))
+    // focused at index 1: next -> 2, previous -> 0.
+    assert agent_cycle(agents.clone(), Vec.new(), "", "spaces", "w9:p2", true) == "w6:p1"
+    assert agent_cycle(agents.clone(), Vec.new(), "", "spaces", "w9:p2", false) == "w9:p1"
+    // wrap: last -> first on next; first -> last on previous.
+    assert agent_cycle(agents.clone(), Vec.new(), "", "spaces", "w6:p1", true) == "w9:p1"
+    assert agent_cycle(agents.clone(), Vec.new(), "", "spaces", "w9:p1", false) == "w6:p1"
+    // focused pane not an agent: next -> 0, previous -> last.
+    assert agent_cycle(agents.clone(), Vec.new(), "", "spaces", "w9:pZZ", true) == "w9:p1"
+    assert agent_cycle(agents.clone(), Vec.new(), "", "spaces", "w9:pZZ", false) == "w6:p1"
+    // empty list -> "" (herdr: agents.is_empty() -> None).
+    assert agent_cycle(Vec.new(), Vec.new(), "", "spaces", "w9:p1", true) == ""
+    // agent_at: in range / out of range.
+    assert agent_at(agents.clone(), Vec.new(), "", "spaces", 1) == "w9:p2"
+    assert agent_at(agents.clone(), Vec.new(), "", "spaces", 9) == ""
+}

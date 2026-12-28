@@ -1,0 +1,30 @@
+ switch                                 │ close   
+──────────────────────────────────────────────────
+ workspaces───────────────────────────────────────
+ > · [1] ecoray — tab EcoRay                      
+   ● [2] personal · focused — tab Personal        
+ agents───────────────────────────────────────────
+   huginn — ⏳ 1 subagent (task) · venule P10 ecos 
+   huginn — idle                                  
+   huginn — working                               
+ actions──────────────────────────────────────────
+   new workspace                                  
+   new tab                                        
+   menu                                           
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+ up/down · enter · esc                            

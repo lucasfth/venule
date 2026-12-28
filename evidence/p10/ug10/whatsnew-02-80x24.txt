@@ -1,0 +1,24 @@
+(waiting for workspace snapshot)                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+waiting for server pane surface (endpoint degraded?) — pane input still forwards
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+config: 12 keybind overrides from evidence/p10/proof-config.toml────────────────

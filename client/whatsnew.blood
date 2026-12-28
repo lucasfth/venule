@@ -1,0 +1,355 @@
+namespace client.whatsnew
+
+// ---------------------------------------------------------------------------
+// client.whatsnew — venule P10/UG10: update / what's-new / global menu
+// (DESIGN-p10 §1 UG10, §2).
+//
+// herdr grounding:
+//   - global_menu.rs:24-50 — the menu items: settings / keybinds / reload
+//     config / ["update ready" | "what's new"] / detach. The whats-new item
+//     exists only when update_available.is_some() OR
+//     latest_release_notes_available; activating it requires
+//     release_notes.is_some() (global_menu.rs:88-95). Attention:
+//     update_available || integration_updates_available; the whats-new item
+//     badges on update_available, settings badges on integration_updates.
+//   - state.rs:1534-1568 — a product announcement auto-opens on the first
+//     snapshot carrying an UNSEEN (version, id) announcement (gated by
+//     !startup_onboarding — Lucas: onboarding = false); it clears when the
+//     announcement disappears.
+//   - overlay_input.rs:73-100,537 — Enter/Esc in the release-notes overlay
+//     dismisses it and pushes release_notes.dismiss {version}; the
+//     announcement dismisses with product_announcement.dismiss {version,id}.
+//   - render.rs:214-218 — the " update ready" mode-bar badge (accent) while
+//     update_available.
+//
+// The update CHECK itself is server-side (update.rs — herdr.dev manifest);
+// venule only DISPLAYS the snapshot fields (AUDIT UG10).
+//
+// Frames follow the P8 overlays.blood full-view contract (rows x cols, CRLF,
+// the P2 width invariant) via client.render.cell/border_row. The global menu
+// is a centered bordered box (DESIGN-p10 §3.3 divergence: herdr floats a
+// popup from the sidebar-footer launcher; venule toggles it on right-click
+// and renders a full-view box).
+// ---------------------------------------------------------------------------
+
+// herdr global_menu.rs:17-19 global_menu_attention.
+pub fn menu_attention(snap: client.endpoint.Snapshot) -> bool {
+    snap.update_available || snap.integration_updates_available
+}
+
+// herdr global_menu.rs:24-50 global_menu_items — (label, action_code) pairs.
+// The action codes map onto venule's dispatch: "settings"/"keybinds"/
+// "reload_config"/"detach" reuse the existing actions; "whats_new" opens the
+// release-notes overlay (only enabled when release notes exist).
+pub fn menu_items(snap: client.endpoint.Snapshot) -> Vec<(str, str)> {
+    let items: Vec<(str, str)> = Vec.new()
+    items.push(("settings", "settings"))
+    items.push(("keybinds", "keybinds"))
+    items.push(("reload config", "reload_config"))
+    if snap.update_available || snap.latest_release_notes_available {
+        if snap.update_available {
+            items.push(("update ready", "whats_new"))
+        } else {
+            items.push(("what's new", "whats_new"))
+        }
+    }
+    items.push(("detach", "detach"))
+    items
+}
+
+// herdr global_menu.rs:21-35 global_menu_item_has_badge.
+pub fn menu_item_badge(snap: client.endpoint.Snapshot, action_code: str) -> bool {
+    if action_code == "whats_new" {
+        return snap.update_available
+    }
+    if action_code == "settings" {
+        return snap.integration_updates_available
+    }
+    false
+}
+
+// herdr global_menu.rs:88-95 — the whats-new item activates only when the
+// snapshot carries release notes (activate_global_menu_item gate).
+pub fn whats_new_enabled(snap: client.endpoint.Snapshot) -> bool {
+    snap.has_release_notes
+}
+
+// herdr state.rs:1537 — the announcement key: (version, id).
+pub fn announcement_key(snap: client.endpoint.Snapshot) -> str {
+    "${snap.announcement_version}:${snap.announcement_id}"
+}
+
+// herdr render.rs:214-218 — the mode-bar/status update badge text.
+pub fn update_badge_text(snap: client.endpoint.Snapshot) -> str {
+    if !snap.update_available {
+        return ""
+    }
+    if snap.update_install_command.len() > 0 {
+        return "update ready: v${snap.update_version} — ${snap.update_install_command}"
+    }
+    "update ready: v${snap.update_version}"
+}
+
+// The body line count + the scroll clamp (herdr's scroll metrics clamp —
+// scroll_release_notes bounds the offset to the rendered window; venule
+// computes the same bound for the dispatch clamp).
+pub fn body_line_count(body: str) -> u64 {
+    let n: u64 = 0
+    for _ in body.lines() { n = n + 1 }
+    n
+}
+
+pub fn max_scroll(body: str, rows: u64) -> u64 {
+    let total = body_line_count(body)
+    let window = if rows >= 5 { rows - 4 } else { 1 }
+    if total > window { total - window } else { 0 }
+}
+
+// --- Frames (P8 overlays.blood full-view contract) --------------------------
+
+// The global menu box: centered, one row per item, ">" marks the highlight,
+// " !" the badge. Height = items + 2 borders (+1 hint row when it fits).
+pub fn global_menu_frame(items: Vec<(str, str)>, badges: Vec<bool>, highlighted: u64, rows: u64, cols: u64) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let n = items.len()
+    if n == 0 { return client.render.cell("", rows, " ") }
+    let box = if cols >= 40 { 40u64 } else { cols }
+    let left = (cols - box) / 2
+    let rem = cols - left - box
+    let inner_w = if box >= 4 { box - 2 } else { 0 }
+    let body_h = n + 3 // top border + items + bottom border
+    let top = if rows >= body_h { (rows - body_h) / 2 } else { 0 }
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < top {
+        out.push(client.render.cell("", cols, " "))
+        i = i + 1
+    }
+    let top_line = client.render.cell("", left, " ")
+    top_line.push(client.render.border_row("┌", "┐", "menu", box))
+    if rem > 0 { top_line.push(std.text.repeat(" ", rem)) }
+    out.push(top_line)
+    let k: u64 = 0
+    while k < n {
+        let label = items[k].0
+        let badge = if k < badges.len() && badges[k] { " !" } else { "" }
+        let mark = if k == highlighted { "> " } else { "  " }
+        let row = client.render.cell("", left, " ")
+        row.push("│")
+        row.push(client.render.cell("${mark}${label}${badge}", inner_w, " "))
+        row.push("│")
+        if rem > 0 { row.push(std.text.repeat(" ", rem)) }
+        out.push(row)
+        k = k + 1
+    }
+    // A hint row inside the box (j/k move · enter activate · esc close).
+    let hint = client.render.cell("", left, " ")
+    hint.push("│")
+    hint.push(client.render.cell(" j/k move · enter activate · esc close", inner_w, " "))
+    hint.push("│")
+    if rem > 0 { hint.push(std.text.repeat(" ", rem)) }
+    out.push(hint)
+    let bot = client.render.cell("", left, " ")
+    bot.push(client.render.border_row("└", "┘", "", box))
+    if rem > 0 { bot.push(std.text.repeat(" ", rem)) }
+    out.push(bot)
+    let j: u64 = 0
+    while j < rows - top - n - 3 {
+        out.push(client.render.cell("", cols, " "))
+        j = j + 1
+    }
+    std.text.join(out, "\r\n")
+}
+
+// Split a body into lines (the release-notes/announcement bodies are
+// markdown-ish multi-line text).
+priv fn body_lines(body: str) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    for l in body.lines() {
+        lines.push(l.clone())
+    }
+    lines
+}
+
+// The shared scrollable box for the release-notes and announcement overlays:
+// title row, `scroll`-offset body window, hint row. `scroll` = the first
+// visible body line (herdr scroll_release_notes parity: j/k move by one).
+priv fn scrollable_frame(title: str, body: str, scroll: u64, rows: u64, cols: u64, hint: str) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let box = if cols >= 72 { 72u64 } else { cols }
+    let left = (cols - box) / 2
+    let rem = cols - left - box
+    let inner_w = if box >= 4 { box - 2 } else { 0 }
+    let lines = body_lines(body)
+    let total = lines.len()
+    let max_scroll = if total > rows - 4 { total - (rows - 4) } else { 0 }
+    let view = if scroll > max_scroll { max_scroll } else { scroll }
+    let out: Vec<str> = Vec.new()
+    let top_line = client.render.cell("", left, " ")
+    top_line.push(client.render.border_row("┌", "┐", title, box))
+    if rem > 0 { top_line.push(std.text.repeat(" ", rem)) }
+    out.push(top_line)
+    let window = if rows >= 5 { rows - 4 } else { 1 }
+    let w: u64 = 0
+    while w < window {
+        let li = view + w
+        let text = if li < total { lines[li] } else { "" }
+        let row = client.render.cell("", left, " ")
+        row.push("│")
+        row.push(client.render.cell(text, inner_w, " "))
+        row.push("│")
+        if rem > 0 { row.push(std.text.repeat(" ", rem)) }
+        out.push(row)
+        w = w + 1
+    }
+    // Counter + hint row.
+    let first_shown = view + 1
+    let last_shown = if view + window > total { total } else { view + window }
+    let counter = "${first_shown}-${last_shown} of ${total}"
+    let hint_row = client.render.cell("", left, " ")
+    hint_row.push("│")
+    hint_row.push(client.render.cell("${counter} · ${hint}", inner_w, " "))
+    hint_row.push("│")
+    if rem > 0 { hint_row.push(std.text.repeat(" ", rem)) }
+    out.push(hint_row)
+    let bot = client.render.cell("", left, " ")
+    bot.push(client.render.border_row("└", "┘", "", box))
+    if rem > 0 { bot.push(std.text.repeat(" ", rem)) }
+    out.push(bot)
+    // Pad to `rows` — the bound is captured BEFORE the loop (out.len()
+    // grows with j; a live `rows - out.len()` bound would stop at half).
+    let target = rows
+    let j: u64 = out.len()
+    while j < target {
+        out.push(client.render.cell("", cols, " "))
+        j = j + 1
+    }
+    std.text.join(out, "\r\n")
+}
+
+// The release-notes overlay (herdr's ReleaseNotes overlay: title + the
+// scrollable body + the dismiss hint).
+pub fn release_notes_frame(snap: client.endpoint.Snapshot, scroll: u64, rows: u64, cols: u64) -> str {
+    let title = "what's new — v${snap.release_notes_version}"
+    scrollable_frame(title, snap.release_notes_body, scroll, rows, cols, "j/k scroll · enter/esc close")
+}
+
+// The product-announcement overlay (herdr's ProductAnnouncement overlay).
+pub fn announcement_frame(snap: client.endpoint.Snapshot, scroll: u64, rows: u64, cols: u64) -> str {
+    let title = if snap.announcement_title.len() > 0 { snap.announcement_title } else { "announcement" }
+    scrollable_frame(title, snap.announcement_body, scroll, rows, cols, "j/k scroll · enter/esc dismiss")
+}
+
+// --- Dismiss request JSON (the api.blood one-request-per-connection pattern) --
+
+// herdr overlay_input.rs:93-98 — release_notes.dismiss {version}.
+pub fn release_notes_dismiss_request(version: str) -> str {
+    "{\"id\":\"venule-rn-dismiss\",\"method\":\"release_notes.dismiss\",\"params\":{\"version\":\"${version}\"}}\n"
+}
+
+// herdr overlay_input.rs:20-26 — product_announcement.dismiss {version, id}.
+pub fn announcement_dismiss_request(version: str, id: str) -> str {
+    "{\"id\":\"venule-ann-dismiss\",\"method\":\"product_announcement.dismiss\",\"params\":{\"version\":\"${version}\",\"id\":\"${id}\"}}\n"
+}
+
+// --- Fixture tests -----------------------------------------------------------
+
+fn mk_snap() -> client.endpoint.Snapshot {
+    client.endpoint.empty_snapshot()
+}
+
+test "global menu items follow herdr's conditional set" {
+    let s = mk_snap()
+    // No update, no release notes: settings/keybinds/reload/detach only.
+    let items = menu_items(s)
+    assert items.len() == 4
+    assert items[0].0 == "settings"
+    assert items[3].0 == "detach"
+    assert !menu_attention(s)
+    // latest_release_notes_available alone -> "what's new".
+    s.latest_release_notes_available = true
+    let items2 = menu_items(s)
+    assert items2.len() == 5
+    assert items2[3].0 == "what's new"
+    assert items2[3].1 == "whats_new"
+    assert !menu_item_badge(s, "whats_new") // no update -> no badge
+    assert !whats_new_enabled(s) // notes body absent -> inert
+    // update_available -> "update ready" + badge + attention.
+    s.update_available = true
+    s.update_version = "0.9.6"
+    s.update_install_command = "herdr update"
+    let items3 = menu_items(s)
+    assert items3[3].0 == "update ready"
+    assert menu_item_badge(s, "whats_new")
+    assert menu_attention(s)
+    assert update_badge_text(s) == "update ready: v0.9.6 — herdr update"
+    // integration_updates_available -> settings badge + attention.
+    s.update_available = false
+    s.integration_updates_available = true
+    assert menu_attention(s)
+    assert menu_item_badge(s, "settings")
+    assert update_badge_text(s) == ""
+    // whats-new activates only with a notes body.
+    s.latest_release_notes_available = true
+    s.has_release_notes = true
+    assert whats_new_enabled(s)
+}
+
+test "announcement key follows the (version, id) pair" {
+    let s = mk_snap()
+    assert announcement_key(s) == ":"
+    s.announcement_version = "0.9.6"
+    s.announcement_id = "ann_1"
+    assert announcement_key(s) == "0.9.6:ann_1"
+}
+
+test "dismiss requests carry the herdr param shapes" {
+    let rn = release_notes_dismiss_request("0.9.6")
+    assert rn.contains("\"method\":\"release_notes.dismiss\"")
+    assert rn.contains("\"version\":\"0.9.6\"")
+    let ann = announcement_dismiss_request("0.9.6", "ann_1")
+    assert ann.contains("\"method\":\"product_announcement.dismiss\"")
+    assert ann.contains("\"version\":\"0.9.6\"")
+    assert ann.contains("\"id\":\"ann_1\"")
+}
+
+test "menu and overlay frames keep the rows x cols contract" {
+    let s = mk_snap()
+    s.latest_release_notes_available = true
+    s.has_release_notes = true
+    s.release_notes_version = "0.9.5"
+    s.release_notes_body = "### Fixed\n- one\n- two\n- three"
+    let items = menu_items(s)
+    let badges: Vec<bool> = Vec.new()
+    badges.push(false)
+    badges.push(false)
+    badges.push(false)
+    badges.push(false)
+    badges.push(false)
+    let menu = global_menu_frame(items, badges, 3, 12, 60)
+    let menu_lines = menu.split("\r\n")
+    assert menu_lines.len() == 12
+    for l in menu_lines {
+        assert client.render.vis_width(l) == 60
+    }
+    // highlighted=3 -> the whats-new row carries the marker.
+    assert menu.contains("> what's new")
+    assert menu.contains("  keybinds")
+    let notes = release_notes_frame(s, 0, 10, 80)
+    let notes_lines = notes.split("\r\n")
+    assert notes_lines.len() == 10
+    for l in notes_lines {
+        assert client.render.vis_width(l) == 80
+    }
+    assert notes.contains("what's new — v0.9.5")
+    assert notes.contains("- one")
+    // Scrolling past the end clamps to max_scroll.
+    let notes2 = release_notes_frame(s, 99, 10, 80)
+    assert notes2.contains("of 4")
+    // The announcement frame renders the title + body.
+    s.announcement_title = "Big news"
+    s.announcement_body = "read this"
+    let ann = announcement_frame(s, 0, 8, 60)
+    assert ann.contains("Big news")
+    assert ann.contains("read this")
+}

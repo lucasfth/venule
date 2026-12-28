@@ -1,0 +1,25 @@
+worktree-01-80x24.txt size=80x24
+worktree-02-80x24.txt size=80x24
+worktree-03-140x40.txt size=140x40
+worktree-04-140x40.txt size=140x40
+worktree-05-106x8.txt size=106x8
+worktree-06-140x40.txt size=140x40
+worktree-07-140x40.txt size=140x40
+worktree-08-140x40.txt size=140x40
+worktree-09-106x5.txt size=106x5
+worktree-10-140x40.txt size=140x40
+worktree-11-140x40.txt size=140x40
+worktree-12-140x40.txt size=140x40
+worktree-13-140x40.txt size=140x40
+worktree-14-140x40.txt size=140x40
+worktree-15-140x40.txt size=140x40
+worktree-16-140x40.txt size=140x40
+worktree-17-140x40.txt size=140x40
+worktree-18-140x40.txt size=140x40
+worktree-19-140x40.txt size=140x40
+worktree-20-140x40.txt size=140x40
+worktree-21-140x40.txt size=140x40
+worktree-22-140x40.txt size=140x40
+worktree-23-140x40.txt size=140x40
+worktree-24-140x40.txt sel=[6/8] size=140x40
+worktree-25-140x40.txt sel=[6/8] size=140x40

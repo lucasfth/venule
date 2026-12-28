@@ -1,0 +1,301 @@
+namespace client.remotes
+
+// ---------------------------------------------------------------------------
+// client.remotes — venule P10/UG12: remote / SSH endpoints
+// (DESIGN-p10 §1 UG12, §2, §3.4).
+//
+// herdr grounding:
+//   - client/endpoint/catalog.rs:18-26,74-83,373-383 — the saved-machine
+//     catalog: "~/.local/state/herdr/client/endpoints.json" (state_dir
+//     io.rs:88-94), {version: 1, selected_profile: Option<id>, ssh: [{id,
+//     label, target, session, enabled}]}; MAX_PROFILES 64, MAX_LABEL_BYTES
+//     128, MAX_TARGET_BYTES 1024; the per-client SELECTION is a separate
+//     file (endpoint-selection.json) that load_profiles ignores.
+//   - client/shell/endpoints.rs:53-100 set_endpoint_catalog — the sidebar
+//     machine sections: Local first, then one section per ENABLED saved
+//     profile (status Connecting; a previously-disabled profile keeps
+//     Disabled).
+//   - remote/host.rs:6-31 + remote/attach.rs:3050-3070 — the client bridge:
+//     "ssh -T <target> herdr remote-client-bridge" with stdio piped; the
+//     client then speaks the SAME client protocol over the pipes.
+//   - client/clipboard_images.rs:14-60 — remote image paste: the
+//     ClipboardImage message bridges only when
+//     endpoint_accepts_local_images = active surface AND (remote client
+//     process OR non-local endpoint); MAX_CLIPBOARD_IMAGE_PAYLOAD 16MB
+//     (wire.rs:32).
+//   - remote.rs:37-70 — the error hints (host-key / auth).
+//
+// Divergences (DESIGN-p10 §3.4): herdr's SshStdioBridge ssh-config
+// management (manage_ssh_config keepalives/control-multiplex) and the
+// per-client endpoint selection persistence are not ported; venule's
+// bridge dups a socketpair into the ssh child (no copy thread — venule's
+// loop is single-threaded) and connects the parent end directly. The
+// clipboard-image READ hook (NSPasteboard, Obj-C) is deferred — the
+// decision logic + message encoding land here.
+// ---------------------------------------------------------------------------
+
+// herdr catalog.rs:18-26 — one saved SSH machine.
+pub struct SavedMachine {
+    pub id: str
+    pub label: str
+    pub target: str
+    pub session: str
+    pub enabled: bool
+}
+
+// herdr catalog.rs:74-83 — the catalog file.
+pub struct EndpointCatalog {
+    pub selected_profile: str // "" = none (Local active)
+    pub ssh: Vec<SavedMachine>
+}
+
+pub fn empty_catalog() -> EndpointCatalog {
+    EndpointCatalog { selected_profile: "", ssh: Vec.new() }
+}
+
+// herdr catalog.rs:373-377 — the catalog path (state_dir/client/endpoints.json).
+pub fn catalog_path() -> str {
+    "/Users/lucasfreytorreshanson/.local/state/herdr/client/endpoints.json"
+}
+
+// herdr catalog.rs:247-256 — version 1, MAX_PROFILES 64.
+pub fn parse_catalog(text: str) -> Result<EndpointCatalog, str> {
+    if text.trim().len() == 0 {
+        return .Err("empty catalog")
+    }
+    let raw: Vec<u8> = std.bytes.of_str(text)
+    let cur = std.json.Cursor.new(raw)
+    // The decode failures (std.json.Bad) degrade to .Err — the catalog is
+    // best-effort chrome data, never a fatal config error.
+    let out: Result<EndpointCatalog, str> = try {
+        let version: i64 = cur.i64_or("version", 0)?
+        if version != 1 {
+            return .Err("unsupported endpoint catalog version ${version}")
+        }
+        let selected = ""
+        match cur.opt_str("selected_profile")? {
+            .Some(v) => { selected = v }
+            .None => { }
+        }
+        let machines: Vec<SavedMachine> = Vec.new()
+        match cur.get_field("ssh")? {
+            .Some(arr_c) => {
+                let arr: std.json.Cursor = arr_c
+                for _ in 0..64 {
+                    match arr.next_elem()? {
+                        .Some(e) => {
+                            machines.push(SavedMachine {
+                                id: e.str_or("id", "")?,
+                                label: e.str_or("label", "")?,
+                                target: e.str_or("target", "")?,
+                                session: e.str_or("session", "")?,
+                                enabled: e.bool_or("enabled", false)?
+                            })
+                        }
+                        .None => { break }
+                    }
+                }
+            }
+            .None => { }
+        }
+        if machines.len() > 64 {
+            return .Err("endpoint catalog contains more than 64 SSH profiles")
+        }
+        .Ok(EndpointCatalog { selected_profile: selected, ssh: machines })
+    } catch {
+        e => .Err("malformed catalog json")
+    }
+    out
+}
+
+// Load + parse the live catalog; (catalog, note) — the note is "" on success
+// (the load_cfg idiom).
+pub fn load_catalog() -> (EndpointCatalog, str) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(catalog_path()) ?? ""
+    if text.len() == 0 {
+        return (empty_catalog(), "")
+    }
+    match parse_catalog(text) {
+        .Ok(cat) => (cat, ""),
+        .Err(msg) => (empty_catalog(), "endpoint catalog: ${msg}")
+    }
+}
+
+// --- Sidebar machine sections (herdr endpoints.rs:53-100) -------------------
+
+pub struct MachineSection {
+    pub label: str
+    pub status: str // "online" | "connecting" | "disabled"
+    pub is_local: bool
+}
+
+// The machine catalog: Local (online) first, then every saved profile —
+// enabled ones "connecting" (venule does not auto-connect in P10; --remote
+// attaches explicitly), disabled ones "disabled" (herdr keeps Disabled).
+pub fn machine_sections(cat: EndpointCatalog, local_label: str) -> Vec<MachineSection> {
+    let sections: Vec<MachineSection> = Vec.new()
+    sections.push(MachineSection { label: local_label.clone(), status: "online", is_local: true })
+    for m in cat.ssh {
+        let st = if m.enabled { "connecting" } else { "disabled" }
+        sections.push(MachineSection { label: m.label.clone(), status: st, is_local: false })
+    }
+    sections
+}
+
+// --- Remote image paste (herdr clipboard_images.rs:55-60) -------------------
+
+// MAX_CLIPBOARD_IMAGE_PAYLOAD (wire.rs:32): 16MB.
+pub fn image_too_large(bytes_len: u64) -> bool {
+    bytes_len > 16777216
+}
+
+// herdr clipboard_images.rs:55-60 endpoint_accepts_local_images: the bridge
+// fires only for a remote client process or a non-local endpoint, with an
+// active surface.
+pub fn endpoint_accepts_local_images(remote_client_process: bool, endpoint_is_local: bool, active_surface_available: bool) -> bool {
+    active_surface_available && (remote_client_process || !endpoint_is_local)
+}
+
+// --- Remote error hints (herdr remote.rs:37-70) -----------------------------
+
+// ASCII lowercase fold (herdr uses to_lowercase; venule matches the same
+// substrings case-insensitively).
+priv fn ascii_lower(s: str) -> str {
+    let out = ""
+    for ch: u32 in s.chars() {
+        let c = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        out.push(one)
+    }
+    out
+}
+
+pub fn is_remote_host_key_error(message: str) -> bool {
+    let lower = ascii_lower(message)
+    lower.contains("host key verification failed") || lower.contains("remote host identification has changed")
+}
+
+pub fn is_remote_auth_error(message: str) -> bool {
+    message.contains("Permission denied") && (message.contains("(publickey") || message.contains("(keyboard-interactive") || message.contains("(password"))
+}
+
+pub fn remote_error_hint(message: str) -> str {
+    if is_remote_host_key_error(message) {
+        return "hint: saved machines use strict host-key checking; add the host key to the configured known_hosts file, then retry."
+    }
+    if is_remote_auth_error(message) {
+        return "hint: verify SSH access first with `ssh <target>`; if your SSH key has a passphrase, load it into ssh-agent with `ssh-add` before running venule --remote."
+    }
+    ""
+}
+
+// --- The bridge command (herdr remote/attach.rs:397-411,3050-3070) ----------
+
+// "ssh -T <target> herdr remote-client-bridge" — -T matches herdr's bridge
+// (no remote pty); the remote command is one ssh argument (ssh joins the
+// trailing arguments).
+pub fn bridge_argv(target: str) -> Vec<str> {
+    let argv: Vec<str> = Vec.new()
+    argv.push("ssh")
+    argv.push("-T")
+    argv.push(target.clone())
+    argv.push("herdr remote-client-bridge")
+    argv
+}
+
+// The child environment as posix_spawn envp words. herdr inherits the full
+// environment (std spawn.blood:1042-1054); venule passes the keys ssh and
+// the remote bridge need (HOME/SSH_AUTH_SOCK for auth + known_hosts, TERM
+// for the remote command) — the documented subset divergence (DESIGN-p10
+// §3.4).
+pub fn inherited_envp() -> Vec<str> needs { std.sys.Env } {
+    let names: Vec<str> = Vec.new()
+    names.push("PATH"); names.push("HOME"); names.push("USER"); names.push("LOGNAME")
+    names.push("SHELL"); names.push("TERM"); names.push("LANG"); names.push("LC_ALL")
+    names.push("SSH_AUTH_SOCK"); names.push("SSH_AGENT_PID"); names.push("TMPDIR")
+    let envp: Vec<str> = Vec.new()
+    for n in 0..names.len() {
+        match std.sys.Env.var(names[n]) {
+            .Some(v) => { envp.push("${names[n]}=${v}") }
+            .None => { }
+        }
+    }
+    envp
+}
+
+// --- Fixture tests -----------------------------------------------------------
+
+test "parse_catalog reads the live endpoints.json shape" {
+    let text = "{\"version\":1,\"selected_profile\":null,\"ssh\":[{\"id\":\"95fe\",\"label\":\"neo\",\"target\":\"neo\",\"session\":\"default\",\"enabled\":true},{\"id\":\"70f5\",\"label\":\"mini\",\"target\":\"mini\",\"session\":\"default\",\"enabled\":false}]}"
+    match parse_catalog(text) {
+        .Ok(cat) => {
+            assert cat.selected_profile == ""
+            assert cat.ssh.len() == 2
+            assert cat.ssh[0].label == "neo"
+            assert cat.ssh[0].enabled
+            assert cat.ssh[1].label == "mini"
+            assert !cat.ssh[1].enabled
+        }
+        .Err(msg) => assert false
+    }
+    // A selected profile is read.
+    let text2 = "{\"version\":1,\"selected_profile\":\"95fe\",\"ssh\":[]}"
+    match parse_catalog(text2) {
+        .Ok(cat2) => assert cat2.selected_profile == "95fe",
+        .Err(_) => assert false
+    }
+    // Version + profile-count guards.
+    match parse_catalog("{\"version\":2,\"ssh\":[]}") {
+        .Err(msg) => assert msg.contains("version"),
+        .Ok(_) => assert false
+    }
+    match parse_catalog("") {
+        .Err(_) => { },
+        .Ok(_) => assert false
+    }
+}
+
+test "machine sections: local first, enabled connecting, disabled disabled" {
+    let cat = EndpointCatalog {
+        selected_profile: "",
+        ssh: Vec.new()
+    }
+    let m1 = SavedMachine { id: "a", label: "neo", target: "neo", session: "default", enabled: true }
+    cat.ssh.push(m1)
+    let m2 = SavedMachine { id: "b", label: "mimer", target: "mimer", session: "default", enabled: false }
+    cat.ssh.push(m2)
+    let sections = machine_sections(cat, "my-host")
+    assert sections.len() == 3
+    assert sections[0].label == "my-host"
+    assert sections[0].status == "online"
+    assert sections[0].is_local
+    assert sections[1].label == "neo"
+    assert sections[1].status == "connecting"
+    assert !sections[1].is_local
+    assert sections[2].label == "mimer"
+    assert sections[2].status == "disabled"
+}
+
+test "image-paste decision follows endpoint_accepts_local_images" {
+    // Local client + local endpoint -> NO bridge (Lucas's default).
+    assert !endpoint_accepts_local_images(false, true, true)
+    // Remote client process or non-local endpoint + active surface -> bridge.
+    assert endpoint_accepts_local_images(true, true, true)
+    assert endpoint_accepts_local_images(false, false, true)
+    // No active surface -> no bridge.
+    assert !endpoint_accepts_local_images(true, false, false)
+    assert image_too_large(16777217)
+    assert !image_too_large(16777216)
+}
+
+test "remote error hints match herdr's strings" {
+    let hint = remote_error_hint("Host key verification failed.")
+    assert hint.contains("strict host-key checking")
+    let hint2 = remote_error_hint("remote platform detection failed: user@host: Permission denied (publickey).")
+    assert hint2.contains("ssh-add")
+    assert remote_error_hint("connection refused").len() == 0
+    assert bridge_argv("neo").len() == 4
+    assert bridge_argv("neo")[1] == "-T"
+    assert bridge_argv("neo")[3] == "herdr remote-client-bridge"
+}

@@ -177,6 +177,178 @@ priv fn pane_read_recent(pane_id: str, lines: u64) -> str needs { std.sys.Unix, 
     read.str_or("text", "")?
 }
 
+// P10/UG10: release_notes.dismiss {version} — the whats-new overlay's
+// dismiss (herdr overlay_input.rs:93-98; the server marks the current
+// version's notes seen, app/api.rs:1012-1030).
+pub fn release_notes_dismiss(version: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ver_json = json_escape(version)
+    let req = "{\"id\":\"venule-rn-dismiss\",\"method\":\"release_notes.dismiss\",\"params\":{\"version\":\"${ver_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// P10/UG10: product_announcement.dismiss {version, id} — the announcement
+// overlay's dismiss (herdr overlay_input.rs:20-26).
+pub fn product_announcement_dismiss(version: str, id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ver_json = json_escape(version)
+    let id_json = json_escape(id)
+    let req = "{\"id\":\"venule-ann-dismiss\",\"method\":\"product_announcement.dismiss\",\"params\":{\"version\":\"${ver_json}\",\"id\":\"${id_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// --- P10/UG11: the worktree API (herdr api/schema/worktrees.rs +
+// response.rs:65-86; live 0.9.5 shapes verified against `herdr worktree
+// list`). worktree.list {workspace_id} -> {source{repo_name,...},
+// worktrees[{path,branch,label,is_linked_worktree,...}]}.
+
+pub struct WorktreeEntry {
+    pub path: str
+    pub branch: str
+    pub label: str
+    pub is_bare: bool
+    pub is_prunable: bool
+    pub is_linked: bool
+    pub open_workspace_id: str // "" = absent
+}
+
+pub struct WorktreeListResult {
+    pub repo_name: str
+    pub worktrees: Vec<WorktreeEntry>
+}
+
+pub fn worktree_list(workspace_id: str) -> WorktreeListResult needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let req = "{\"id\":\"venule-wt-list\",\"method\":\"worktree.list\",\"params\":{\"workspace_id\":\"${ws_json}\",\"trust_repository\":false}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let empty = WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+    match cursor.get_field("result")? {
+        .Some(res) => {
+            let repo_name = ""
+            match res.get_field("source")? {
+                .Some(src) => { repo_name = src.str_or("repo_name", "")? }
+                .None => { }
+            }
+            let entries: Vec<WorktreeEntry> = Vec.new()
+            match res.get_field("worktrees")? {
+                .Some(arr_c) => {
+                    let arr: std.json.Cursor = arr_c
+                    for _ in 0..64 {
+                        match arr.next_elem()? {
+                            .Some(e) => {
+                                // Option<String> — opt_str degrades null/absent.
+                                let open_ws = ""
+                                match e.opt_str("open_workspace_id")? {
+                                    .Some(v) => { open_ws = v }
+                                    .None => { }
+                                }
+                                entries.push(WorktreeEntry {
+                                    path: e.str_or("path", "")?,
+                                    branch: e.str_or("branch", "")?,
+                                    label: e.str_or("label", "")?,
+                                    is_bare: e.bool_or("is_bare", false)?,
+                                    is_prunable: e.bool_or("is_prunable", false)?,
+                                    is_linked: e.bool_or("is_linked_worktree", false)?,
+                                    open_workspace_id: open_ws
+                                })
+                            }
+                            .None => { break }
+                        }
+                    }
+                }
+                .None => { }
+            }
+            WorktreeListResult { repo_name, worktrees: entries }
+        }
+        .None => empty
+    }
+}
+
+// worktree.create {workspace_id, branch, base:"HEAD", focus:false} ->
+// WorktreeCreated {workspace, tab, root_pane, worktree} (response.rs:69-74).
+// Returns (ok, tab_id, worktree_path).
+pub fn worktree_create(workspace_id: str, branch: str) -> (bool, str, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let br_json = json_escape(branch)
+    let req = "{\"id\":\"venule-wt-create\",\"method\":\"worktree.create\",\"params\":{\"workspace_id\":\"${ws_json}\",\"branch\":\"${br_json}\",\"base\":\"HEAD\",\"focus\":false,\"trust_repository\":false}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    // The command_invoke error-field idiom (api.blood:1018-1022): the
+    // dirty-worktree retry path needs the error code, not a fail.
+    if cursor.get_field("error")? is .Some(err) {
+        let code: str = err.str_or("code", "?")?
+        return (false, code, "")
+    }
+    let tab_id = ""
+    let path = ""
+    match cursor.get_field("result")? {
+        .Some(res) => {
+            match res.get_field("tab")? {
+                .Some(t) => { tab_id = t.str_or("tab_id", "")? }
+                .None => { }
+            }
+            match res.get_field("worktree")? {
+                .Some(w) => { path = w.str_or("path", "")? }
+                .None => { }
+            }
+        }
+        .None => { }
+    }
+    (true, tab_id, path)
+}
+
+// worktree.open {workspace_id, path, focus:true} -> WorktreeOpened
+// (response.rs:75-80). Returns (ok, tab_id).
+pub fn worktree_open(workspace_id: str, path: str) -> (bool, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let p_json = json_escape(path)
+    let req = "{\"id\":\"venule-wt-open\",\"method\":\"worktree.open\",\"params\":{\"workspace_id\":\"${ws_json}\",\"path\":\"${p_json}\",\"focus\":true,\"trust_repository\":false}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    if cursor.get_field("error")? is .Some(err) {
+        let code: str = err.str_or("code", "?")?
+        return (false, code)
+    }
+    let tab_id = ""
+    match cursor.get_field("result")? {
+        .Some(res) => {
+            match res.get_field("tab")? {
+                .Some(t) => { tab_id = t.str_or("tab_id", "")? }
+                .None => { }
+            }
+        }
+        .None => { }
+    }
+    (true, tab_id)
+}
+
+// worktree.remove {workspace_id, force} -> WorktreeRemoved (response.rs:
+// 82-86) or the error envelope (the dirty-worktree retry reads the code —
+// herdr worktrees.rs:501-510). Returns (ok, error_code).
+pub fn worktree_remove(workspace_id: str, force: bool) -> (bool, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let req = "{\"id\":\"venule-wt-remove\",\"method\":\"worktree.remove\",\"params\":{\"workspace_id\":\"${ws_json}\",\"force\":${force},\"trust_repository\":false}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    if cursor.get_field("error")? is .Some(err) {
+        let code: str = err.str_or("code", "?")?
+        return (false, code)
+    }
+    (true, "")
+}
+
 test "pane_read_ansi fetches styled content over the live socket" {
     provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
         let pl = pane_list() ?? Vec.new()

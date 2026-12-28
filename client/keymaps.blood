@@ -128,6 +128,13 @@ pub enum VenuleAction {
     LastPane // P8: last_pane -> PaneFocus previous_pane_id (actions.rs:1084-1097)
     Help // P8: help -> help overlay (actions.rs:50-58)
     Settings // P8: settings -> settings overlay (actions.rs:60-63)
+    // --- P10 (AUDIT UG10/UG11/UG17) ---------------------------------------
+    NextAgent // P10/UG17: next_agent -> cycle the ordered AGENT list (actions.rs:902-925)
+    PrevAgent // P10/UG17: previous_agent -> cycle backward over the agent list
+    FocusAgent(u64) // P10/UG17: focus_agent digit 1-9 -> focus the Nth agent (actions.rs:893-901)
+    NewWorktree // P10/UG11: new_worktree -> worktree.list + create overlay (worktrees.rs:166-227)
+    OpenWorktree // P10/UG11: open_worktree -> worktree.list + open overlay
+    RemoveWorktree // P10/UG11: remove_worktree -> worktree.list + remove confirm
     Recognized { field: str } // in the herdr table, no venule action yet
 }
 
@@ -1113,24 +1120,38 @@ pub fn is_printable(label: str) -> bool {
 
 priv fn action_for_field(field: str, label: str) -> VenuleAction {
     // Digit-indexed fields select a pane by position.
-    if field == "switch_tab" || field == "focus_agent" || field == "switch_workspace" {
+    if field == "switch_tab" || field == "switch_workspace" {
         let n = label.len()
         if n > 0 {
             let last = label.byte(n - 1)
             if last >= 49 && last <= 57 { return .Select((last - 48).to_u64()) }
         }
     }
+    // P10/UG17 (herdr parity): focus_agent digits select AGENTS of the
+    // ordered agent panel (actions.rs:893-901 FocusAgent(agents[index]);
+    // herdr's matched_index is digit-1, keybinds.rs:311-323 — venule keeps
+    // the digit and the dispatch indexes d-1: same target).
+    if field == "focus_agent" {
+        let n = label.len()
+        if n > 0 {
+            let last = label.byte(n - 1)
+            if last >= 49 && last <= 57 { return .FocusAgent((last - 48).to_u64()) }
+        }
+    }
     // P7b/UG2: the cycle fields stay TAB-scoped (herdr cycle_pane_*,
     // actions.rs:1058-1082). P8/UG3: next_workspace/previous_workspace are
     // WORKSPACE-scoped focus actions in herdr (PreviousWorkspace/
     // NextWorkspace -> WorkspaceFocus, actions.rs:944-966) — no longer the
-    // flat pane-cycle approximation.
-    if field == "next_tab" || field == "cycle_pane_next" || field == "next_agent" {
+    // flat pane-cycle approximation. P10/UG17: next_agent/previous_agent
+    // are AGENT-scoped (actions.rs:902-925) — no longer the flat cycle.
+    if field == "next_tab" || field == "cycle_pane_next" {
         return .CycleNext
     }
-    if field == "previous_tab" || field == "cycle_pane_previous" || field == "previous_agent" {
+    if field == "previous_tab" || field == "cycle_pane_previous" {
         return .CyclePrev
     }
+    if field == "next_agent" { return .NextAgent }
+    if field == "previous_agent" { return .PrevAgent }
     if field == "next_workspace" { return .NextWorkspace }
     if field == "previous_workspace" { return .PrevWorkspace }
     // P6e: focus_pane_* drives herdr's directional pane focus
@@ -1171,6 +1192,11 @@ priv fn action_for_field(field: str, label: str) -> VenuleAction {
     if field == "last_pane" { return .LastPane }
     if field == "help" { return .Help }
     if field == "settings" { return .Settings }
+    // P10/UG11 (herdr worktrees.rs:166-227): the worktree actions drive
+    // worktree.list + the create/open/remove overlays (main.blood).
+    if field == "new_worktree" { return .NewWorktree }
+    if field == "open_worktree" { return .OpenWorktree }
+    if field == "remove_worktree" { return .RemoveWorktree }
     .Recognized { field: field.clone() }
 }
 
@@ -1542,10 +1568,10 @@ test "field-to-action mapping covers the venule scope" {
         _ => assert false
     }
     assert action_for_field("cycle_pane_next", "tab") == .CycleNext
-    assert action_for_field("next_agent", "ctrl+j") == .CycleNext
-    assert action_for_field("previous_agent", "ctrl+k") == .CyclePrev
+    assert action_for_field("next_agent", "ctrl+j") == .NextAgent // P10/UG17: agent-scoped
+    assert action_for_field("previous_agent", "ctrl+k") == .PrevAgent // P10/UG17
     assert action_for_field("switch_tab", "3") == .Select(3)
-    assert action_for_field("focus_agent", "ctrl+alt+7") == .Select(7)
+    assert action_for_field("focus_agent", "ctrl+alt+7") == .FocusAgent(7) // P10/UG17
     assert action_for_field("toggle_sidebar", "b") == .ToggleSidebar
     assert action_for_field("rename_tab", "T") == .RenameTab
     assert action_for_field("goto", "g") == .Picker
@@ -1589,8 +1615,8 @@ test "build_table applies canonical config overrides and commands" {
         .Some(.FocusPane { direction }) => assert direction == "up",
         _ => assert false
     }
-    assert find_action(table, true, "7") is .Some(.Select(7)) // focus_agent digit
-    assert find_action(table, true, "1") is .Some(.Select(1)) // switch_tab digit
+    assert find_action(table, true, "ctrl+alt+7") is .Some(.FocusAgent(7)) // P10/UG17: focus_agent digit -> agent-scoped
+    assert find_action(table, true, "7") is .Some(.Select(7)) // switch_tab digit
     // goto = [] disables the default; the omni command binding takes over.
     // P6g: the binding now yields .Command (executed via command.invoke).
     match find_action(table, true, "g") {
@@ -1862,10 +1888,15 @@ test "P8: workspace/pane/overlay fields map to their actions" {
     assert action_for_field("cycle_pane_next", "tab") == .CycleNext
     assert action_for_field("cycle_pane_previous", "shift+tab") == .CyclePrev
     // Unknown fields still degrade to Recognized.
-    match action_for_field("new_worktree", "G") {
-        .Recognized { field } => assert field == "new_worktree",
+    match action_for_field("some_future_field", "F") {
+        .Recognized { field } => assert field == "some_future_field",
         _ => assert false
     }
+    // P10/UG11: new_worktree drives the worktree TUI (was the Recognized
+    // example); open/remove join it.
+    assert action_for_field("new_worktree", "G") == .NewWorktree
+    assert action_for_field("open_worktree", "Y") == .OpenWorktree
+    assert action_for_field("remove_worktree", "U") == .RemoveWorktree
 }
 
 test "P8: the effective table wires the P8 bindings; navigate registry is direct" {

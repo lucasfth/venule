@@ -1,0 +1,17 @@
+whatsnew-01-80x24.txt size=80x24
+whatsnew-02-80x24.txt size=80x24
+whatsnew-03-120x40.txt size=120x40
+whatsnew-04-120x40.txt size=120x40
+whatsnew-05-80x24.txt size=80x24
+whatsnew-06-80x24.txt size=80x24
+whatsnew-07-80x24.txt size=80x24
+whatsnew-08-80x24.txt size=80x24
+whatsnew-09-96x39.txt size=96x39
+whatsnew-10-120x40.txt size=120x40
+whatsnew-11-120x40.txt size=120x40
+whatsnew-12-120x40.txt size=120x40
+whatsnew-13-120x40.txt size=120x40
+whatsnew-14-120x40.txt sel=[6/8] size=120x40
+whatsnew-15-120x40.txt sel=[6/8] size=120x40
+whatsnew-16-120x40.txt sel=[6/8] size=120x40
+whatsnew-17-120x40.txt sel=[6/8] size=120x40

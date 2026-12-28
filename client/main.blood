@@ -95,6 +95,10 @@ pub struct LaunchArgs {
     pub sidebar: bool // --sidebar starts in the agent sidebar view
     pub config: str // --config <path> config.toml override ("" = default)
     pub toast: str // --toast <delivery> initial toast delivery ("" = system)
+    pub remote: str // --remote <target> ssh bridge target ("" = local)
+    pub attach: str // --attach <terminal_id> direct terminal attach ("" off)
+    pub observe: str // --observe <target> read-only terminal observe ("" off)
+    pub control: str // --control <target> writable terminal control ("" off)
 }
 
 // Argument parsing: flags first, the first non-flag argument is the pane
@@ -105,6 +109,11 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
     let sidebar = false
     let config = ""
     let toast = ""
+    let remote = ""
+    let remote = ""
+    let attach = ""
+    let observe = ""
+    let control = ""
     let skip = false
     let i: u64 = 0
     while i < argv.len() {
@@ -119,11 +128,33 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
             if i + 1 < argv.len() { toast = argv[i + 1].clone() }
             skip = true
         }
+        // P10/UG12: --remote <target> — the ssh bridge target (herdr's
+        // remote-client-bridge); the endpoint then speaks the same client
+        // protocol over the ssh stdio pipes.
+        else if a == "--remote" {
+            if i + 1 < argv.len() { remote = argv[i + 1].clone() }
+            skip = true
+        }
+        // P10/UG16: --attach/--observe/--control — the terminal session
+        // modes (herdr terminal_sessions.rs:22-72; venule launch-flag
+        // divergence, DESIGN-p10 §3.6).
+        else if a == "--attach" {
+            if i + 1 < argv.len() { attach = argv[i + 1].clone() }
+            skip = true
+        }
+        else if a == "--observe" {
+            if i + 1 < argv.len() { observe = argv[i + 1].clone() }
+            skip = true
+        }
+        else if a == "--control" {
+            if i + 1 < argv.len() { control = argv[i + 1].clone() }
+            skip = true
+        }
         else if a.starts_with("--") { } // unknown flag: ignored
         else if pane.is_empty() { pane = a.clone() }
         i = i + 1
     }
-    LaunchArgs { pane, sidebar, config, toast }
+    LaunchArgs { pane, sidebar, config, toast, remote, attach, observe, control }
 }
 
 // Load config.toml -> (parsed, note, ok). Unreadable/unparsable -> herdr
@@ -152,8 +183,30 @@ priv fn load_cfg(path: str) -> (client.config.ParsedConfig, str, bool) needs { s
     }
 }
 
+// P10/UG17: build the sidebar groups through the agent-panel model —
+// agents-only rows when the endpoint snapshot carries the agent
+// projection (herdr parity, DESIGN-p10 §1 UG17); the P3a all-panes model
+// otherwise (degraded endpoint). sort/indicators read from the config
+// (ui.agent_panel_sort / ui.status_indicators).
+priv fn sidebar_groups(
+    panes: Vec<client.api.PaneRef>,
+    workspaces: Vec<client.api.WorkspaceRef>,
+    machine: str,
+    snap: client.endpoint.Snapshot,
+    cfg: client.config.ParsedConfig
+) -> Vec<client.sidebar.SidebarGroup> {
+    client.agentpanel.build_sidebar_groups(
+        panes,
+        workspaces,
+        machine,
+        snap,
+        client.config.ui_agent_panel_sort(cfg),
+        client.config.ui_status_indicators(cfg)
+    )
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let rc = client.host.HostTerm.term_init()
         if rc != 0 {
             std.sys.Stdio.eprintln("venule: host terminal init failed (rc ${rc}; a tty is required)")
@@ -210,9 +263,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let workspaces = client.api.workspace_list() ?? Vec.new()
         let groups = client.sidebar.build_groups(panes, workspaces, machine)
 
+        // P10/UG12: the saved-machine catalog (herdr endpoints.json —
+        // catalog.rs:18-26): the sidebar machine sections (endpoints.rs:53-
+        // 100) and the --remote bridge target vocabulary. Load once; the
+        // catalog changes only via herdr's endpoint tooling.
+        let (remote_catalog, remote_cat_note) = client.remotes.load_catalog()
+        let remote_secs = client.remotes.machine_sections(remote_catalog, machine)
+
         // P3b key-table state: prefix mode + transient status notes.
         let prefix_active = false
-        let note = cfg_note
+        let note = if remote_cat_note.len() > 0 { remote_cat_note } else { cfg_note }
         let note_ticks: u64 = if note.is_empty() { 0 } else { 30 }
         // P3b row 11: inline tab-rename prompt state.
         let rename_mode = false
@@ -275,6 +335,43 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let redraw_on_focus = client.config.ui_redraw_on_focus_gained(cfg)
         let focus_carry: Vec<u8> = Vec.new()
         let previous_pane_id = ""
+        // P10/UG17: the agent-panel content fingerprint (per-agent
+        // pane_id:status:seq:focused) — the per-tick sidebar rebuild fires
+        // only when it changes (DESIGN-p10 §2).
+        let agent_sync_key = ""
+        // P10/UG10 (DESIGN-p10 §2): the global menu + release notes +
+        // announcement overlay state.
+        let menu_active = false
+        let menu_sel: u64 = 0
+        let whatsnew_active = false
+        let whatsnew_scroll: u64 = 0
+        let announcement_active = false
+        let announcement_scroll: u64 = 0
+        let announcement_dismissed = ""
+        let announcement_dismissed = ""
+        // P10/UG15 (DESIGN-p10 §2): the mobile switcher overlay state
+        // (herdr's Navigate mode on mobile — mobile.rs:363-440).
+        let mobile_switcher_active = false
+        let mobile_switcher_sel: u64 = 0
+        let mobile_switcher_scroll: u64 = 0
+        // P10/UG14 (DESIGN-p10 §2): the IME input-source reconcile state
+        // (herdr input_source.rs — desired vs active + pending).
+        let input_source_state = client.ime.initial_state()
+        // P10/UG11 (DESIGN-p10 §2): the worktree overlay state (create/
+        // open/remove — herdr worktrees.rs:26-160).
+        let wt_create_active = false
+        let wt_open_active = false
+        let wt_remove_active = false
+        let wt_ws_id = ""
+        let wt_repo_name = ""
+        let wt_branch = ""
+        let wt_checkout_path = ""
+        let wt_error = ""
+        let wt_open_entries: Vec<str> = Vec.new()
+        let wt_open_paths: Vec<str> = Vec.new()
+        let wt_open_sel: u64 = 0
+        let wt_remove_path = ""
+        let wt_remove_force = false
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
         // the command manifest, popup surface and popup input live there
@@ -284,7 +381,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let ep_raw: i32 = -1
         let _ep_err: Option<std.sys.IoError> = try {
             {
-                let raw_fd: i32 = client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                let raw_fd: i32 = if args.remote.len() > 0 {
+                    // P10/UG12: --remote <target> — herdr's remote-client-
+                    // bridge over "ssh -T <target>" (host_term.c dups a
+                    // socketpair into the ssh child; the endpoint then
+                    // speaks the same client protocol over the pipes). -1
+                    // degrades like a failed local connect.
+                    client.host.ssh_bridge_spawn(args.remote.clone())
+                } else {
+                    client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                }
                 ep_raw = raw_fd
                 Option.None
             }
@@ -314,8 +420,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_split_drag = false
         let mouse_split_idx: u64 = 0
         let mouse_split_grab: u64 = 0
+
+        // P10/UG16 (DESIGN-p10 §3.6): the terminal session mode — decided
+        // BEFORE the endpoint handshake (the first message decides the
+        // connection type: TerminalHello -> TerminalPending, the only state
+        // that accepts Observe/Control/AttachTerminal).
+        let term_mode = ""
+        let term_prefix_pending = false
+        let term_last_seq: u64 = 0
+        let term_target = if args.attach.len() > 0 { args.attach.clone() } else if args.observe.len() > 0 { args.observe.clone() } else { args.control.clone() }
+        if ep_raw >= 0 && args.attach.len() > 0 { term_mode = "attach" } else if ep_raw >= 0 && args.observe.len() > 0 { term_mode = "observe" } else if ep_raw >= 0 && args.control.len() > 0 { term_mode = "control" }
         if ep_raw < 0 {
-            note = "endpoint unavailable — command bindings degrade"
+            if args.remote.len() > 0 {
+                note = "remote ${args.remote} — ssh bridge failed (check `ssh <target>`, host keys, ssh-agent)"
+            } else {
+                note = "endpoint unavailable — command bindings degrade"
+            }
             note_ticks = 40
         } else {
             // Negotiate the codecs + declare the surface: WITHOUT the hello
@@ -328,7 +448,30 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // that area (over its bottom row), so only the tab bar is
             // subtracted here.
             let surf_rows = if rows >= 2 { rows - 1 } else { rows }
-            let hello_ok = client.endpoint.send_hello(ep_fd, surf_rows, cols) ?? false
+            let hello_ok = if term_mode.len() > 0 {
+                // P10/UG16: the terminal mode opens with TerminalHello (tag
+                // 0) — the connection must be TerminalPending for the mode
+                // message (client_transport.rs:714-805 — the first message
+                // decides the connection type; the client-shell hello
+                // switches it to shell mode, which rejects
+                // Observe/Control/AttachTerminal with ServerShutdown).
+                let tok = client.endpoint.send_terminal_hello(ep_fd, cols, rows) ?? false
+                if tok {
+                    if term_mode == "attach" {
+                        let mok = client.endpoint.send_attach(ep_fd, term_target.clone(), false) ?? false
+                        if !mok { note = "ERR attach failed"; note_ticks = 40 }
+                    } else if term_mode == "observe" {
+                        let mok = client.endpoint.send_observe(ep_fd, term_target.clone()) ?? false
+                        if !mok { note = "ERR observe failed"; note_ticks = 40 }
+                    } else {
+                        let mok = client.endpoint.send_control(ep_fd, term_target.clone(), false) ?? false
+                        if !mok { note = "ERR control failed"; note_ticks = 40 }
+                    }
+                }
+                tok
+            } else {
+                client.endpoint.send_hello(ep_fd, surf_rows, cols) ?? false
+            }
             if !hello_ok {
                 note = "endpoint hello failed — command bindings degrade"
                 note_ticks = 40
@@ -392,6 +535,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // copy_or_terminal_mode resumes the copy view on exit).
         let resize_active = false
 
+        // P10/UG16: the terminal mode's hello + mode message ride the
+        // endpoint handshake above (the first message decides the
+        // connection type).
+
         // P6h/P7 mouse state (DESIGN-p6h-mouse.md §3.3, DESIGN-p7): the
         // partial-sequence carry, the copy-mode selection-drag flag +
         // edge-autoscroll direction (-1 up, +1 down), and the split-divider
@@ -408,8 +555,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_row: u64 = 0
         let mouse_last_col: u64 = 0
 
+        // P10/UG15: the mobile header + switcher frame ("" when the mobile
+        // layout is inactive or the switcher is closed).
+        let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+        let mobile_switcher = ""
+        if mobile_switcher_active {
+            let (msf, msc) = mobile_switcher_frame_for(cfg, ep_session.snapshot, mobile_switcher_sel, mobile_switcher_scroll, rows, cols)
+            mobile_switcher = msf
+            mobile_switcher_scroll = msc
+        }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -478,6 +634,25 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // P9: redraw gating — screen-affecting server pushes dirty the
             // frame; host-only effects (title/bell/mouse-capture) do not.
             if ep_session.rx_screen_last > 0 { dirty = true }
+            // P10/UG16: render a new terminal frame (a full redraw homes +
+            // clears; an incremental diff writes as-is — wire.rs:1336-1337).
+            if term_mode.len() > 0 && ep_session.term_seq != term_last_seq {
+                term_last_seq = ep_session.term_seq
+                let fv = client.attachmode.frame_view(ep_session.term_bytes.clone(), ep_session.term_full)
+                let _: i64 = client.host.write(fv)
+            }
+            // P10/UG14: the IME input-source reconcile (herdr
+            // input_source.rs) — the desired vs active state + the pending
+            // flag. The macOS TIS switch is deferred (the config default
+            // is false; the pending flag is the contract surface for the
+            // Carbon FFI hook).
+            let wants_ascii = client.ime.wants_ascii_input(prefix_active, navigate_active, resize_active, copy_active, confirm_active, help_active, wt_remove_active, menu_active)
+            let (ist, isw) = client.ime.reconcile(input_source_state, wants_ascii, true, client.config.experimental_switch_ascii_input_source_in_prefix(cfg))
+            input_source_state = ist
+            if isw {
+                // The deferred TIS hook completes the switch.
+                input_source_state = client.ime.complete_switch(input_source_state, wants_ascii)
+            }
             // P6i item 5: notification timing — decrement the visible toast's
             // deadline and promote the next queued notification (herdr
             // notification_policy deadline + promote_queued_notification).
@@ -519,10 +694,43 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if rp.len() > 0 {
                     panes = rp
                     workspaces = client.api.workspace_list() ?? Vec.new()
-                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                     total = panes.len()
                     if total > 0 && sel >= total { sel = total - 1 }
                 }
+            }
+
+            // P10/UG17 (DESIGN-p10 §1): the sidebar lists AGENTS ONLY when
+            // the endpoint snapshot carries the agent projection — herdr's
+            // agent panel rows come from snapshot.agents (agent_sidebar.rs),
+            // not the full pane list. Rebuild only when the panel content
+            // changes; no agents (degraded endpoint) keeps the P3a model.
+            let agent_fp = ""
+            for ai in 0..ep_session.snapshot.agents.len() {
+                let ag = ep_session.snapshot.agents[ai]
+                let fstr = if ag.focused { "1" } else { "0" }
+                agent_fp = "${agent_fp}${ag.pane_id}:${ag.agent_status}:${ag.state_change_seq}:${fstr};"
+            }
+            if agent_fp != agent_sync_key {
+                agent_sync_key = agent_fp.clone()
+                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+            }
+
+            // P10/UG10 (herdr state.rs:1534-1568): an unseen product
+            // announcement auto-opens (gated by !startup_onboarding —
+            // Lucas: onboarding = false); the dismissed (version,id) key
+            // suppresses reopening; a disappeared announcement closes the
+            // overlay and clears the dismissed key (herdr's None branch).
+            if ep_session.snapshot.has_announcement {
+                let akey = client.whatsnew.announcement_key(ep_session.snapshot)
+                let may_open = !menu_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active
+                if akey != announcement_dismissed && may_open && !announcement_active {
+                    announcement_active = true
+                    announcement_scroll = 0
+                }
+            } else {
+                if announcement_active { announcement_active = false }
+                announcement_dismissed = ""
             }
             // P7: the SERVER focus is authoritative for the tiled view — the
             // surface highlights the focused pane, so the selection follows it
@@ -597,6 +805,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     // Picker/rename: key-only views — mouse deferred.
                     if ep_session.popup.active { continue }
                     if picker_active || rename_mode { continue }
+
+                    // P10/UG10: right-click toggles the global menu (herdr
+                    // mouse.rs:1395-1408,2043-2047 — the sidebar-footer
+                    // launcher hit area; DESIGN-p10 §3.3: venule toggles on
+                    // any right-click in terminal mode). The P10 overlays
+                    // are full-view boxes — mouse deferred (the P6h idiom).
+                    if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_RIGHT {
+                        if menu_active {
+                            menu_active = false
+                        } else if !copy_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active && !announcement_active && !wt_create_active && !wt_open_active && !wt_remove_active {
+                            menu_active = true
+                            menu_sel = 0
+                        }
+                        continue
+                    }
+                    if menu_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active { continue }
                     if copy_active {
                         // --- copy-mode mouse: drag selection + view scroll
                         // (herdr's mode-agnostic selection machinery,
@@ -892,6 +1116,64 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         if !pok { note = "popup input failed"; note_ticks = 20 }
                         continue
                     }
+                    // --- P10/UG16: the terminal mode (attach/observe/
+                    // control) consumes every key — herdr's
+                    // AttachEscapeState::filter_input (attach.rs:57-110).
+                    // ---
+                    if term_mode.len() > 0 {
+                        if term_mode == "observe" {
+                            // Read-only mirror (herdr terminal_sessions.rs:
+                            // 22-28): only the prefix+q detach path is live.
+                            if term_prefix_pending && label == "q" {
+                                let _ = client.endpoint.send_detach(ep_fd) ?? false
+                                // herdr's Detach closes the connection
+                                // (wire.rs:493-494) — the terminal mode
+                                // session ends (DESIGN-p10 §3.6).
+                                quit = true
+                            } else if !term_prefix_pending && label == "ctrl+b" {
+                                term_prefix_pending = true
+                            }
+                            continue
+                        }
+                        let (verdict, new_pending) = client.attachmode.filter_input(term_prefix_pending, label)
+                        term_prefix_pending = new_pending
+                        if verdict == "detach" {
+                            let _ = client.endpoint.send_detach(ep_fd) ?? false
+                            // herdr's Detach closes the connection (wire.
+                            // rs:493-494) — the terminal mode session ends.
+                            quit = true
+                        } else if verdict == "forward" || verdict == "forward_pair" {
+                            let bytes = if verdict == "forward_pair" {
+                                let pb = client.attachmode.prefix_bytes()
+                                let lb = client.attachmode.label_to_bytes(label)
+                                let bi: u64 = 0
+                                while bi < lb.len() { pb.push(lb[bi]); bi = bi + 1 }
+                                pb
+                            } else {
+                                client.attachmode.label_to_bytes(label)
+                            }
+                            let _ = client.endpoint.send_terminal_input(ep_fd, bytes) ?? false
+                        } else if verdict == "scroll_up" || verdict == "scroll_down" {
+                            // Semantic scroll (herdr AttachScroll) — venule
+                            // P10 scope maps it onto pane.scroll's absolute
+                            // offset (offset_from_bottom grows toward older
+                            // content).
+                            let pid = if total > 0 { panes[sel].pane_id.clone() } else { "" }
+                            if !pid.is_empty() {
+                                let si = client.api.pane_get_scroll(pid) ?? client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+                                let new_off = if verdict == "scroll_up" {
+                                    if si.offset + 3 < si.max_offset { si.offset + 3 } else { si.max_offset }
+                                } else {
+                                    if si.offset > 3 { si.offset - 3 } else { 0u64 }
+                                }
+                                if new_off != si.offset {
+                                    let _ = client.api.pane_scroll(pid, new_off) ?? false
+                                }
+                            }
+                        }
+                        // "none" — the bare prefix started the pending state.
+                        continue
+                    }
 
                     // --- picker mode (row 12): type-to-filter pane list ---
                     if picker_active {
@@ -962,7 +1244,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 if renamed {
                                     note = "renamed workspace ${ws_id} -> ${rename_label}"
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                 } else {
                                     note = "ERR workspace.rename failed"
                                 }
@@ -996,6 +1278,307 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         continue
                     }
 
+
+                    // --- P10/UG10: the global menu (herdr's GlobalMenu
+                    // overlay; items map onto the existing actions —
+                    // global_menu.rs:24-50,70-107). ---
+                    if menu_active {
+                        let items = client.whatsnew.menu_items(ep_session.snapshot)
+                        if label == "esc" || label == "q" {
+                            menu_active = false
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            if menu_sel + 1 < items.len() { menu_sel = menu_sel + 1 }
+                        } else if label == "k" || label == "up" {
+                            if menu_sel > 0 { menu_sel = menu_sel - 1 }
+                        } else if label == "enter" {
+                            menu_active = false
+                            if menu_sel < items.len() {
+                                let code = items[menu_sel].1.clone()
+                                if code == "whats_new" {
+                                    if client.whatsnew.whats_new_enabled(ep_session.snapshot) {
+                                        whatsnew_active = true
+                                        whatsnew_scroll = 0
+                                    } else {
+                                        note = "release notes unavailable"
+                                        note_ticks = 30
+                                    }
+                                } else if code == "settings" {
+                                    settings_active = true
+                                    settings_section = 0
+                                    let tn = client.config.theme_names()
+                                    let cur_theme = client.config.theme_name(cfg)
+                                    settings_theme_sel = 0
+                                    for i in 0..tn.len() {
+                                        if tn[i] == cur_theme { settings_theme_sel = i }
+                                    }
+                                    let plugs = client.api.plugin_list() ?? Vec.new()
+                                    let integ: Vec<str> = Vec.new()
+                                    for p in 0..plugs.len() {
+                                        let st = if plugs[p].2 { "enabled" } else { "disabled" }
+                                        integ.push("${plugs[p].0} v${plugs[p].1} (${st})")
+                                    }
+                                    settings_integrations = integ
+                                } else if code == "keybinds" {
+                                    help_active = true
+                                    help_scroll = 0
+                                    let entries: Vec<str> = Vec.new()
+                                    let pfx = ""
+                                    if table.prefixes.len() > 0 { pfx = table.prefixes[0].clone() }
+                                    for b in 0..table.bindings.len() {
+                                        let kb = table.bindings[b]
+                                        let keystr = ""
+                                        if kb.prefix_mode { keystr.push("${pfx}+") }
+                                        keystr.push(kb.label)
+                                        entries.push("${keystr} — ${kb.field}")
+                                    }
+                                    help_entries = entries
+                                } else if code == "reload_config" {
+                                    let (new_cfg, rnote, rok) = load_cfg(cfg_path)
+                                    if rok { table = client.keymaps.build_table(new_cfg) }
+                                    let (sstatus, sdiags) = client.api.server_reload_config() ?? ("unreachable", Vec.new())
+                                    let cstat = if rok { "ok" } else { "FAILED" }
+                                    let dnote = ""
+                                    if sdiags.len() > 0 { dnote.push(" — ${sdiags[0]}") }
+                                    note = "reload: client ${cstat} · server ${sstatus}${dnote}"
+                                    note_ticks = 60
+                                } else if code == "detach" {
+                                    quit = true
+                                }
+                            }
+                            need_clear = true
+                        }
+                        continue
+                    }
+                    // --- P10/UG15: the mobile switcher overlay (herdr's
+                    // Navigate mode on mobile — mobile.rs:363-440,
+                    // actions.rs:151-159). j/k select, enter activates,
+                    // esc closes; the overlay is modal (herdr parity). ---
+                    if mobile_switcher_active {
+                        let sitems = client.mobilelayout.switcher_items(
+                            ep_session.snapshot.workspaces.clone(),
+                            ep_session.snapshot.focused_workspace_id.clone(),
+                            ep_session.snapshot.tabs.clone(),
+                            ep_session.snapshot.agents.clone(),
+                            client.config.ui_status_indicators(cfg)
+                        )
+                        if label == "esc" {
+                            mobile_switcher_active = false
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, mobile_switcher_sel, 1)
+                        } else if label == "k" || label == "up" {
+                            mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, mobile_switcher_sel, -1)
+                        } else if label == "enter" {
+                            if mobile_switcher_sel < sitems.len() {
+                                let sit = sitems[mobile_switcher_sel].clone()
+                                if sit.kind == "workspace" {
+                                    let wok = client.api.workspace_focus(sit.target.clone()) ?? false
+                                    if wok { note = "focused workspace ${sit.target}" } else { note = "ERR workspace.focus failed" }
+                                } else if sit.kind == "agent" {
+                                    let pok = client.api.pane_focus(sit.target.clone()) ?? false
+                                    if pok { note = "focused pane ${sit.target}" } else { note = "ERR pane.focus failed" }
+                                } else if sit.target == "new_workspace" {
+                                    let src_ws = ep_session.snapshot.focused_workspace_id.clone()
+                                    let wc = client.api.workspace_create(src_ws, true) ?? ("", "", "")
+                                    if wc.0.is_empty() {
+                                        note = "ERR workspace.create failed"
+                                    } else {
+                                        note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
+                                        panes = client.api.pane_list() ?? Vec.new()
+                                        workspaces = client.api.workspace_list() ?? Vec.new()
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                        total = panes.len()
+                                        if total > 0 && sel >= total { sel = total - 1 }
+                                    }
+                                } else if sit.target == "new_tab" {
+                                    let ids = client.api.tab_create("venule", false) ?? ("", "")
+                                    if ids.0.is_empty() {
+                                        note = "ERR tab.create failed"
+                                    } else {
+                                        note = "created tab ${ids.0} (unfocused)"
+                                        panes = client.api.pane_list() ?? Vec.new()
+                                        workspaces = client.api.workspace_list() ?? Vec.new()
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                        total = panes.len()
+                                        if total > 0 && sel >= total { sel = total - 1 }
+                                    }
+                                } else if sit.target == "menu" {
+                                    menu_active = true
+                                    menu_sel = 0
+                                }
+                                note_ticks = 30
+                            }
+                            mobile_switcher_active = false
+                            need_clear = true
+                        }
+                        continue
+                    }
+
+                    // --- P10/UG10: the release-notes (what's new) overlay
+                    // (herdr's ReleaseNotes overlay; Enter/Esc dismiss +
+                    // release_notes.dismiss — overlay_input.rs:73-100,537;
+                    // j/k scroll, clamped to the window). ---
+                    if whatsnew_active {
+                        if label == "enter" || label == "esc" || label == "q" {
+                            whatsnew_active = false
+                            let ver = ep_session.snapshot.release_notes_version.clone()
+                            let rok = client.api.release_notes_dismiss(ver.clone()) ?? false
+                            if rok { note = "release notes dismissed" } else { note = "ERR release_notes.dismiss" }
+                            note_ticks = 30
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            let mx = client.whatsnew.max_scroll(ep_session.snapshot.release_notes_body, rows)
+                            if whatsnew_scroll < mx { whatsnew_scroll = whatsnew_scroll + 1 }
+                        } else if label == "k" || label == "up" {
+                            if whatsnew_scroll > 0 { whatsnew_scroll = whatsnew_scroll - 1 }
+                        }
+                        continue
+                    }
+
+                    // --- P10/UG10: the product-announcement overlay
+                    // (herdr's ProductAnnouncement overlay; Enter/Esc
+                    // dismiss + product_announcement.dismiss {version,id} —
+                    // overlay_input.rs:20-26). The dismissed key suppresses
+                    // the auto-open (state.rs:1547-1556). ---
+                    if announcement_active {
+                        if label == "enter" || label == "esc" || label == "q" {
+                            announcement_active = false
+                            announcement_dismissed = client.whatsnew.announcement_key(ep_session.snapshot)
+                            let ver = ep_session.snapshot.announcement_version.clone()
+                            let aid = ep_session.snapshot.announcement_id.clone()
+                            let aok = client.api.product_announcement_dismiss(ver, aid) ?? false
+                            if aok { note = "announcement dismissed" } else { note = "ERR product_announcement.dismiss" }
+                            note_ticks = 30
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            let mx = client.whatsnew.max_scroll(ep_session.snapshot.announcement_body, rows)
+                            if announcement_scroll < mx { announcement_scroll = announcement_scroll + 1 }
+                        } else if label == "k" || label == "up" {
+                            if announcement_scroll > 0 { announcement_scroll = announcement_scroll - 1 }
+                        }
+                        continue
+                    }
+
+                    // --- P10/UG11: the worktree overlays (herdr
+                    // worktrees.rs:26-160: create = branch text input +
+                    // checkout preview; open = selectable entries; remove =
+                    // confirm with the dirty-worktree force retry.
+                    // ---
+                    if wt_create_active {
+                        if label == "esc" {
+                            wt_create_active = false
+                            need_clear = true
+                        } else if label == "enter" {
+                            let br = wt_branch.trim()
+                            if br.is_empty() {
+                                wt_error = "branch is required"
+                            } else {
+                                let (wok, code_or_tab, wt_path) = client.api.worktree_create(wt_ws_id.clone(), br) ?? (false, "", "")
+                                if wok {
+                                    wt_create_active = false
+                                    // herdr's create-and-open (worktrees.rs:
+                                    // 466-477): WorktreeCreated {tab} ->
+                                    // tab_focus(new tab).
+                                    if !code_or_tab.is_empty() {
+                                        let _tok = client.api.tab_focus(code_or_tab.clone()) ?? false
+                                    }
+                                    note = "worktree created: ${wt_path}"
+                                    note_ticks = 60
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                    total = panes.len()
+                                    if total > 0 {
+                                        let new_sel = if sel >= total { total - 1 } else { sel }
+                                        for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                        sel = new_sel
+                                    }
+                                    need_clear = true
+                                } else {
+                                    wt_error = "worktree.create failed (${code_or_tab})"
+                                }
+                            }
+                        } else if label == "bs" || label == "ctrl+h" {
+                            if !wt_branch.is_empty() {
+                                let ln = wt_branch.len()
+                                let cut = ln - 1
+                                while cut > 0 && (wt_branch.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                wt_branch = wt_branch[0..cut].clone()
+                            }
+                            wt_checkout_path = client.worktreemgr.checkout_path_preview(ep_session.snapshot.worktree_directory, wt_repo_name, wt_branch)
+                        } else if client.keymaps.is_printable(label) {
+                            wt_branch.push(label)
+                            wt_checkout_path = client.worktreemgr.checkout_path_preview(ep_session.snapshot.worktree_directory, wt_repo_name, wt_branch)
+                        }
+                        continue
+                    }
+                    if wt_open_active {
+                        if label == "esc" {
+                            wt_open_active = false
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            if wt_open_sel + 1 < wt_open_entries.len() { wt_open_sel = wt_open_sel + 1 }
+                        } else if label == "k" || label == "up" {
+                            if wt_open_sel > 0 { wt_open_sel = wt_open_sel - 1 }
+                        } else if label == "enter" {
+                            if wt_open_sel < wt_open_paths.len() {
+                                let (wok, code_or_tab) = client.api.worktree_open(wt_ws_id.clone(), wt_open_paths[wt_open_sel].clone()) ?? (false, "")
+                                if wok {
+                                    wt_open_active = false
+                                    // focus:true already moved the server focus
+                                    // (worktrees.rs:311-330); refresh the lists.
+                                    note = "worktree opened (${code_or_tab})"
+                                    note_ticks = 60
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                    total = panes.len()
+                                    if total > 0 {
+                                        let new_sel = if sel >= total { total - 1 } else { sel }
+                                        for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                        sel = new_sel
+                                    }
+                                    need_clear = true
+                                } else {
+                                    wt_error = "worktree.open failed (${code_or_tab})"
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    if wt_remove_active {
+                        if label == "esc" {
+                            wt_remove_active = false
+                            need_clear = true
+                        } else if label == "enter" {
+                            let (rok, code) = client.api.worktree_remove(wt_ws_id.clone(), wt_remove_force) ?? (false, "")
+                            if rok {
+                                wt_remove_active = false
+                                note = "worktree removed: ${wt_remove_path}"
+                                note_ticks = 60
+                                panes = client.api.pane_list() ?? Vec.new()
+                                workspaces = client.api.workspace_list() ?? Vec.new()
+                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                total = panes.len()
+                                if total > 0 {
+                                    let new_sel = if sel >= total { total - 1 } else { sel }
+                                    for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                    sel = new_sel
+                                }
+                                need_clear = true
+                            } else if code == "dirty_worktree_requires_force" {
+                                // herdr worktrees.rs:501-510: the dirty retry.
+                                wt_remove_force = true
+                                wt_error = "dirty — enter again to force"
+                            } else {
+                                wt_error = "worktree.remove failed (${code})"
+                            }
+                        }
+                        continue
+                    }
+
+
                     // --- P8: confirm-close dialog (UG9). herdr's
                     // ConfirmClose overlay (state.rs:283; opened under
                     // ui.confirm_close — default true, model.rs:965-966 — by
@@ -1012,7 +1595,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = "closed workspace ${confirm_id}"
                                     panes = client.api.pane_list() ?? Vec.new()
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                     total = panes.len()
                                     if total == 0 { quit = true }
                                     else {
@@ -1028,7 +1611,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = "closed ${confirm_id}"
                                     panes = client.api.pane_list() ?? Vec.new()
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                     total = panes.len()
                                     if total == 0 { quit = true }
                                     else if sel >= total { sel = total - 1 }
@@ -1040,7 +1623,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = "closed ${confirm_id}"
                                     panes = client.api.pane_list() ?? Vec.new()
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                     total = panes.len()
                                     if total == 0 { quit = true }
                                     else {
@@ -1783,6 +2366,81 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         note_ticks = 20
                                     }
                                 }
+                                // P10/UG17 (herdr actions.rs:893-925): the
+                                // agent-scoped navigation over the ordered
+                                // agent panel — replaces the flat pane-cycle
+                                // (next/previous_agent) and digit-select
+                                // (focus_agent) approximations.
+                                .NextAgent => {
+                                    let target = client.agentpanel.agent_cycle(
+                                        ep_session.snapshot.agents.clone(),
+                                        ep_session.snapshot.agent_order.clone(),
+                                        ep_session.snapshot.agent_view_label.clone(),
+                                        client.config.ui_agent_panel_sort(cfg),
+                                        ep_session.snapshot.focused_pane_id.clone(),
+                                        true
+                                    )
+                                    if target.is_empty() {
+                                        note = "no agents to cycle"
+                                        note_ticks = 20
+                                    } else {
+                                        let tidx: u64 = 0
+                                        for i in 0..total {
+                                            if panes[i].pane_id == target { tidx = i }
+                                        }
+                                        let fok = client.api.pane_focus(target.clone()) ?? false
+                                        if fok { sel = tidx; note = "focus ${target} (next agent)"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    }
+                                }
+                                .PrevAgent => {
+                                    let target = client.agentpanel.agent_cycle(
+                                        ep_session.snapshot.agents.clone(),
+                                        ep_session.snapshot.agent_order.clone(),
+                                        ep_session.snapshot.agent_view_label.clone(),
+                                        client.config.ui_agent_panel_sort(cfg),
+                                        ep_session.snapshot.focused_pane_id.clone(),
+                                        false
+                                    )
+                                    if target.is_empty() {
+                                        note = "no agents to cycle"
+                                        note_ticks = 20
+                                    } else {
+                                        let tidx: u64 = 0
+                                        for i in 0..total {
+                                            if panes[i].pane_id == target { tidx = i }
+                                        }
+                                        let fok = client.api.pane_focus(target.clone()) ?? false
+                                        if fok { sel = tidx; note = "focus ${target} (prev agent)"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    }
+                                }
+                                .FocusAgent(d) => {
+                                    // herdr FocusAgent(digit-1) -> agents[index]
+                                    // (actions.rs:893-901; matched_index is
+                                    // digit-1, keybinds.rs:311-323); venule
+                                    // keeps the digit and indexes d-1 — same
+                                    // target.
+                                    let target = client.agentpanel.agent_at(
+                                        ep_session.snapshot.agents.clone(),
+                                        ep_session.snapshot.agent_order.clone(),
+                                        ep_session.snapshot.agent_view_label.clone(),
+                                        client.config.ui_agent_panel_sort(cfg),
+                                        if d >= 1 { d - 1 } else { 0 }
+                                    )
+                                    if target.is_empty() {
+                                        note = "no agent ${d}"
+                                        note_ticks = 20
+                                    } else {
+                                        let tidx: u64 = 0
+                                        for i in 0..total {
+                                            if panes[i].pane_id == target { tidx = i }
+                                        }
+                                        let fok = client.api.pane_focus(target.clone()) ?? false
+                                        if fok { sel = tidx; note = "focus ${target} (agent ${d})"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    }
+                                }
                                 .Select(d) => {
                                     // P7b/UG2 (herdr parity): switch_tab digits
                                     // select TABS of the focused workspace
@@ -1947,7 +2605,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         // new pane is selectable.
                                         panes = client.api.pane_list() ?? Vec.new()
                                         workspaces = client.api.workspace_list() ?? Vec.new()
-                                        groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                         total = panes.len()
                                         if total > 0 && sel >= total { sel = total - 1 }
                                     }
@@ -1983,7 +2641,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                                 note = "closed ${tab_id}"
                                                 panes = client.api.pane_list() ?? Vec.new()
                                                 workspaces = client.api.workspace_list() ?? Vec.new()
-                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                                 total = panes.len()
                                                 if total == 0 { quit = true }
                                                 else if sel >= total { sel = total - 1 }
@@ -2016,7 +2674,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         } else {
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             let new_sel = sel
                                             let in_tab: u64 = 0
@@ -2046,7 +2704,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         } else {
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             let new_sel = sel
                                             let in_tab: u64 = 0
@@ -2173,7 +2831,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                                 note = "closed ${pid}"
                                                 panes = client.api.pane_list() ?? Vec.new()
                                                 workspaces = client.api.workspace_list() ?? Vec.new()
-                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                                 total = panes.len()
                                                 if total == 0 { quit = true }
                                                 else {
@@ -2203,7 +2861,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         if mo.changed {
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             // Selection stays on the moved pane.
                                             for i in 0..panes.len() {
@@ -2240,12 +2898,111 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
                                         panes = client.api.pane_list() ?? Vec.new()
                                         workspaces = client.api.workspace_list() ?? Vec.new()
-                                        groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                         total = panes.len()
                                         if total > 0 && sel >= total { sel = total - 1 }
                                         need_clear = true
                                     }
                                     note_ticks = 40
+                                }
+                                .NewWorktree => {
+                                    // P10/UG11 (herdr worktrees.rs:166-227):
+                                    // the linked-worktree guard, worktree.list
+                                    // and the create overlay with the generated
+                                    // branch pre-fill (worktree.rs:21-31).
+                                    let ws_id = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { ws_id = panes[sel].workspace_id.clone() }
+                                    else { ws_id = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if client.worktreemgr.workspace_linked(ep_session.snapshot, ws_id) {
+                                        note = "New and open worktree actions start from the repo parent workspace."
+                                        note_ticks = 50
+                                    } else {
+                                        let wl = client.api.worktree_list(ws_id.clone()) ?? client.api.WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+                                        if wl.repo_name.is_empty() {
+                                            note = "ERR worktree.list"
+                                            note_ticks = 40
+                                        } else {
+                                            wt_create_active = true
+                                            wt_ws_id = ws_id
+                                            wt_repo_name = wl.repo_name.clone()
+                                            wt_error = ""
+                                            let seed = std.sys.Clock.now()
+                                            wt_branch = client.worktreemgr.generated_branch_slug(seed)
+                                            wt_checkout_path = client.worktreemgr.checkout_path_preview(ep_session.snapshot.worktree_directory, wl.repo_name, wt_branch)
+                                            need_clear = true
+                                        }
+                                    }
+                                }
+                                .OpenWorktree => {
+                                    // P10/UG11: the guard + worktree.list +
+                                    // the open overlay (entries filtered
+                                    // !is_bare && !is_prunable — worktrees.rs:
+                                    // 404-437).
+                                    let ws_id = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { ws_id = panes[sel].workspace_id.clone() }
+                                    else { ws_id = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if client.worktreemgr.workspace_linked(ep_session.snapshot, ws_id) {
+                                        note = "New and open worktree actions start from the repo parent workspace."
+                                        note_ticks = 50
+                                    } else {
+                                        let wl = client.api.worktree_list(ws_id.clone()) ?? client.api.WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+                                        if wl.repo_name.is_empty() {
+                                            note = "ERR worktree.list"
+                                            note_ticks = 40
+                                        } else {
+                                            let entries: Vec<str> = Vec.new()
+                                            let paths: Vec<str> = Vec.new()
+                                            for ei in 0..wl.worktrees.len() {
+                                                let t = wl.worktrees[ei]
+                                                if !t.is_bare && !t.is_prunable {
+                                                    entries.push("${t.path} · ${client.worktreemgr.entry_label(t.branch, t.label)}")
+                                                    paths.push(t.path.clone())
+                                                }
+                                            }
+                                            if entries.len() == 0 {
+                                                note = "No Git worktrees found for this repo."
+                                                note_ticks = 50
+                                            } else {
+                                                wt_open_active = true
+                                                wt_ws_id = ws_id
+                                                wt_open_entries = entries
+                                                wt_open_paths = paths
+                                                wt_open_sel = 0
+                                                wt_error = ""
+                                                need_clear = true
+                                            }
+                                        }
+                                    }
+                                }
+                                .RemoveWorktree => {
+                                    // P10/UG11: the non-linked guard + the
+                                    // worktree.list lookup + the remove confirm
+                                    // (worktrees.rs:439-462).
+                                    let ws_id = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { ws_id = panes[sel].workspace_id.clone() }
+                                    else { ws_id = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if !client.worktreemgr.workspace_linked(ep_session.snapshot, ws_id) {
+                                        note = "This workspace is not a Herdr-managed worktree checkout."
+                                        note_ticks = 50
+                                    } else {
+                                        let wl = client.api.worktree_list(ws_id.clone()) ?? client.api.WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+                                        let path = ""
+                                        for ti in 0..wl.worktrees.len() {
+                                            let t = wl.worktrees[ti]
+                                            if t.open_workspace_id == ws_id { path = t.path.clone() }
+                                        }
+                                        if path.is_empty() {
+                                            note = "This workspace is not a Herdr-managed worktree checkout."
+                                            note_ticks = 50
+                                        } else {
+                                            wt_remove_active = true
+                                            wt_ws_id = ws_id
+                                            wt_remove_path = path
+                                            wt_remove_force = false
+                                            wt_error = ""
+                                            need_clear = true
+                                        }
+                                    }
                                 }
                                 .RenameWorkspace => {
                                     rename_mode = true
@@ -2270,7 +3027,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             note = "closed workspace ${fws}"
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             if total == 0 { quit = true }
                                             else {
@@ -2297,16 +3054,34 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 }
                                 .WorkspacePicker => {
                                     // herdr (actions.rs:151-159): the preview
-                                    // starts at the FOCUSED workspace.
-                                    navigate_active = true
-                                    let fws = ep_session.snapshot.focused_workspace_id.clone()
-                                    let nws: u64 = 0
-                                    for i in 0..workspaces.len() {
-                                        if workspaces[i].workspace_id == fws { nws = i }
+                                    // starts at the FOCUSED workspace. On
+                                    // mobile (cols <= the threshold) the
+                                    // picker IS the switcher overlay
+                                    // (mobile.rs:363-440).
+                                    if client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
+                                        mobile_switcher_active = true
+                                        mobile_switcher_sel = 0
+                                        mobile_switcher_scroll = 0
+                                        let sitems = client.mobilelayout.switcher_items(
+                                            ep_session.snapshot.workspaces.clone(),
+                                            ep_session.snapshot.focused_workspace_id.clone(),
+                                            ep_session.snapshot.tabs.clone(),
+                                            ep_session.snapshot.agents.clone(),
+                                            client.config.ui_status_indicators(cfg)
+                                        )
+                                        mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                        note = "switcher — j/k select · enter activate · esc close"
+                                    } else {
+                                        navigate_active = true
+                                        let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                        let nws: u64 = 0
+                                        for i in 0..workspaces.len() {
+                                            if workspaces[i].workspace_id == fws { nws = i }
+                                        }
+                                        navigate_ws = if nws < workspaces.len() { nws } else { 0 }
+                                        navigate_pane = 0
+                                        note = "navigate — up/down ws · h/j/k/l pane · enter focus · esc cancel"
                                     }
-                                    navigate_ws = if nws < workspaces.len() { nws } else { 0 }
-                                    navigate_pane = 0
-                                    note = "navigate — up/down ws · h/j/k/l pane · enter focus · esc cancel"
                                     note_ticks = 80
                                     need_clear = true
                                 }
@@ -2651,6 +3426,48 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push("\x1b[H")
                 out.push(client.render.picker_frame(picker_filter, items, rows, cols, active_palette))
                 let _: i64 = client.host.write(out)
+            } else if menu_active {
+                // P10/UG10: the global menu (herdr's GlobalMenu overlay —
+                // venule renders a centered box; DESIGN-p10 §3.3).
+                let menu_items = client.whatsnew.menu_items(ep_session.snapshot)
+                let badges: Vec<bool> = Vec.new()
+                for it in 0..menu_items.len() {
+                    badges.push(client.whatsnew.menu_item_badge(ep_session.snapshot, menu_items[it].1))
+                }
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.whatsnew.global_menu_frame(menu_items, badges, menu_sel, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if whatsnew_active {
+                // P10/UG10: the release-notes (what's new) overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.whatsnew.release_notes_frame(ep_session.snapshot, whatsnew_scroll, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if announcement_active {
+                // P10/UG10: the product-announcement overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if wt_create_active {
+                // P10/UG11: the worktree create overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.worktreemgr.create_frame(wt_repo_name, wt_branch, wt_checkout_path, wt_error, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if wt_open_active {
+                // P10/UG11: the worktree open overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.worktreemgr.open_frame(wt_open_entries, wt_open_sel, wt_error, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if wt_remove_active {
+                // P10/UG11: the worktree remove confirm.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols))
+                let _: i64 = client.host.write(out)
             } else if confirm_active {
                 // P8 (UG9): the confirm-close dialog (herdr's ConfirmClose
                 // overlay, state.rs:283 — venule renders a bordered box).
@@ -2719,12 +3536,32 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
                 // P7: the tiled view's default status (empty note) keeps the
                 // pre-P7 status string so evidence continuity holds.
-                let eff_hint = if hint.is_empty() && total > 0 {
+                let eff_hint0 = if hint.is_empty() && total > 0 {
                     "ctrl+b:commands · [${sel + 1}/${total}] ${panes[sel].pane_id} · ${cols}x${rows}"
                 } else {
                     hint
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette)
+                // P10/UG10 (herdr render.rs:214-218): the mode-bar update
+                // badge — venule appends it to the status hint.
+                let eff_hint = if ep_session.snapshot.update_available {
+                    let badge = client.whatsnew.update_badge_text(ep_session.snapshot)
+                    if eff_hint0.len() > 0 { "${eff_hint0} · ${badge}" } else { badge }
+                } else {
+                    eff_hint0
+                }
+                // P10/UG15: the mobile header + switcher frame.
+                let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+                let mobile_switcher = ""
+                if mobile_switcher_active {
+                    let (msf, msc) = mobile_switcher_frame_for(cfg, ep_session.snapshot, mobile_switcher_sel, mobile_switcher_scroll, rows, cols)
+                    mobile_switcher = msf
+                    mobile_switcher_scroll = msc
+                }
+                // P10/UG16: the terminal mode renders the frame view; the
+                // client-shell view is suppressed.
+                if term_mode.len() == 0 {
+                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher)
+                }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
                 // view; the card is written on top via cursor positioning when
@@ -2801,10 +3638,77 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
 
 // Render one frame: the sidebar view, the P7 TILED DESKTOP (tab bar +
 // server-rendered pane surface + mode bar), or — when the endpoint never
+// P10/UG15: the mobile header line (herdr render_header_status —
+// mobile.rs:75-145): the focused workspace's status icon + label + the
+// compact tab status, with the 10-column switch button (herdr
+// MOBILE_BUTTON_WIDTH). "" when the mobile layout is inactive (or the
+// sidebar owns the frame — herdr's mobile has no sidebar).
+priv fn mobile_header_for(cfg: client.config.ParsedConfig, cols: u64, sidebar_mode: bool, snap: client.endpoint.Snapshot) -> str {
+    if sidebar_mode || !client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
+        return ""
+    }
+    let indicators = client.config.ui_status_indicators(cfg)
+    let icon = "○"
+    let label = "no workspace"
+    let ws_id = ""
+    let active_tab = ""
+    let found = false
+    for w in snap.workspaces {
+        if w.workspace_id == snap.focused_workspace_id {
+            found = true
+            label = w.label.clone()
+            icon = client.agentpanel.status_icon(w.agent_status.clone(), indicators)
+            ws_id = w.workspace_id.clone()
+            active_tab = w.active_tab_id.clone()
+        }
+    }
+    let tab_labels: Vec<str> = Vec.new()
+    let active = 0u64
+    let i2 = 0u64
+    for t in snap.tabs {
+        if t.workspace_id == ws_id {
+            tab_labels.push(t.label.clone())
+            if t.tab_id == active_tab { active = i2 }
+            i2 = i2 + 1
+        }
+    }
+    let ts = if found { client.mobilelayout.compact_tab_status(tab_labels, active) } else { "tab 1" }
+    client.mobilelayout.header_line(icon, label, ts, cols)
+}
+
+// P10/UG15: the mobile switcher frame + the scroll-follow offset (herdr
+// render_mobile_switcher — mobile.rs:363-440; the selection stays inside
+// the scroll window).
+priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.endpoint.Snapshot, sel: u64, scroll: u64, rows: u64, cols: u64) -> (str, u64) {
+    let sitems = client.mobilelayout.switcher_items(
+        snap.workspaces.clone(),
+        snap.focused_workspace_id.clone(),
+        snap.tabs.clone(),
+        snap.agents.clone(),
+        client.config.ui_status_indicators(cfg)
+    )
+    let viewport = if rows > 3 { rows - 3 } else { rows }
+    let sc = if sel < scroll {
+        sel
+    } else if sel >= scroll + viewport {
+        sel - viewport + 1
+    } else {
+        scroll
+    }
+    (client.mobilelayout.switcher_frame(sitems, sel, sc, rows, cols), sc)
+}
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
+    // P10/UG15: the mobile switcher overlay replaces the whole frame
+    // (cursor home first — the capture/VT contract snapshots on home).
+    if mobile_switcher.len() > 0 {
+        out.push("\x1b[H")
+        out.push(mobile_switcher)
+        let _: i64 = client.host.write(out)
+        return
+    }
     out.push("\x1b[H")
     if panes.len() == 0 {
         out.push(client.render.cell("no panes — q to quit", cols, " "))
@@ -2817,7 +3721,29 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         // before rendering (herdr's [ui.sidebar.spaces] rows: $host_load,
         // $host_storage above the workspace line, branch + git_status below).
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let frame = client.sidebar.sidebar_frame(rows, cols, groups2, sel, panes.len(), pane.pane_id, hint, palette)
+        // P10/UG12: the saved-machine sections (herdr endpoints.rs:53-100 —
+        // Local first, then the catalog). venule does not auto-connect in
+        // P10, so remote sections carry their status (connecting/disabled)
+        // and no workspace rows; --remote <target> attaches explicitly.
+        let groups3 = groups2
+        for rs in 0..remote_secs.len() {
+            let sec = remote_secs[rs].clone()
+            if !sec.is_local {
+                let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                groups3.push(client.sidebar.SidebarGroup {
+                    machine: sec.label,
+                    workspace_id: "",
+                    workspace_label: sec.status,
+                    rows: no_rows,
+                    host_load: "",
+                    host_storage: "",
+                    branch: "",
+                    git_ahead: 0,
+                    git_behind: 0
+                })
+            }
+        }
+        let frame = client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette)
         out.push(frame)
     } else if ep_tiled {
         // P7: the tiled desktop view — all panes of the active workspace at
@@ -2832,7 +3758,8 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
             sel_idx: sel,
             total: panes.len(),
             sel_pane_id: pane.pane_id.clone(),
-            palette: palette.clone()
+            palette: palette.clone(),
+            mobile_header: mobile_hdr.clone()
         }
         let frame = client.desktop.desktop_frame(rows, cols, din)
         out.push(frame)

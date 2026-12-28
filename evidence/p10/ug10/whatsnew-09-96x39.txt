@@ -1,0 +1,39 @@
+                        ┌─ what's new — v0.9.5 ────────────────────────────────────────────────┐
+                        │This is a hotfix release for v0.9.4. See the v0.9.4 notes for the full│
+                        │                                                                      │
+                        │### Fixed                                                             │
+                        │- Prefix shortcuts work again when the terminal sends the next key as │
+                        │- Codex sessions no longer start with a "clamping Interrupt hook timeo│
+                        │- Claude Code questions show as blocked in named sessions. (#4573, #51│
+                        │- On Windows, plugin panes start even when a folder on `PATH` has the │
+                        │- On Windows, Claude Code session tracking works when the user folder │
+                        │- Adding a Windows machine no longer prints raw PowerShell progress ou│
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │                                                                      │
+                        │1-9 of 9 · j/k scroll · enter/esc close                               │
+                        └─  ───────────────────────────────────────────────────────────────────┘

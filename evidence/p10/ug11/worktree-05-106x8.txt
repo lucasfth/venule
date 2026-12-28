@@ -1,0 +1,8 @@
+                                  ┌─ new worktree ───────────────────────────────────────────────────────┐
+                                  │ repo: config                                                         │
+                                  │ branch                                                               │
+                                  │   worktree/quiet-meadow-182d                                         │
+                                  │ checkout                                                             │
+                                  │   /Users/lucasfreytorreshanson/.herdr/worktrees/config/worktree-quiet│
+                                  │ type branch · enter create and open · esc cancel                     │
+                                  └─  ───────────────────────────────────────────────────────────────────┘

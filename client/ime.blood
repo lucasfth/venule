@@ -1,0 +1,118 @@
+namespace client.ime
+
+// ---------------------------------------------------------------------------
+// client.ime — venule P10/UG14: IME / CJK input (DESIGN-p10 §1 UG14, §2).
+//
+// herdr grounding:
+//   - shell/input_source.rs — switch_ascii_input_source_in_prefix (default
+//     FALSE): while prefix mode is active, switch the host input source to
+//     an ASCII-capable layout so prefix commands read as ASCII even with an
+//     IME active; restore on exit. wants_ascii_input() returns true for the
+//     Prefix/Navigate/Resize/Copy modes and the ConfirmClose/Help/Navigator/
+//     WorktreeRemove/ContextMenu/GlobalMenu overlays.
+//   - reconcile pushes desired vs active + pending_input_source_changes;
+//     outer_focused == Some(false) PAUSES reconciliation.
+//   - platform/macos.rs:250-360 — the Carbon TIS calls (TISCopyCurrent
+//     KeyboardInputSource, TISCopyCurrentASCIICapableKeyboardLayoutInput
+//     Source, TISSelectInputSource).
+//   - config/model.rs:1077-1117 — the [experimental] switches:
+//     reveal_hidden_cursor_for_cjk_ime (default false), cjk_ime_agents
+//     (default empty = any focused pane), cjk_ime_cursor_shape (default
+//     steady_block), switch_ascii_input_source_in_prefix (default false).
+//
+// Divergences (DESIGN-p10 §3): the CJK cursor reveal is SERVER-computed —
+// the server sends the cursor in the FrameData (CursorState) and venule
+// renders it (endpoint.blood retains it; desktop.blood surface_line draws
+// it); the macOS TIS switch is DEFERRED (the config default is false; the
+// state machine below carries the pending flag until the Carbon FFI hook
+// lands).
+// ---------------------------------------------------------------------------
+
+// True when the current mode/overlay wants an ASCII-capable input source
+// (herdr input_source.rs wants_ascii_input).
+pub fn wants_ascii_input(
+    prefix_active: bool,
+    navigate_active: bool,
+    resize_active: bool,
+    copy_active: bool,
+    confirm_active: bool,
+    help_active: bool,
+    wt_remove_active: bool,
+    menu_active: bool
+) -> bool {
+    prefix_active || navigate_active || resize_active || copy_active || confirm_active || help_active || wt_remove_active || menu_active
+}
+
+// The reconcile state (herdr's desired vs active + pending changes).
+pub struct InputSourceState {
+    pub active_ascii: bool // the active input source is ASCII-capable
+    pub pending: bool // a switch is queued/in flight
+}
+
+pub fn initial_state() -> InputSourceState {
+    InputSourceState { active_ascii: false, pending: false }
+}
+
+// Reconcile: the desired vs active state + the pending flag. outer_focused
+// == false PAUSES reconciliation (herdr input_source.rs — a client that lost
+// focus keeps its input source). The second result: a switch is now queued.
+pub fn reconcile(st: InputSourceState, desired_ascii: bool, outer_focused: bool, switch_enabled: bool) -> (InputSourceState, bool) {
+    if !outer_focused || !switch_enabled {
+        return (st.clone(), false)
+    }
+    if desired_ascii == st.active_ascii && !st.pending {
+        return (st.clone(), false)
+    }
+    if desired_ascii == st.active_ascii && st.pending {
+        // The switch completed (or was cancelled) — clear the pending flag.
+        return (InputSourceState { active_ascii: st.active_ascii, pending: false }, false)
+    }
+    // A switch is queued; the platform hook (the deferred TIS FFI) completes
+    // it via complete_switch.
+    (InputSourceState { active_ascii: st.active_ascii, pending: true }, true)
+}
+
+// complete_switch — the platform hook applied the switch (the deferred TIS
+// FFI): the active state becomes the desired one and the pending flag clears.
+pub fn complete_switch(st: InputSourceState, desired_ascii: bool) -> InputSourceState {
+    InputSourceState { active_ascii: desired_ascii, pending: false }
+}
+
+// --- Fixture tests -----------------------------------------------------------
+
+test "wants_ascii_input follows the mode/overlay set" {
+    assert !wants_ascii_input(false, false, false, false, false, false, false, false)
+    assert wants_ascii_input(true, false, false, false, false, false, false, false)
+    assert wants_ascii_input(false, false, false, true, false, false, false, false)
+    assert wants_ascii_input(false, false, false, false, false, false, false, true)
+    assert wants_ascii_input(false, false, false, false, true, false, false, false)
+}
+
+test "reconcile queues a switch only when focused and enabled" {
+    let st = initial_state()
+    // Disabled (the config default): no switch ever queues.
+    let (s1, q1) = reconcile(st, true, true, false)
+    assert !q1
+    assert !s1.pending
+    // Unfocused: reconciliation pauses.
+    let (s2, q2) = reconcile(st, true, false, true)
+    assert !q2
+    assert !s2.pending
+    // Focused + enabled + desired != active: a switch queues.
+    let (s3, q3) = reconcile(st, true, true, true)
+    assert q3
+    assert s3.pending
+    // The completed switch clears the pending flag.
+    let s4 = complete_switch(s3, true)
+    assert s4.active_ascii
+    assert !s4.pending
+    let (s5, q5) = reconcile(s4, true, true, true)
+    assert !q5
+    // Exiting prefix mode (desired false) queues the restore.
+    let (s6, q6) = reconcile(s4, false, true, true)
+    assert q6
+    assert s6.pending
+    let s7 = complete_switch(s6, false)
+    assert !s7.active_ascii
+    assert !s7.pending
+}

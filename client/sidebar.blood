@@ -664,8 +664,8 @@ test "attach_tokens fills host-summary token fields from a matching snapshot wor
     // The snapshot carries w6's host tokens (the FIRST workspace) + git;
     // w9 has empty tokens + branch only (live tokens_probe shape).
     let snap: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
-    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 12, git_behind: 4, host_load: " 28%  8.8G", host_storage: "  40G    80%" })
-    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 12, git_behind: 4, host_load: " 28%  8.8G", host_storage: "  40G    80%", worktree_linked: false, worktree_label: "" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "" })
     let attached = attach_tokens(groups, snap)
     assert attached[0].workspace_id == "w6"
     assert attached[0].host_load == " 28%  8.8G"
@@ -680,7 +680,7 @@ test "attach_tokens fills host-summary token fields from a matching snapshot wor
     assert attached[1].git_ahead == 0
     // A group whose workspace is absent from the snapshot keeps empty/zero.
     let snap2: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
-    snap2.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 0, git_behind: 0, host_load: "X", host_storage: "Y" })
+    snap2.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 0, git_behind: 0, host_load: "X", host_storage: "Y", worktree_linked: false, worktree_label: "" })
     let g2 = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
     let att2 = attach_tokens(g2, snap2)
     assert att2[1].host_load.is_empty()
@@ -690,8 +690,8 @@ test "attach_tokens fills host-summary token fields from a matching snapshot wor
 test "the sidebar frame renders host-summary token rows and keeps the width" {
     let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
     let snap: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
-    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 12, git_behind: 4, host_load: " 28%  8.8G", host_storage: "  40G    80%" })
-    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 12, git_behind: 4, host_load: " 28%  8.8G", host_storage: "  40G    80%", worktree_linked: false, worktree_label: "" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "" })
     let attached = attach_tokens(groups, snap)
     // Tall enough for both blocks' token rows (+ machine header, borders).
     let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "", client.theme.catppuccin())

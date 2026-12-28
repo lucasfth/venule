@@ -1,0 +1,308 @@
+namespace client.worktreemgr
+
+// ---------------------------------------------------------------------------
+// client.worktreemgr — venule P10/UG11: the Git worktree TUI
+// (DESIGN-p10 §1 UG11, §2).
+//
+// herdr grounding:
+//   - worktrees.rs:166-227 begin_worktree_action: New/Open/Remove first push
+//     worktree.list {workspace_id} (a PREPARE step); the response opens the
+//     matching overlay. Guards: New/Open on a LINKED-worktree workspace
+//     error "New and open worktree actions start from the repo parent
+//     workspace."; Remove on a non-linked workspace errors "This workspace
+//     is not a Herdr-managed worktree checkout.".
+//   - worktrees.rs:380-402 (create): the overlay pre-fills a GENERATED
+//     branch (worktree.rs:21-31 generated_branch_slug: "worktree/<adj>-<noun>-
+//     <suffix:04x>", adjective=adjectives[seed%8], noun=nouns[(seed/8)%8],
+//     suffix=seed&0xffff) and previews the checkout path
+//     (worktrees.rs:3-15 checkout_path_preview:
+//     "{worktree_directory}/{repo_name}/{branch_to_path_slug(branch)}";
+//     branch_to_path_slug, worktree.rs:34-56: alphanumerics lowercased,
+//     every other run one "-", trimmed, empty -> "worktree").
+//   - worktrees.rs:243-281 submit_worktree_create: empty branch errors
+//     "branch is required"; else worktree.create {workspace_id, branch,
+//     base:"HEAD", focus:false} -> WorktreeCreated {tab} -> the overlay
+//     closes and tab_focus(new tab) runs ("create and open", the button
+//     label — worktree_overlays.rs:88).
+//   - worktrees.rs:404-437 (open): entries = worktrees filtered
+//     !is_bare && !is_prunable, label = branch.or(label); empty ->
+//     "No Git worktrees found for this repo."; Enter pushes
+//     worktree.open {path, focus:true}.
+//   - worktrees.rs:439-462 (remove): the entry whose open_workspace_id
+//     matches the workspace supplies the path; Enter pushes
+//     worktree.remove {workspace_id, force}; a dirty-worktree error
+//     (code dirty_worktree_requires_force, worktrees.rs:501-510) sets
+//     force_confirmation and the next Enter forces.
+//   - model.rs:348-356: new_worktree = prefix+shift+g (the only binding
+//     Lucas's config leaves at default); open_worktree/remove_worktree
+//     unset by default.
+//
+// Frames follow the P8 overlays.blood full-view contract (rows x cols,
+// CRLF). Divergence (DESIGN-p10 §3.2): herdr floats popups (68x12 create /
+// 96xH open); venule renders centered bordered boxes.
+// ---------------------------------------------------------------------------
+
+// herdr worktree.rs:34-56 branch_to_path_slug.
+pub fn branch_to_path_slug(branch: str) -> str {
+    let adjectives: Vec<str> = Vec.new()
+    adjectives.push("brave"); adjectives.push("calm"); adjectives.push("clear")
+    adjectives.push("green"); adjectives.push("lucky"); adjectives.push("quiet")
+    adjectives.push("rapid"); adjectives.push("silver")
+    let nouns: Vec<str> = Vec.new()
+    nouns.push("river"); nouns.push("cloud"); nouns.push("field")
+    nouns.push("forest"); nouns.push("harbor"); nouns.push("meadow")
+    nouns.push("stone"); nouns.push("valley")
+    // The slug transform.
+    let slug = ""
+    let last_was_dash = false
+    for ch: u32 in branch.chars() {
+        if (ch >= 97 && ch <= 122) || (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) {
+            // ASCII alphanumeric: lowercase it.
+            let lc = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+            let one = ""
+            std.text.push_scalar(mut one, lc)
+            slug.push(one)
+            last_was_dash = false
+        } else if !last_was_dash {
+            slug.push("-")
+            last_was_dash = true
+        }
+    }
+    // Trim leading/trailing dashes.
+    let start: u64 = 0
+    let n = slug.len()
+    while start < n && slug.byte(start) == 45 { start = start + 1 }
+    let end = n
+    while end > start && slug.byte(end - 1) == 45 { end = end - 1 }
+    let trimmed = if end > start { slug[start..end].clone() } else { "" }
+    if trimmed.is_empty() { "worktree" } else { trimmed }
+}
+
+// herdr worktree.rs:21-31 generated_branch_slug.
+pub fn generated_branch_slug(seed: u64) -> str {
+    let adjectives: Vec<str> = Vec.new()
+    adjectives.push("brave"); adjectives.push("calm"); adjectives.push("clear")
+    adjectives.push("green"); adjectives.push("lucky"); adjectives.push("quiet")
+    adjectives.push("rapid"); adjectives.push("silver")
+    let nouns: Vec<str> = Vec.new()
+    nouns.push("river"); nouns.push("cloud"); nouns.push("field")
+    nouns.push("forest"); nouns.push("harbor"); nouns.push("meadow")
+    nouns.push("stone"); nouns.push("valley")
+    let adjective = adjectives[seed % 8]
+    let noun = nouns[(seed / 8) % 8]
+    let suffix = seed & 65535
+    // 4-digit lowercase hex suffix.
+    let hex = ""
+    let digits = "0123456789abcdef"
+    let buf: Vec<u64> = Vec.new()
+    let v: u64 = suffix
+    let nib0 = v % 16
+    let nib1 = (v / 16) % 16
+    let nib2 = (v / 256) % 16
+    let nib3 = (v / 4096) % 16
+    buf.push(nib3)
+    buf.push(nib2)
+    buf.push(nib1)
+    buf.push(nib0)
+    let k: u64 = 0
+    while k < 4 {
+        let one = ""
+        std.text.push_scalar(mut one, digits.byte(buf[k]).to_u32())
+        hex.push(one)
+        k = k + 1
+    }
+    "worktree/${adjective}-${noun}-${hex}"
+}
+
+// herdr worktrees.rs:3-15 checkout_path_preview (the ENDPOINT's path — the
+// server draws the worktree under its own worktree_directory).
+pub fn checkout_path_preview(root: str, repo: str, branch: str) -> str {
+    let r = root.clone()
+    let r2 = ""
+    let n = r.len()
+    let keep = n
+    // Trim trailing '/' by rebuilding without them.
+    let trimmed_len = n
+    while trimmed_len > 0 && r.byte(trimmed_len - 1) == 47 {
+        trimmed_len = trimmed_len - 1
+    }
+    if trimmed_len < n {
+        r2.push(r[0..trimmed_len])
+    } else {
+        r2.push(r)
+    }
+    "${r2}/${repo}/${branch_to_path_slug(branch)}"
+}
+
+// herdr worktrees.rs:186-194 — the focused workspace's linked-worktree
+// guard (ClientShellWorkspace.worktree.is_linked_worktree).
+pub fn workspace_linked(snap: client.endpoint.Snapshot, workspace_id: str) -> bool {
+    for w in snap.workspaces {
+        if w.workspace_id == workspace_id {
+            return w.worktree_linked
+        }
+    }
+    false
+}
+
+// herdr worktrees.rs:412-414 — the open overlay's entry label
+// (branch.or(label)).
+pub fn entry_label(branch: str, label: str) -> str {
+    if branch.trim().len() > 0 { branch.clone() } else { label.clone() }
+}
+
+// --- Frames (P8 overlays.blood full-view contract) --------------------------
+
+// The shared centered box: title row, content rows, hint row, bottom border.
+priv fn box_frame(title: str, content: Vec<str>, hint: str, rows: u64, cols: u64) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let box = if cols >= 72 { 72u64 } else { cols }
+    let left = (cols - box) / 2
+    let rem = cols - left - box
+    let inner_w = if box >= 4 { box - 2 } else { 0 }
+    let out: Vec<str> = Vec.new()
+    let top_line = client.render.cell("", left, " ")
+    top_line.push(client.render.border_row("┌", "┐", title, box))
+    if rem > 0 { top_line.push(std.text.repeat(" ", rem)) }
+    out.push(top_line)
+    let c: u64 = 0
+    while c < content.len() {
+        let row = client.render.cell("", left, " ")
+        row.push("│")
+        row.push(client.render.cell(content[c], inner_w, " "))
+        row.push("│")
+        if rem > 0 { row.push(std.text.repeat(" ", rem)) }
+        out.push(row)
+        c = c + 1
+    }
+    let hint_row = client.render.cell("", left, " ")
+    hint_row.push("│")
+    hint_row.push(client.render.cell(hint, inner_w, " "))
+    hint_row.push("│")
+    if rem > 0 { hint_row.push(std.text.repeat(" ", rem)) }
+    out.push(hint_row)
+    let bot = client.render.cell("", left, " ")
+    bot.push(client.render.border_row("└", "┘", "", box))
+    if rem > 0 { bot.push(std.text.repeat(" ", rem)) }
+    out.push(bot)
+    // Pad to `rows` — the bound is captured BEFORE the loop (out.len()
+    // grows with j; a live `rows - out.len()` bound would stop at half).
+    let target = rows
+    let j: u64 = out.len()
+    while j < target {
+        out.push(client.render.cell("", cols, " "))
+        j = j + 1
+    }
+    std.text.join(out, "\r\n")
+}
+
+// The create overlay (herdr worktree_overlays.rs:3-105: "new worktree",
+// the branch input, the checkout path, the error/creating line, the
+// "↵ create and open" / "esc cancel" buttons).
+pub fn create_frame(repo_name: str, branch: str, checkout_path: str, error: str, rows: u64, cols: u64) -> str {
+    let content: Vec<str> = Vec.new()
+    content.push(" repo: ${repo_name}")
+    content.push(" branch")
+    content.push("   ${branch}")
+    content.push(" checkout")
+    content.push("   ${checkout_path}")
+    if error.len() > 0 { content.push(" ${error}") }
+    box_frame("new worktree", content, " type branch · enter create and open · esc cancel", rows, cols)
+}
+
+// The open overlay (herdr worktree_overlays.rs:107+: the entries list).
+pub fn open_frame(entries: Vec<str>, selected: u64, error: str, rows: u64, cols: u64) -> str {
+    let content: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < entries.len() {
+        let mark = if i == selected { ">" } else { " " }
+        content.push(" ${mark} ${entries[i]}")
+        i = i + 1
+    }
+    if entries.len() == 0 { content.push(" (none)") }
+    if error.len() > 0 { content.push(" ${error}") }
+    box_frame("open worktree", content, " j/k select · enter open · esc cancel", rows, cols)
+}
+
+// The remove overlay (herdr worktree_overlays.rs:340-390: the path + the
+// force-confirmation state).
+pub fn remove_frame(path: str, force: bool, error: str, rows: u64, cols: u64) -> str {
+    let content: Vec<str> = Vec.new()
+    content.push(" remove worktree checkout")
+    content.push("   ${path}")
+    if force { content.push(" dirty — enter again to FORCE remove") }
+    if error.len() > 0 { content.push(" ${error}") }
+    box_frame("remove worktree", content, " enter remove · esc cancel", rows, cols)
+}
+
+// --- Fixture tests -----------------------------------------------------------
+
+test "branch_to_path_slug matches herdr's slug rules" {
+    assert branch_to_path_slug("main") == "main"
+    assert branch_to_path_slug("worktree/brave-river-1a2b") == "worktree-brave-river-1a2b"
+    assert branch_to_path_slug("Feature/My_Branch!!") == "feature-my-branch"
+    assert branch_to_path_slug("///") == "worktree" // empty -> the default prefix
+    assert branch_to_path_slug("ABC123") == "abc123"
+}
+
+test "generated_branch_slug follows the adjective-noun-suffix shape" {
+    let s = generated_branch_slug(0)
+    assert s.starts_with("worktree/brave-river-")
+    let s2 = generated_branch_slug(1)
+    assert s2.starts_with("worktree/calm-river-")
+    let s3 = generated_branch_slug(8)
+    assert s3.starts_with("worktree/brave-cloud-")
+    // The suffix is 4 hex digits.
+    let tail = s[s.len() - 4..s.len()].clone()
+    assert tail.len() == 4
+}
+
+test "checkout_path_preview joins root/repo/slug" {
+    let p = checkout_path_preview("/Users/x/.herdr/worktrees", "config", "worktree/brave-river-0001")
+    assert p == "/Users/x/.herdr/worktrees/config/worktree-brave-river-0001"
+    // Trailing separators are trimmed (herdr trim_end_matches).
+    let p2 = checkout_path_preview("/root/", "repo", "main")
+    assert p2 == "/root/repo/main"
+}
+
+test "workspace_linked reads the snapshot membership; entry_label prefers branch" {
+    let snap = client.endpoint.empty_snapshot()
+    let w = client.endpoint.SnapshotWorkspace {
+        workspace_id: "w9",
+        active_tab_id: "w9:t1",
+        number: 2,
+        label: "[2] personal",
+        focused: true,
+        agent_status: "idle",
+        branch: "",
+        git_ahead: 0,
+        git_behind: 0,
+        host_load: "",
+        host_storage: "",
+        worktree_linked: true,
+        worktree_label: "wt"
+    }
+    snap.workspaces.push(w)
+    assert workspace_linked(snap, "w9")
+    assert !workspace_linked(snap, "w6") // absent workspace -> false
+    snap.workspaces[0].worktree_linked = false
+    assert !workspace_linked(snap, "w9")
+    assert entry_label("main", "config") == "main"
+    assert entry_label("", "config") == "config"
+}
+
+test "worktree frames keep the rows x cols contract" {
+    let cf = create_frame("config", "worktree/brave-river-0001", "/wt/config/worktree-brave-river-0001", "", 12, 80)
+    let cl = cf.split("\r\n")
+    assert cl.len() == 12
+    for l in cl {
+        assert client.render.codepoint_count(client.render.strip_rev(l)) == 80
+    }
+    assert cf.contains("new worktree")
+    assert cf.contains("worktree/brave-river-0001")
+    let of = open_frame(Vec.new(), 0, "", 8, 60)
+    assert of.contains("open worktree")
+    let rf = remove_frame("/wt/config/x", true, "dirty", 8, 60)
+    assert rf.contains("remove worktree")
+    assert rf.contains("FORCE")
+}

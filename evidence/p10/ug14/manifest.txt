@@ -1,0 +1,21 @@
+regression-01-80x24.txt size=80x24
+regression-02-80x24.txt size=80x24
+regression-03-120x40.txt size=120x40
+regression-04-120x40.txt size=120x40
+regression-05-120x40.txt size=120x40
+regression-06-120x40.txt size=120x40
+regression-07-120x40.txt size=120x40
+regression-08-120x40.txt size=120x40
+regression-09-120x40.txt size=120x40
+regression-10-120x40.txt size=120x40
+regression-11-120x40.txt size=120x40
+regression-12-120x40.txt size=120x40
+regression-13-120x40.txt size=120x40
+regression-14-120x40.txt size=120x40
+regression-15-120x40.txt sel=[6/8] size=120x40
+regression-16-120x40.txt sel=[6/8] size=120x40
+regression-17-120x40.txt sel=[6/8] size=120x40
+regression-18-120x40.txt sel=[6/8] size=120x40
+regression-19-120x40.txt sel=[6/8] size=120x40
+regression-20-120x40.txt sel=[6/8] size=120x40
+regression-21-120x40.txt sel=[6/8] size=120x40

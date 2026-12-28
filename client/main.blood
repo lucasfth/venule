@@ -326,6 +326,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mobile_switcher_active = false
         let mobile_switcher_sel: u64 = 0
         let mobile_switcher_scroll: u64 = 0
+        // P10/UG14 (DESIGN-p10 §2): the IME input-source reconcile state
+        // (herdr input_source.rs — desired vs active + pending).
+        let input_source_state = client.ime.initial_state()
         // P10/UG11 (DESIGN-p10 §2): the worktree overlay state (create/
         // open/remove — herdr worktrees.rs:26-160).
         let wt_create_active = false
@@ -575,6 +578,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 term_last_seq = ep_session.term_seq
                 let fv = client.attachmode.frame_view(ep_session.term_bytes.clone(), ep_session.term_full)
                 let _: i64 = client.host.write(fv)
+            }
+            // P10/UG14: the IME input-source reconcile (herdr
+            // input_source.rs) — the desired vs active state + the pending
+            // flag. The macOS TIS switch is deferred (the config default
+            // is false; the pending flag is the contract surface for the
+            // Carbon FFI hook).
+            let wants_ascii = client.ime.wants_ascii_input(prefix_active, navigate_active, resize_active, copy_active, confirm_active, help_active, wt_remove_active, menu_active)
+            let (ist, isw) = client.ime.reconcile(input_source_state, wants_ascii, true, client.config.experimental_switch_ascii_input_source_in_prefix(cfg))
+            input_source_state = ist
+            if isw {
+                // The deferred TIS hook completes the switch.
+                input_source_state = client.ime.complete_switch(input_source_state, wants_ascii)
             }
             // P6i item 5: notification timing — decrement the visible toast's
             // deadline and promote the next queued notification (herdr

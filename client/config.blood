@@ -1151,6 +1151,38 @@ pub fn ui_mobile_width_threshold(cfg: ParsedConfig) -> u64 {
     if v > 0 { v.to_u64() } else { 64u64 }
 }
 
+// P10/UG14 (herdr config/model.rs:1077-1117 ExperimentalConfig — the
+// [experimental] section; Lucas's config leaves it unset, so the defaults
+// apply): the IME/CJK input switches.
+pub fn experimental_switch_ascii_input_source_in_prefix(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "experimental.switch_ascii_input_source_in_prefix", false)
+}
+
+pub fn experimental_reveal_hidden_cursor_for_cjk_ime(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "experimental.reveal_hidden_cursor_for_cjk_ime", false)
+}
+
+// The IME anchor cursor shape (model.rs:1015-1023): block | steady_block |
+// underline | steady_underline | bar | steady_bar (default steady_block).
+pub fn experimental_cjk_ime_cursor_shape(cfg: ParsedConfig) -> str {
+    get_str(cfg, "experimental.cjk_ime_cursor_shape", "steady_block")
+}
+
+// The agent names the hidden-cursor reveal applies to (model.rs:1096-1104;
+// empty = any focused pane).
+pub fn experimental_cjk_ime_agents(cfg: ParsedConfig) -> Vec<str> {
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == "experimental.cjk_ime_agents" {
+            match entry.value {
+                .StrList(l) => return l.clone(),
+                _ => return Vec.new()
+            }
+        }
+    }
+    Vec.new()
+}
+
 // ui.sound.enabled — default true (herdr config/sound.rs:154-164).
 pub fn ui_sound_enabled(cfg: ParsedConfig) -> bool {
     get_bool(cfg, "ui.sound.enabled", true)
@@ -1492,6 +1524,27 @@ test "P10 config reads: agent_panel_sort normalizes the alias; mobile threshold 
             .Ok(c2) => {
                 // herdr's serde alias workspaces -> Spaces.
                 assert client.config.ui_agent_panel_sort(c2) == "spaces"
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+test "P10 UG14 config reads: the experimental IME switches default off" {
+    provide { std.sys.SystemStdio } {
+        let empty = client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+        assert !client.config.experimental_switch_ascii_input_source_in_prefix(empty)
+        assert !client.config.experimental_reveal_hidden_cursor_for_cjk_ime(empty)
+        assert client.config.experimental_cjk_ime_cursor_shape(empty) == "steady_block"
+        assert client.config.experimental_cjk_ime_agents(empty).len() == 0
+        let src = "[experimental]\nswitch_ascii_input_source_in_prefix = true\ncjk_ime_cursor_shape = \"underline\"\ncjk_ime_agents = [\"pi\", \"claude\"]\n"
+        match client.config.parse(src) {
+            .Ok(c) => {
+                assert client.config.experimental_switch_ascii_input_source_in_prefix(c)
+                assert client.config.experimental_cjk_ime_cursor_shape(c) == "underline"
+                let ags = client.config.experimental_cjk_ime_agents(c)
+                assert ags.len() == 2
+                assert ags[0] == "pi"
             }
             .Err(_) => assert false
         }

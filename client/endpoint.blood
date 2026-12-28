@@ -361,6 +361,12 @@ pub struct SurfaceState {
     pub splits: Vec<SurfaceSplit>
     pub graphics_placements: Vec<GraphicsPlacement>
     pub graphics_assets: u64
+    // P10/UG14: the server-computed cursor (CursorState, wire.rs:749-759 —
+    // the CJK cursor reveal is server-side; venule renders it).
+    pub cursor_x: u64
+    pub cursor_y: u64
+    pub cursor_visible: bool
+    pub cursor_shape: u64 // DECSCUSR parameter
 }
 
 // One tab of the snapshot projection (ClientShellTab, wire.rs:1045-1055) —
@@ -513,7 +519,11 @@ pub fn empty_surface() -> SurfaceState {
         panes: Vec.new(),
         splits: Vec.new(),
         graphics_placements: Vec.new(),
-        graphics_assets: 0
+        graphics_assets: 0,
+        cursor_x: 0,
+        cursor_y: 0,
+        cursor_visible: false,
+        cursor_shape: 0
     }
 }
 
@@ -1086,7 +1096,7 @@ priv fn decode_cell(mut c: Cur) -> PopupCell {
 
 // FrameData (wire.rs:763-777): cells, width, height, cursor Option,
 // hyperlinks Vec<String>, graphics Vec<u8>.
-priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u64, u64) {
+priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u64, u64, u64, u64, bool, u64) {
     let ncell: u64 = cur_int(mut c)
     let i: u64 = 0
     while i < ncell {
@@ -1096,12 +1106,18 @@ priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u6
     }
     let w: u64 = cur_int(mut c)
     let h: u64 = cur_int(mut c)
-    // cursor: Option<CursorState{x u16, y u16, visible bool, shape u8}>
+    // cursor: Option<CursorState{x u16, y u16, visible bool, shape u8}> —
+    // P10/UG14: retained (the CJK cursor reveal is server-computed; the
+    // client renders it).
+    let cx = 0u64
+    let cy = 0u64
+    let cv = false
+    let cs = 0u64
     if cur_flag(mut c) {
-        let _x: u64 = cur_int(mut c)
-        let _y: u64 = cur_int(mut c)
-        let _v: bool = cur_flag(mut c)
-        let _s: u64 = cur_int(mut c)
+        cx = cur_int(mut c)
+        cy = cur_int(mut c)
+        cv = cur_flag(mut c)
+        cs = cur_int(mut c)
     }
     let nhl: u64 = cur_int(mut c)
     let k: u64 = 0
@@ -1112,7 +1128,7 @@ priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u6
     // graphics: Vec<u8> — width-classed length + raw bytes.
     let gn: u64 = cur_int(mut c)
     c.i = c.i + gn
-    (w, h)
+    (w, h, cx, cy, cv, cs)
 }
 
 
@@ -1286,7 +1302,7 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
     // Main frame: KEEP — the server-rendered tiled surface of the active
     // tab (AUDIT UG1: the P6g decoder walked and discarded this frame).
     let cells_out: Vec<PopupCell> = Vec.new()
-    let (fw, fh) = decode_framedata(mut c, true, mut cells_out)
+    let (fw, fh, fcx, fcy, fcv, fcs) = decode_framedata(mut c, true, mut cells_out)
     // panes: Vec<PaneSurfacePane> — decode fully via the shared helper
     // (the same wire encoding rides in a PaneSurfacePatch's pane list).
     let panes_out: Vec<SurfacePane> = decode_surface_panes(mut c)
@@ -1330,7 +1346,11 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
         panes: panes_out,
         splits: splits_out,
         graphics_placements: Vec.new(),
-        graphics_assets: 0
+        graphics_assets: 0,
+        cursor_x: fcx,
+        cursor_y: fcy,
+        cursor_visible: fcv,
+        cursor_shape: fcs
     }
     // popup: Option<ClientShellPopupSurface> (wire.rs:1312-1322).
     let was_active: bool = s.popup.active
@@ -1349,7 +1369,7 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
             if tag == 0 { height = cur_int(mut c) } else { let _p: u64 = cur_int(mut c) }
         }
         let cells_out: Vec<PopupCell> = Vec.new()
-        let (fw, fh) = decode_framedata(mut c, true, mut cells_out)
+        let (fw, fh, _pcx, _pcy, _pcv, _pcs) = decode_framedata(mut c, true, mut cells_out)
         let _mr: bool = cur_flag(mut c)
         let _sgr: bool = cur_flag(mut c)
         let _pw: u64 = cur_int(mut c)
@@ -1435,12 +1455,15 @@ pub fn decode_pane_surface_patch(mut c: Cur, mut s: Session) {
     // panes: updated metadata — the same wire encoding as the full frame.
     let panes_upd: Vec<SurfacePane> = decode_surface_panes(mut c)
     // cursor: Option<CursorState{x u16, y u16, visible bool, shape u8}> —
-    // dropped (venule retains no cursor; the full-frame path drops it too).
+    // P10/UG14: the patch carries the updated cursor; applied to the
+    // retained surface (a None cursor hides it).
     if cur_flag(mut c) {
-        let _cx: u64 = cur_int(mut c)
-        let _cy: u64 = cur_int(mut c)
-        let _cv: bool = cur_flag(mut c)
-        let _cs: u64 = cur_int(mut c)
+        s.surface.cursor_x = cur_int(mut c)
+        s.surface.cursor_y = cur_int(mut c)
+        s.surface.cursor_visible = cur_flag(mut c)
+        s.surface.cursor_shape = cur_int(mut c)
+    } else {
+        s.surface.cursor_visible = false
     }
     // Every updated pane must exist with matching geometry
     // (surface_patch.rs:128-138 pane_geometry_matches).
@@ -1577,7 +1600,7 @@ priv fn test_patch_payload(boot: str, proj: u64, base: u64, rev: u64, rows_x: Ve
 
 // Encode one synthetic full PaneSurface frame for the tests: 40x25 surface,
 // one pane w9:pX at inner_rect (11,21,28,3), all cells the given symbol.
-priv fn test_surface_frame_payload(boot: str, proj: u64, rev: u64, sym: str) -> std.bytes.Bytes {
+priv fn test_surface_frame_payload(boot: str, proj: u64, rev: u64, sym: str, cur_x: u64, cur_y: u64, cur_vis: bool, cur_shape: u64) -> std.bytes.Bytes {
     let p: std.bytes.Bytes = std.bytes.Bytes.new()
     wc_push(mut p, 13) // ServerMessage::PaneSurface tag
     wc_str(mut p, boot)
@@ -1597,7 +1620,16 @@ priv fn test_surface_frame_payload(boot: str, proj: u64, rev: u64, sym: str) -> 
     }
     wc_push(mut p, 40)
     wc_push(mut p, 25)
-    wc_push(mut p, 0) // cursor None
+    // cursor: Option<CursorState{x, y, visible, shape}> (wire.rs:749-759).
+    if cur_vis {
+        wc_push(mut p, 1) // Some
+        wc_push(mut p, cur_x)
+        wc_push(mut p, cur_y)
+        wc_push(mut p, 1) // visible
+        wc_push(mut p, cur_shape)
+    } else {
+        wc_push(mut p, 0) // None
+    }
     wc_push(mut p, 0) // hyperlinks len
     wc_push(mut p, 0) // graphics len
     // panes: one (w9:pX) matching the test_patch_payload pane geometry
@@ -2612,7 +2644,7 @@ test "a synthetic PaneSurfacePatch applies rows and pane metadata to the retaine
     // segment at (12,22) inside the pane's inner_rect and updates the pane's
     // metadata (content_revision 3 -> 7).
     let s: Session = new_session()
-    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x", 0, 0, false, 0)
     let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
     process_message(move payload, mut s)
     assert s.surface.has
@@ -2644,7 +2676,7 @@ test "a synthetic PaneSurfacePatch applies rows and pane metadata to the retaine
 
 test "a stale-base, rev-gap or popup patch is dropped" {
     let s: Session = new_session()
-    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x", 0, 0, false, 0)
     let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
     process_message(move payload, mut s)
     let rx: Vec<u64> = Vec.new()
@@ -2680,7 +2712,7 @@ test "a stale-base, rev-gap or popup patch is dropped" {
 
 test "a patch row outside every updated pane's inner_rect is dropped" {
     let s: Session = new_session()
-    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x", 0, 0, false, 0)
     let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
     process_message(move payload, mut s)
     // (2,2) fits the 40x25 frame but sits outside inner_rect (11,21,28,3)
@@ -2701,7 +2733,7 @@ test "a patch row outside every updated pane's inner_rect is dropped" {
 
 test "a patch with an unknown or geometry-drifted pane is dropped" {
     let s: Session = new_session()
-    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x", 0, 0, false, 0)
     let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
     process_message(move payload, mut s)
     let rx: Vec<u64> = Vec.new()
@@ -2746,4 +2778,22 @@ test "a patch with an unknown or geometry-drifted pane is dropped" {
     process_message(move pl2, mut s)
     assert s.surface.surface_revision == 5
     assert s.surface.cells[22 * 40 + 12].symbol == "x"
+}
+
+test "P10/UG14: decode retains the server-computed cursor (CursorState)" {
+    // A visible cursor at (7, 3), shape 1 (steady block).
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x", 7, 3, true, 1)
+    let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
+    let s = client.endpoint.new_session()
+    client.endpoint.process_message(move payload, mut s)
+    assert s.surface.has
+    assert s.surface.cursor_visible
+    assert s.surface.cursor_x == 7
+    assert s.surface.cursor_y == 3
+    assert s.surface.cursor_shape == 1
+    // A None cursor hides it (and clears a prior visible state).
+    let full2: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 6, "x", 0, 0, false, 0)
+    let payload2: Vec<u8> = std.bytes.Bytes.into_vec(move full2)
+    client.endpoint.process_message(move payload2, mut s)
+    assert !s.surface.cursor_visible
 }

@@ -166,6 +166,19 @@ pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) 
                 let cw: u64 = cell_width(cell.symbol)
                 if skip == 0 && used < cols {
                     let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
+                    let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
+                    // P10/UG14: the server-computed cursor (CursorState —
+                    // wire.rs:749-759; the CJK reveal is server-side) —
+                    // render it on its cell: block shapes reverse the
+                    // colors, underline shapes add the underline modifier
+                    // (bar shapes approximate with reverse — documented).
+                    if surface.cursor_visible && row == surface.cursor_y && c == surface.cursor_x {
+                        if surface.cursor_shape == 2 || surface.cursor_shape == 4 {
+                            style.modifier = style.modifier | client.ansi.MOD_UNDERLINED
+                        } else {
+                            style.modifier = style.modifier | client.ansi.MOD_REVERSED
+                        }
+                    }
                     for cp: u32 in cell.symbol.chars() {
                         chars.push(cp)
                         styles.push(style)
@@ -369,7 +382,7 @@ test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
         let fg = if i == 1 { (1u64 << 24) | 2 } else { 0u64 } // indexed color 2 (packed 0x01NNNNNN)
         cells.push(client.endpoint.PopupCell { symbol: syms[i].clone(), fg, bg: 0, modifier: 0, skip: false })
     }
-    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 2, width: 40, height: 6, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 2, width: 40, height: 6, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w6:t1", workspace_id: "w6", number: 1, label: "EcoRay", custom_label: false, zoomed: false, focused: false, agent_status: "idle" })
@@ -397,7 +410,7 @@ test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
 }
 
 test "desktop_frame renders the zoom suffix, mode segment and the placeholder" {
-    let surf = client.endpoint.SurfaceState { has: false, boot_id: "", projection_revision: 0, surface_revision: 0, width: 0, height: 0, cells: Vec.new(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
+    let surf = client.endpoint.SurfaceState { has: false, boot_id: "", projection_revision: 0, surface_revision: 0, width: 0, height: 0, cells: Vec.new(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: true, focused: true, agent_status: "working" })
     let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", mobile_header: "" }
@@ -435,7 +448,7 @@ test "hit-testing resolves tab, pane and split targets + the split ratio" {
     panes.push(client.endpoint.SurfacePane { pane_id: "w9:p43", content_revision: 0, rect: client.endpoint.SurfaceRect { x: 20, y: 0, width: 20, height: 10 }, inner_rect: client.endpoint.SurfaceRect { x: 21, y: 1, width: 18, height: 8 }, has_scrollbar: false, scrollbar_rect: client.endpoint.SurfaceRect { x: 0, y: 0, width: 0, height: 0 }, has_scroll: false, scroll_offset: 0, scroll_max: 0, scroll_viewport: 0, focused: false, mouse_reporting: false, sgr_pixel_mouse: false, alternate_screen_active: false, pixel_width: 0, pixel_height: 0 })
     let splits: Vec<client.endpoint.SurfaceSplit> = Vec.new()
     splits.push(client.endpoint.SurfaceSplit { horizontal: true, pos: 20, area: client.endpoint.SurfaceRect { x: 0, y: 0, width: 40, height: 10 }, hit_rect: client.endpoint.SurfaceRect { x: 19, y: 0, width: 2, height: 10 }, path: Vec.new() })
-    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 40, height: 10, cells: Vec.new(), panes, splits, graphics_placements: Vec.new(), graphics_assets: 0 }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 40, height: 10, cells: Vec.new(), panes, splits, graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     assert pane_hit_at(surf, 5, 5).is_some()
     assert pane_hit_at(surf, 25, 5).is_some() // the second pane (right half)
     assert pane_hit_at(surf, 5, 25).is_none() // below the surface
@@ -490,7 +503,7 @@ test "surface_line skips spacer-tail cells like herdr's blit" {
     for i in 0..syms.len() {
         cells.push(client.endpoint.PopupCell { symbol: syms[i].clone(), fg: 0, bg: 0, modifier: 0, skip: false })
     }
-    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 19, height: 1, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 19, height: 1, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     // The new blit: spacer tails consumed, the row is exactly 19 CELLS.
     let line = surface_line(surf, 0, 19)
     let vis = client.render.strip_rev(line)
@@ -517,7 +530,7 @@ test "desktop_frame keeps CJK surface rows exactly cols cells wide" {
     for k in 0..syms.len() {
         cells.push(client.endpoint.PopupCell { symbol: syms[k].clone(), fg: 0, bg: 0, modifier: 0, skip: false })
     }
-    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 20, height: 2, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 20, height: 2, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", mobile_header: "" }
     let f = desktop_frame(5, 20, input)
     let lines = f.split("\r\n")
@@ -532,6 +545,29 @@ test "desktop_frame keeps CJK surface rows exactly cols cells wide" {
     }
     assert ok
     assert client.render.strip_rev(lines[1]).contains("界界")
+}
+test "P10/UG14: surface_line renders the cursor overlay" {
+    // A 3-cell surface, cursor visible at (1, 0).
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    cells.push(client.endpoint.PopupCell { symbol: "a", fg: 0, bg: 0, modifier: 0, skip: false })
+    cells.push(client.endpoint.PopupCell { symbol: "b", fg: 0, bg: 0, modifier: 0, skip: false })
+    cells.push(client.endpoint.PopupCell { symbol: "c", fg: 0, bg: 0, modifier: 0, skip: false })
+    let base = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
+    let cur = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 1 }
+    let cur_u = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 2 }
+    let line_plain = surface_line(base, 0, 6)
+    let line_cur = surface_line(cur, 0, 6)
+    let line_u = surface_line(cur_u, 0, 6)
+    // The visible content is unchanged; the cursor cell carries a style
+    // change (block: reverse; underline shape: the underline modifier).
+    assert client.render.strip_rev(line_plain).contains("abc")
+    assert client.render.strip_rev(line_cur).contains("abc")
+    assert client.render.strip_rev(line_u).contains("abc")
+    assert line_plain != line_cur
+    assert line_cur != line_u
+    // An invisible cursor renders exactly like the base.
+    let cur_off = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: false, cursor_shape: 1 }
+    assert surface_line(cur_off, 0, 6) == line_plain
 }
 
 test "fit_visible and tab_segments measure in cells" {

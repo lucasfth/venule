@@ -767,7 +767,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if rename_mode {
                         if label == "enter" {
                             rename_mode = false
-                            if rename_label.is_empty() {
+                            if rename_target == "pane" {
+                                // P8 (UG4): pane.rename — an EMPTY label
+                                // CLEARS the manual label (herdr
+                                // app/api/panes.rs:1500-1507), so the empty
+                                // check below must not precede this arm.
+                                let pid = panes[sel].pane_id.clone()
+                                let renamed = client.api.pane_rename(pid, rename_label) ?? false
+                                if renamed {
+                                    if rename_label.is_empty() { note = "pane ${pid}: manual label cleared" }
+                                    else { note = "renamed pane ${pid} -> ${rename_label}" }
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                } else {
+                                    note = "ERR pane.rename failed"
+                                }
+                                note_ticks = 30
+                            } else if rename_label.is_empty() {
                                 note = "rename: empty label ignored"
                                 note_ticks = 20
                             } else if rename_target == "workspace" {
@@ -780,18 +795,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     groups = client.sidebar.build_groups(panes, workspaces, machine)
                                 } else {
                                     note = "ERR workspace.rename failed"
-                                }
-                                note_ticks = 30
-                            } else if rename_target == "pane" {
-                                // P8 (UG4): pane.rename (herdr
-                                // overlay_input.rs:425-448 + app/api/panes.rs:1486).
-                                let pid = panes[sel].pane_id.clone()
-                                let renamed = client.api.pane_rename(pid, rename_label) ?? false
-                                if renamed {
-                                    note = "renamed pane ${pid} -> ${rename_label}"
-                                    panes = client.api.pane_list() ?? Vec.new()
-                                } else {
-                                    note = "ERR pane.rename failed"
                                 }
                                 note_ticks = 30
                             } else {

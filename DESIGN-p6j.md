@@ -2,13 +2,18 @@
 
 Status: IN PROGRESS — three scope items from the AUDIT §4 P6j remainder:
 (1) kitty graphics protocol, (2) live scrollback during copy mode,
-(3) modified-chord / kitty-protocol input fidelity. Grounding read from the
+(3) modified-chord / kitty-protocol input fidelity. Item 3 COMMITTED
+(d917286) and PROVEN end-to-end (evidence/p6j/input, RESULT: PASS) after
+the surface-liveness fix in §1.6. Items 1-2 pending. Grounding read from the
 pinned herdr source `.refs/herdr-src` (rev 2ecf19a9, v0.9.5, protocol 22) —
-read-only — and probed against the live server (pid 1672, never restarted;
-scratch-only mutations). Blood-only tooling (no new Python); `blood
+read-only — and probed against the live server (pid 1672 at the previous
+worker's run; the server restarted at 15:54 to pid 1716 before this worker's
+session — identical pane set; never restarted DURING any work; scratch-only
+mutations). Blood-only tooling (no new Python); `blood
 check`/`test` after every step; conventional commits, each increment pushed.
 
-Baseline: main @ 05a68a5 (P6i complete: client 129/129, harness 20/20).
+Baseline: main @ 05a68a5 (P6i complete: client 129/129, harness 20/20);
+item 3 @ d917286 (client 133/133). Current: client 137/137, harness 20/20.
 
 ---
 
@@ -214,3 +219,67 @@ too — the old chord parser only matched ctrl+/alt+/ctrl+alt+ prefixes.)
 - **modifyOtherKeys is env-gated identically to herdr** (TMUX→Mode2,
   wezterm/alacritty→Mode1, else none). Lucas runs Ghostty (no modifyOther-
   Keys), so the kitty-flags path is the live one.
+
+### 1.6 Surface-liveness gap — found while proving item 3, fixed
+
+The previous worker's item-3 live proof (`evidence/p6j/input/proof.sh`)
+ended RESULT: FAIL — the two chord-render checks red even though the
+client decoded and forwarded every chord. This worker recovered the
+diagnosis instead of discarding it:
+
+- **Instrumentation** (temporary P6JDBG eprintlns in main.blood,
+  since reverted — the repo pattern puts diagnostics in probes): every
+  forward reported `ok=true`; the kitty sequences decoded correctly
+  (`batch n=2 key0=alt+a` from `\x1b[97;3u`, `key0=ctrl+shift+x` from
+  `\x1b[120:88;6u` — shift recovery works). The client-side input path
+  was sound; the RENDERED FRAMES never showed the echoes.
+- **Isolation probe** (`client/p6j_surface_probe.blood` — new, committed):
+  connects the endpoint (herdr-client.sock), declares a surface, drains
+  with venule's REAL decode path, logs every surface-frame arrival, while
+  driving pane-content changes over the herdr.sock API at fixed times.
+  Before the fix: 5 full frames in 13s; markers (cat -v echo, `^[a`,
+  `^X`) arrived 1s-6.5s late or never.
+- **Root cause** (herdr server, read): two surface-streaming paths —
+  (a) full render (`render_and_stream`, headless/render.rs:445) sends a
+  complete `PaneSurface` frame (tag 13) — venule decoded it;
+  (b) the RETAINED surface path (`render_retained_pane_surface_and_stream`,
+  headless/retained_surface.rs:227) sends `PaneSurfacePatch` (tag 19,
+  wire.rs:1299-1310) for PTY-only content changes — pane output without a
+  projection change. Venule's `process_message` SKIPPED tag 19 ("every
+  other tag … skipped by frame length"), so live pane output never
+  reached the tiled view: the surface advanced only when a full render
+  happened to be triggered (the client's own API forwards, projection
+  changes) and those raced the echoes. The real herdr client APPLIES the
+  patches (client/shell/surface_patch.rs:106-167).
+- **Fix** (endpoint.blood, committed): `decode_pane_surface_patch` —
+  herdr-faithful client-side application: baseline validation (boot +
+  projection revisions equal, `base_surface_revision` == current rev,
+  `surface_revision` == +1), reject while a popup shows, every updated
+  pane must exist with matching geometry (`pane_geometry_matches`), every
+  row non-empty + frame-fitting + contained in an updated pane's
+  `inner_rect` (or scrollbar column), then all-or-nothing apply (rows
+  overwrite cells, pane metadata replaces, revision advances). The pane
+  list decode is shared with tag 13 (`decode_surface_panes`). The cursor
+  field is dropped (venule retains no cursor — the full-frame path drops
+  it too). A rejected patch is dropped (herdr parity: its client
+  recomposes from the stale surface; the next full render re-syncs).
+- **After**: probe markers arrive within 0-20ms of the events (vs
+  1s-6.5s/frozen); 13 surface frames vs 5. The item-3 proof re-runs to
+  RESULT: PASS — frames 12-15 render `^[a` and `^X` through the tiled
+  view; preservation holds (8=8 panes, identical pane_id sets, focus
+  w9:p47, server pid stable, zero label leaks). Client 137/137 (4 new
+  tag-19 tests: apply, stale-base/rev-gap/boot/proj rejects, row
+  containment reject, unknown/geometry-drifted pane rejects), harness
+  20/20.
+- **Canonical-mode double echo (pane-side artifact, documented)**: the
+  herdr pane PTY runs zsh with `icanon echo icrnl` (live `stty -a`
+  evidence). API-sent text is echoed TWICE when a foreground program is
+  reading: the driver echo (echoctl renders ESC as `^[`) plus the
+  program's own echo (`cat -v` prints `^[a`). zsh prompt editing shows
+  one copy (the line executes, no re-echo). This is universal herdr
+  behavior (the same bytes ride any client's input path) — not
+  venule-specific; the proof's markers match either copy.
+- **Scratch hygiene**: the diagnosis used scratch tabs (p6j-diag*,
+  p6j-sprobe*) — all closed; focus restored to the w9:p47 baseline;
+  `ps` shows no leaked `cat`/zsh processes; the final proof run
+  verifies 8=8 panes + zero label leaks.

@@ -1,0 +1,4 @@
+printf '\x1b[31mRED16\x1b[0m \x1b[32mGREEN16\x1b[0m \x1b[1mBOLD\x1b[22m \x1b[2mDIM\x1b[22m \x1b[3mITALIC\x1b[23m \x1b[4mUNDER\x1b[24m \x1b[5mBLINK\x1b[25m \x1b[7mINVERSE\x1b[27m \x1b[38;5;204C256
+FG\x1b[0m \x1b[48;5;22mC256BG\x1b[0m \x1b[38;2;255;128;0TRUE24FG\x1b[0m \x1b[48;2;0;0;128TRUE24BG\x1b[0m \x1b[91mBRIGHTRED\x1b[0m PLAINTAIL\n'
+➜ config    main ⇕⇡12⇣4   printf '\x1b[31mRED16\x1b[0m \x1b[32mGREEN16\x1b[0m \x1b[1mBOLD\x1b[22m \x1b[2mDIM\x1b[22m \x1b[3mITALIC\x1b[23m \x1b[4mUNDER\x1b[24m \x1b[5mBLINK\x1b[25m \x1b[7mIN
+VERSE\x1b[27m \x1b[38;5;204C256FG\x1b[0m \x1b[48;5;22mC256BG\x1b[0m \x1b[38;2;255;128;0TRUE24FG\x1b[0m \x1b[48;2;0;0;128TRUE24BG\x1b[0m \x1b[91mBRIGHTRED\x1b[0m PLAINTAIL\n'

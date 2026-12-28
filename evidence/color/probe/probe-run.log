@@ -1,0 +1,14 @@
+baseline: 8 panes; focused: ['w9:p1Q']
+scratch: tab=w9:t4S pane=w9:p8D
+styled output visible after 4 poll(s); format echo: ansi
+===== format=ansi visible (926 chars) =====
+"printf '\\x1b[31mRED16\\x1b[0m \\x1b[32mGREEN16\\x1b[0m \\x1b[1mBOLD\\x1b[22m \\x1b[2mDIM\\x1b[22m \\x1b[3mITALIC\\x1b[23m \\x1b[4mUNDER\\x1b[24m \\x1b[5mBLINK\\x1b[25m \\x1b[7mINVERSE\\x1b[27m \\x1b[38;5;204C256\r\nFG\\x1b[0m \\x1b[48;5;22mC256BG\\x1b[0m \\x1b[38;2;255;128;0TRUE24FG\\x1b[0m \\x1b[48;2;0;0;128TRUE24BG\\x1b[0m \\x1b[91mBRIGHTRED\\x1b[0m PLAINTAIL\\n'\r\n➜<ESC>[0m<ESC>[38;2;116;199;236m config <ESC>[0m\uf408  <ESC>[0m<ESC>[38;2;30;30;46m\ue0b6<ESC>[0m<ESC>[38;2;180;190;254m<ESC>[48;2;30;30;46m\uf418 main<ESC>[0m<ESC>[38;2;30;30;46m\ue0b4<ESC>[0m <ESC>[0m<ESC>[38;2;203;166;247m⇕⇡12⇣4 <ESC>[0m<ESC>[1m<ESC>[38;2;166;227;161m\ue7a5 <ESC>[0m <ESC>[0m<ESC>[38;5;2mprintf<ESC>[0m <ESC>[0m<ESC>[38;5;3m'\\x1b[31mRED16\\x1b[0m \\x1b[32mGREEN16\\x1b[0m \\x1b[1mBOLD\\x1b[22m \\x1b[2mDIM\\x1b[22m \\x1b[3mITALIC\\x1b[23m \\x1b[4mUNDER\\x1b[24m \\x1b[5mBLINK\\x1b[25m \\x1b[7mIN<ESC>[0m\r\n<ESC>[0m<ESC>[38;5;3mVERSE\\x1b[27m \\x1b[38;5;204C256FG\\x1b[0m \\x1b[48;5;22mC256BG\\x1b[0m \\x1b[38;2;255;128;0TRUE24FG\\x1b[0m \\x1b[48;2;0;0;128TRUE24BG\\x1b[0m \\x1b[91mBRIGHTRED\\x1b[0m PLAINTAIL\\n'<ESC>[0m"
+===== end format=ansi visible =====
+
+===== format=text visible (709 chars) =====
+"printf '\\x1b[31mRED16\\x1b[0m \\x1b[32mGREEN16\\x1b[0m \\x1b[1mBOLD\\x1b[22m \\x1b[2mDIM\\x1b[22m \\x1b[3mITALIC\\x1b[23m \\x1b[4mUNDER\\x1b[24m \\x1b[5mBLINK\\x1b[25m \\x1b[7mINVERSE\\x1b[27m \\x1b[38;5;204C256\nFG\\x1b[0m \\x1b[48;5;22mC256BG\\x1b[0m \\x1b[38;2;255;128;0TRUE24FG\\x1b[0m \\x1b[48;2;0;0;128TRUE24BG\\x1b[0m \\x1b[91mBRIGHTRED\\x1b[0m PLAINTAIL\\n'\n➜ config \uf408  \ue0b6\uf418 main\ue0b4 ⇕⇡12⇣4 \ue7a5  printf '\\x1b[31mRED16\\x1b[0m \\x1b[32mGREEN16\\x1b[0m \\x1b[1mBOLD\\x1b[22m \\x1b[2mDIM\\x1b[22m \\x1b[3mITALIC\\x1b[23m \\x1b[4mUNDER\\x1b[24m \\x1b[5mBLINK\\x1b[25m \\x1b[7mIN\nVERSE\\x1b[27m \\x1b[38;5;204C256FG\\x1b[0m \\x1b[48;5;22mC256BG\\x1b[0m \\x1b[38;2;255;128;0TRUE24FG\\x1b[0m \\x1b[48;2;0;0;128TRUE24BG\\x1b[0m \\x1b[91mBRIGHTRED\\x1b[0m PLAINTAIL\\n'\n"
+===== end format=text visible =====
+
+tab.close: {'type': 'ok'}
+scratch gone: True; panes now: 8
+focused after: ['w9:p1Q']

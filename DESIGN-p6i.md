@@ -262,10 +262,13 @@ impact than the four shipped items.
 **herdr grounding.** `wire.rs:1367 SemanticNotification { kind:
 SemanticNotificationKind (NeedsAttention/Finished/UpdateInstalled/Custom),
 title, body: Option, sound: Option (Done/Request), agent, workspace_id,
-tab_id, pane_id }`. It is a `ServerMessage` variant; venule's
-`process_message` skips it (handles only tag 20 EndpointControl + tag 13
-PaneSurface). `client/shell/notification_policy.rs`: queue 8; durations
-NeedsAttention 8s, Finished 5s, UpdateInstalled 3s, Custom 5s.
+tab_id, pane_id }`. It is `ServerMessage` **wire tag 14** (frozen variant
+order — verified against the `wire.rs` frozen-tag test: PaneSurface=13,
+ClientShellError=15, EndpointControl=20; the unit variant
+`ReloadSoundConfig` occupies tag 7, which a naive variant index misses).
+Venule's `process_message` skips it (handles only tag 20 EndpointControl
++ tag 13 PaneSurface). `client/shell/notification_policy.rs`: queue 8;
+durations NeedsAttention 8s, Finished 5s, UpdateInstalled 3s, Custom 5s.
 `client/shell/notifications.rs render_notification_card`: bordered card,
 `content_width = max(width(title), width(body)) + 6`, height 3 or 4,
 position from `ToastHerdrPosition`.
@@ -276,13 +279,20 @@ notifications never render. Agent state IS rendered persistently in the
 sidebar (`status_label` working/done/input/blocked/idle/stale).
 
 **Design (deferred — budget; new UI surface).** Parse the
-SemanticNotification tag in `process_message`; when toast delivery = "tui",
-render the notification card as an overlay (bordered, title + body,
-positioned per `ToastHerdrPosition`); queue + durations per
-`notification_policy.rs`. **Status:** grounded + designed; implementation
-deferred — a new UI surface (card render + policy + settings wiring), and
-the agent state is already visible in the sidebar, so the marginal gap is
-the transient toast only.
+SemanticNotification tag (14) in `process_message` — kind is a
+width-classed enum tag, title/body/sound/agent/workspace_id/tab_id/pane_id
+are Strings and 1-byte-tagged Options in the venule `Cur` decoder;
+store on the Session; when toast delivery = "tui", render the
+notification card as an overlay (bordered, title + body, positioned per
+`ToastHerdrPosition`) or, as a cheaper parity approximation, surface it as
+a transient status note. Queue + durations per
+`notification_policy.rs`. **Evidence caveat:** SemanticNotification is
+EVENT-DRIVEN (fired on agent done / needs-attention state changes), so a
+live proof cannot trigger one on demand — a unit test on synthetic tag-14
+bytes plus the note/card wiring is the practical evidence. **Status:**
+grounded + designed; implementation deferred — a new UI surface (card
+render + policy + settings wiring), and the agent state is already visible
+in the sidebar, so the marginal gap is the transient toast only.
 
 ---
 

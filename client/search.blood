@@ -1,0 +1,299 @@
+namespace client.search
+
+// ---------------------------------------------------------------------------
+// client.search — P6d copy-mode search over the snapshot
+// (DESIGN-p6d-search.md §2.2).
+//
+// herdr's search is server-side (`pane.copy_search`, src/pane/terminal.rs
+// search_window): literal substring over the retained text buffer, strict
+// point-wise origins, wrap-around, a centered ≤1024-match window with the
+// EXACT total. Venule reproduces those semantics CLIENT-SIDE over the P6b
+// copy-mode snapshot (≤1000 lines from pane.read source=recent) — the
+// coordinate space is snapshot row indices, no server round-trip.
+//
+// Mirrored herdr rules (grounding in DESIGN-p6d-search.md §1.3-§1.4):
+//   - literal substring (herdr regex-escapes the query);
+//   - case-insensitive UNLESS the query contains an uppercase char
+//     (herdr: query.chars().any(char::is_uppercase); venule detects ASCII
+//     uppercase only — documented divergence, same ASCII-fold pattern as
+//     the picker);
+//   - non-overlapping left-to-right matches (regex find_iter semantics);
+//   - forward target = first match whose START is strictly after the
+//     origin; backward = last match whose END is strictly before it;
+//     points compare (row, col) lexicographically;
+//   - wrap: forward -> match 0, backward -> the last match;
+//   - window: retained = min(limit, total), start = target - retained/2
+//     clamped to [0, total - retained]; current = target - start;
+//     current_global = target; total is exact.
+//
+// Columns are CODEPOINT indices (venule's render/selection convention);
+// match end columns are INCLUSIVE (venule's selection range convention —
+// herdr's match end is inclusive too, composition.rs start_col..=end_col).
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Match {
+    pub row: u64 // snapshot row index
+    pub sc: u64 // start codepoint column (inclusive)
+    pub ec: u64 // end codepoint column (inclusive)
+}
+
+pub struct SearchResult {
+    pub found: bool // false -> no matches at all (total == 0)
+    pub matches: Vec<Match> // the centered window (≤ limit entries)
+    pub total: u64 // exact total match count over the whole snapshot
+    pub current: u64 // index of the target WITHIN matches
+    pub current_global: u64 // index of the target among ALL matches
+}
+
+// Any ASCII uppercase codepoint. herdr uses Unicode char::is_uppercase;
+// venule approximates with ASCII (documented divergence — a query like
+// "Étoile" would be case-insensitive here, case-sensitive in herdr).
+pub fn has_uppercase(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 { return true }
+        i = i + 1
+    }
+    false
+}
+
+// Fold ASCII uppercase to lowercase (byte-safe: continuation bytes are
+// >= 128 and never in the A-Z range). Same pattern as client.main.
+priv fn fold(c: u32) -> u32 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+// Every match of the (pre-folded) query in `lines`, document order.
+// Returns (matches, exact total). Non-overlapping: on a hit the scan
+// resumes after the match (regex find_iter semantics).
+priv fn all_matches(lines: Vec<str>, qfold: Vec<u32>, case_sensitive: bool) -> (Vec<Match>, u64) {
+    let out: Vec<Match> = Vec.new()
+    let qlen = qfold.len()
+    if qlen == 0 { return (out, 0) }
+    let r: u64 = 0
+    while r < lines.len() {
+        let chars: Vec<u32> = Vec.new()
+        for c: u32 in lines[r].chars() { chars.push(c) }
+        let n = chars.len()
+        let j: u64 = 0
+        while j + qlen <= n {
+            let hit = true
+            let k: u64 = 0
+            while k < qlen {
+                let a = chars[j + k]
+                let b = if case_sensitive { a } else { fold(a) }
+                if b != qfold[k] { hit = false }
+                k = k + 1
+            }
+            if hit {
+                out.push(Match { row: r, sc: j, ec: j + qlen - 1 })
+                j = j + qlen
+            } else {
+                j = j + 1
+            }
+        }
+        r = r + 1
+    }
+    (out, out.len())
+}
+
+// The herdr search_window algorithm over the snapshot.
+//
+// `has_prev`/`prev_*` carry the CURRENT match (herdr's `previous`) — the
+// caller passes them only for a repeat whose cursor sits on the current
+// match (herdr's filter, copy_mode.rs:750-757). Forward origins at the
+// previous match's END, backward at its START; fresh searches origin at
+// the cursor.
+pub fn search_window(lines: Vec<str>, query: str, forward: bool, cursor_row: u64, cursor_col: u64, has_prev: bool, prev_row: u64, prev_sc: u64, prev_ec: u64, limit: u64) -> SearchResult {
+    let case_sensitive = has_uppercase(query)
+    let qraw: Vec<u32> = Vec.new()
+    for c: u32 in query.chars() { qraw.push(c) }
+    let qfold: Vec<u32> = Vec.new()
+    let qi: u64 = 0
+    while qi < qraw.len() {
+        let f = if case_sensitive { qraw[qi] } else { fold(qraw[qi]) }
+        qfold.push(f)
+        qi = qi + 1
+    }
+    let (all, total) = all_matches(lines, qfold, case_sensitive)
+    if total == 0 {
+        return SearchResult { found: false, matches: Vec.new(), total: 0, current: 0, current_global: 0 }
+    }
+    // Origin: previous match END (forward) / START (backward), else cursor.
+    let orow: u64 = if has_prev { prev_row } else { cursor_row }
+    let ocol: u64 = if has_prev { if forward { prev_ec } else { prev_sc } } else { cursor_col }
+    // Target: first match strictly past the origin (forward) / last match
+    // strictly before it (backward) — herdr terminal.rs:884-895.
+    let target: u64 = 0
+    let has_target = false
+    let i: u64 = 0
+    while i < total {
+        let m = all[i]
+        let past = if forward {
+            (m.row > orow) || (m.row == orow && m.sc > ocol)
+        } else {
+            (m.row < orow) || (m.row == orow && m.ec < ocol)
+        }
+        if past {
+            if forward {
+                if !has_target { target = i; has_target = true }
+            } else {
+                // Keep overwriting: the LAST match before the origin wins.
+                target = i
+                has_target = true
+            }
+        }
+        i = i + 1
+    }
+    // Wrap (herdr terminal.rs:906-910).
+    if !has_target {
+        if forward { target = 0 } else { target = total - 1 }
+    }
+    // Centered window with the exact total (herdr terminal.rs:912-928).
+    let retained = if limit < total { limit } else { total }
+    let half = retained / 2
+    let start = if target > half { target - half } else { 0 }
+    let max_start = total - retained
+    if start > max_start { start = max_start }
+    let end = start + retained
+    let matches: Vec<Match> = Vec.new()
+    let s = start
+    while s < end {
+        matches.push(all[s])
+        s = s + 1
+    }
+    SearchResult { found: true, matches, total, current: target - start, current_global: target }
+}
+
+// ---------------------------------------------------------------------------
+// Fixture tests (no server needed).
+// ---------------------------------------------------------------------------
+
+priv fn fixture_lines() -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    lines.push("alpha one")
+    lines.push("beta SNIPER-ALPHA two")
+    lines.push("plain filler")
+    lines.push("SNIPER-ALPHA three")
+    lines.push("gamma four SNIPER-ALPHA five")
+    lines
+}
+
+test "has_uppercase detects ASCII uppercase only" {
+    assert has_uppercase("SNIPER")
+    assert has_uppercase("aBc")
+    assert !has_uppercase("sniper")
+    assert !has_uppercase("")
+    assert !has_uppercase("123 _-")
+}
+
+test "search_window forward finds the next match past the cursor and counts exactly" {
+    let lines = fixture_lines()
+    // Cursor on row 0 (above every match): forward finds the FIRST match.
+    let r = search_window(lines, "SNIPER-ALPHA", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r.found && r.total == 3
+    assert r.current_global == 0 && r.current == 0
+    assert r.matches[0].row == 1 && r.matches[0].sc == 5 && r.matches[0].ec == 16
+    // Cursor mid row 1 AFTER the first match's start: the next match is row 3.
+    let r2 = search_window(lines, "SNIPER-ALPHA", true, 1, 6, false, 0, 0, 0, 1024)
+    assert r2.found && r2.current_global == 1
+    assert r2.matches[r2.current].row == 3
+}
+
+test "search_window wraps forward to the first match" {
+    let lines = fixture_lines()
+    // Cursor below every match: wrap to match 0.
+    let r = search_window(lines, "SNIPER-ALPHA", true, 4, 20, false, 0, 0, 0, 1024)
+    assert r.found && r.current_global == 0 && r.current == 0
+    assert r.matches[0].row == 1
+}
+
+test "search_window backward finds the previous match and wraps" {
+    let lines = fixture_lines()
+    // Cursor below the last match: backward finds the LAST match.
+    let r = search_window(lines, "SNIPER-ALPHA", false, 4, 25, false, 0, 0, 0, 1024)
+    assert r.found && r.current_global == 2
+    assert r.matches[r.current].row == 4 && r.matches[r.current].sc == 11
+    // Cursor above every match: wrap to the last match.
+    let r2 = search_window(lines, "SNIPER-ALPHA", false, 0, 0, false, 0, 0, 0, 1024)
+    assert r2.found && r2.current_global == 2
+}
+
+test "repeat origins at the previous match (herdr n/N semantics)" {
+    let lines = fixture_lines()
+    // n from the first match (row 1, cols 5..16): origin = its END ->
+    // the next match is row 3.
+    let r = search_window(lines, "SNIPER-ALPHA", true, 1, 5, true, 1, 5, 16, 1024)
+    assert r.found && r.current_global == 1 && r.matches[r.current].row == 3
+    // N (backward repeat) from the third match: origin = its START ->
+    // the previous match is row 3 (the last match with end < start).
+    let r2 = search_window(lines, "SNIPER-ALPHA", false, 4, 11, true, 4, 11, 22, 1024)
+    assert r2.found && r2.current_global == 1
+    assert r2.matches[r2.current].row == 3
+    // Repeat wrap: n from the LAST match wraps to match 0.
+    let r3 = search_window(lines, "SNIPER-ALPHA", true, 4, 11, true, 4, 11, 22, 1024)
+    assert r3.found && r3.current_global == 0
+}
+
+test "case sensitivity follows the uppercase rule" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("Error: disk full")
+    lines.push("error again")
+    // Lowercase query: case-insensitive -> both rows match.
+    let r = search_window(lines, "error", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r.found && r.total == 2
+    // Uppercase query: case-sensitive -> only row 0.
+    let r2 = search_window(lines, "Error", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r2.found && r2.total == 1 && r2.matches[0].row == 0
+}
+
+test "not found yields total zero" {
+    let lines = fixture_lines()
+    let r = search_window(lines, "ZZZNOPE", true, 0, 0, false, 0, 0, 0, 1024)
+    assert !r.found && r.total == 0 && r.matches.len() == 0
+}
+
+test "the 1024-match window is centered on the target with the exact total" {
+    // 3000 single-word matches, one per line; target the middle.
+    let lines: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < 3000 {
+        lines.push("tok filler")
+        i = i + 1
+    }
+    let r = search_window(lines, "tok", true, 1500, 0, false, 0, 0, 0, 1024)
+    assert r.found && r.total == 3000
+    assert r.matches.len() == 1024
+    // Current global index is the first match strictly past (1500, 0) -> 1501.
+    assert r.current_global == 1501
+    assert r.current == r.current_global - (r.current_global - 512)
+    assert r.matches[r.current].row == 1501
+    // Window bounds: start = 1501 - 512 = 989, end = 989 + 1024.
+    assert r.matches[0].row == 989
+    assert r.matches[1023].row == 2012
+}
+
+test "empty query and empty snapshot are safe" {
+    let lines = fixture_lines()
+    let r = search_window(lines, "", true, 0, 0, false, 0, 0, 0, 1024)
+    assert !r.found && r.total == 0
+    let empty: Vec<str> = Vec.new()
+    let r2 = search_window(empty, "x", true, 0, 0, false, 0, 0, 0, 1024)
+    assert !r2.found && r2.total == 0
+}
+
+test "non-overlapping left-to-right matches (find_iter semantics)" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("aaa")
+    let r = search_window(lines, "aa", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r.found && r.total == 1
+    assert r.matches[0].sc == 0 && r.matches[0].ec == 1
+}
+// Typed empty matcher list (lets callers in other namespaces declare the
+// state without an inline Vec<client.search.Match> literal).
+pub fn empty_matches() -> Vec<Match> {
+    Vec.new()
+}

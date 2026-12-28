@@ -61,6 +61,20 @@ namespace client
 // from copy mode the prefix enters prefix mode with the copy state
 // retained (input.rs:724-737).
 //
+// P6d (SEARCH parity, DESIGN-p6d-search.md): copy-mode search over the
+// snapshot — herdr's search is COPY MODE ONLY (no live/Terminal-mode
+// search exists in herdr). / and ? open the forward/backward search
+// prompt; enter submits, esc cancels the prompt; n/N repeat (N flipped).
+// Matches are highlighted in the scrollback view (herdr's two-tier
+// highlight approximated with basic SGR), the status line carries the
+// match count / "not found", esc clears search+selection together, and
+// y/Enter with no selection copies the current match (herdr's
+// exit_copy_mode(true) fallback). The search is client-side over the P6b
+// snapshot — herdr's server-side pane.copy_search semantics (literal
+// substring, uppercase-sensitivity rule, strict-inequality origins,
+// wrap-around, centered 1024-match window, exact total) are reproduced
+// in client.search (DESIGN §2.1-§2.2).
+//
 // Exit codes: 0 quit; 2 host terminal init failed (not a tty); 3 no panes.
 // ---------------------------------------------------------------------------
 
@@ -180,6 +194,26 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let copy_sel_linewise = false
         let copy_sel_anchor_row: u64 = 0
         let copy_sel_anchor_col: u64 = 0
+        // P6d search state (DESIGN-p6d-search.md §2.3): reset on every
+        // copy-mode entry. search_typed is the prompt buffer (herdr's fresh
+        // TextEditor per prompt); search_query is the committed query.
+        let search_prompt = false
+        let search_prompt_fwd = true
+        let search_marker = "/"
+        let search_typed = ""
+        let search_query = ""
+        let search_fwd = true
+        let search_active = false
+        let search_matches = client.search.empty_matches()
+        let search_total: u64 = 0
+        let search_current: u64 = 0
+        let search_has_current = false
+        // Shared search-run flags: the prompt submit and n/N set them; the
+        // copy branch runs the search after the key chain.
+        let search_run = false
+        let search_run_fwd = true
+        let search_run_query = ""
+        let search_run_repeat = false
 
         // Initial render so the view appears immediately.
         render_once(panes, sel, rows, cols, sidebar_mode, groups, "")
@@ -345,10 +379,73 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         let max_top = if n_lines > content_rows { n_lines - content_rows } else { 0 }
                         let max_row = if n_lines > 0 { n_lines - 1 } else { 0 }
                         let cur_len = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
-                        if label == "esc" {
-                            if copy_sel_active {
+                        // P6d: the search prompt consumes every key first
+                        // (herdr route_copy_search_prompt_key,
+                        // copy_mode.rs:109-111/265-305). Prompt keys:
+                        // printable appends, bs deletes, enter submits
+                        // (empty query -> close only), esc closes the
+                        // prompt ONLY (search state retained). Submitting
+                        // sets the shared search-run flags below.
+                        if search_prompt {
+                            if label == "esc" {
+                                search_prompt = false
+                                note = "search prompt cancelled"
+                                note_ticks = 20
+                            } else if label == "enter" {
+                                search_prompt = false
+                                let q = search_typed.clone()
+                                if !q.is_empty() {
+                                    search_run = true
+                                    search_run_repeat = false
+                                    search_run_fwd = search_prompt_fwd
+                                    search_run_query = q
+                                }
+                            } else if label == "bs" || label == "ctrl+h" {
+                                // Delete the last codepoint (UTF-8 safe).
+                                let ln = search_typed.len()
+                                if ln > 0 {
+                                    let cut = ln - 1
+                                    while cut > 0 && (search_typed.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                    search_typed = search_typed[0..cut].clone()
+                                }
+                            } else if client.keymaps.is_printable(label) {
+                                search_typed.push(label)
+                            }
+                        } else if label == "/" {
+                            // P6d: forward search prompt (herdr
+                            // copy_mode.rs:229 open_copy_search(Forward)).
+                            search_prompt = true
+                            search_prompt_fwd = true
+                            search_marker = "/"
+                            search_typed = ""
+                            note = ""
+                            note_ticks = 0
+                        } else if label == "?" {
+                            // P6d: backward search prompt (copy_mode.rs:230).
+                            search_prompt = true
+                            search_prompt_fwd = false
+                            search_marker = "?"
+                            search_typed = ""
+                            note = ""
+                            note_ticks = 0
+                        } else if label == "esc" {
+                            // P6d (herdr copy_mode.rs:113-138): clear the
+                            // selection AND the search state together; exit
+                            // only when neither exists.
+                            if copy_sel_active || search_active {
+                                let had_sel = copy_sel_active
                                 copy_sel_active = false
-                                note = "selection cleared"
+                                search_active = false
+                                search_query = ""
+                                search_matches = Vec.new()
+                                search_total = 0
+                                search_current = 0
+                                search_has_current = false
+                                if had_sel {
+                                    note = "selection cleared"
+                                } else {
+                                    note = "search cleared"
+                                }
                                 note_ticks = 20
                             } else {
                                 copy_active = false
@@ -423,6 +520,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             copy_sel_linewise = true
                             copy_sel_anchor_row = copy_cursor
                             copy_sel_anchor_col = 0
+                        } else if label == "n" || label == "N" {
+                            // P6d: repeat the search (herdr repeat_copy_search,
+                            // copy_mode.rs:336-359): n in the last direction,
+                            // N flipped; a no-op without a committed query.
+                            // Repeats never update search_fwd (herdr applies
+                            // the direction on fresh searches only, 434-436).
+                            if search_active {
+                                search_run = true
+                                search_run_repeat = true
+                                search_run_fwd = if label == "N" { !search_fwd } else { search_fwd }
+                                search_run_query = search_query.clone()
+                            }
                         } else if label == "y" || label == "enter" {
                             // Copy the selection, then exit (herdr y/Enter).
                             if copy_sel_active {
@@ -446,6 +555,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     }
                                 }
                                 note_ticks = 30
+                            } else if search_active && search_has_current {
+                                // P6d (herdr exit_copy_mode(true) fallback,
+                                // copy_mode.rs:818-831): with no explicit
+                                // selection, y/Enter copies the CURRENT
+                                // search match.
+                                let m = search_matches[search_current]
+                                let msel = client.render.order_selection(true, false, m.row, m.sc, m.row, m.ec)
+                                let text = client.render.selection_text(copy_lines, msel)
+                                let ok = client.clipboard.pbcopy(text) ?? false
+                                if ok {
+                                    note = "yanked search match"
+                                } else {
+                                    let _: i64 = client.host.write(client.clipboard.osc52_sequence(text))
+                                    note = "yanked search match (OSC 52)"
+                                }
+                                note_ticks = 30
                             } else {
                                 note = "no selection — v/V to select"
                                 note_ticks = 20
@@ -453,6 +578,62 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             copy_active = false
                             copy_sel_active = false
                             need_clear = true
+                        }
+                        // P6d: run the queued search (prompt submit or n/N
+                        // repeat). herdr's request_copy_search queues a
+                        // server round-trip and defers the copy while it is
+                        // in flight (copy_mode.rs:361-386); venule's search
+                        // is synchronous over the snapshot, so there is no
+                        // deferral. apply_copy_search_result semantics
+                        // (copy_mode.rs:425-454): commit the query, set the
+                        // window result, jump the cursor to the match and
+                        // reveal it (609-641).
+                        if search_run {
+                            search_run = false
+                            // herdr's previous-match filter (750-757): a
+                            // repeat origins at the current match iff the
+                            // cursor sits on its start.
+                            let has_prev = false
+                            let prev_row: u64 = 0
+                            let prev_sc: u64 = 0
+                            let prev_ec: u64 = 0
+                            if search_run_repeat && search_has_current {
+                                let cm = search_matches[search_current]
+                                if copy_cursor == cm.row && copy_col == cm.sc {
+                                    has_prev = true
+                                    prev_row = cm.row
+                                    prev_sc = cm.sc
+                                    prev_ec = cm.ec
+                                }
+                            }
+                            let res = client.search.search_window(copy_lines, search_run_query, search_run_fwd, copy_cursor, copy_col, has_prev, prev_row, prev_sc, prev_ec, 1024)
+                            let new_matches = res.matches
+                            let new_total = res.total
+                            let new_found = res.found
+                            let new_current = res.current
+                            search_query = search_run_query.clone()
+                            search_active = true
+                            if !search_run_repeat { search_fwd = search_run_fwd }
+                            search_total = new_total
+                            search_has_current = new_found
+                            search_current = new_current
+                            // The move happens at the assignment; the match
+                            // is read back from the holder afterwards (blood
+                            // moves the assigned value — no use-after-move).
+                            search_matches = new_matches
+                            if new_found {
+                                let m = search_matches[search_current]
+                                copy_cursor = m.row
+                                copy_col = m.sc
+                                // reveal_copy_cursor: clamp the view so the
+                                // cursor row stays within the visible rows.
+                                let reveal_rows = if rows >= 3 { rows - 2 } else { 1 }
+                                let n_lines = copy_lines.len()
+                                let max_top = if n_lines > reveal_rows { n_lines - reveal_rows } else { 0 }
+                                if copy_cursor < copy_top { copy_top = copy_cursor }
+                                if copy_cursor >= copy_top + reveal_rows { copy_top = copy_cursor - reveal_rows + 1 }
+                                if copy_top > max_top { copy_top = max_top }
+                            }
                         }
                         continue
                     } else {
@@ -533,8 +714,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     copy_sel_linewise = false
                                     copy_sel_anchor_row = 0
                                     copy_sel_anchor_col = 0
+                                    // P6d: fresh search state on every entry
+                                    // (herdr enter_copy_mode builds a fresh
+                                    // ClientCopyModeState, copy_mode.rs:80-99).
+                                    search_prompt = false
+                                    search_prompt_fwd = true
+                                    search_marker = "/"
+                                    search_typed = ""
+                                    search_query = ""
+                                    search_fwd = true
+                                    search_active = false
+                                    search_matches = Vec.new()
+                                    search_total = 0
+                                    search_current = 0
+                                    search_has_current = false
                                     copy_active = true
-                                    note = "copy mode — q:exit esc:back v/V:select y:copy"
+                                    note = "copy mode — /? search n/N q:exit"
                                     note_ticks = 40
                                     need_clear = true
                                 }
@@ -616,7 +811,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     sel_active: copy_sel_active,
                     sel_linewise: copy_sel_linewise,
                     sel_anchor_row: copy_sel_anchor_row,
-                    sel_anchor_col: copy_sel_anchor_col
+                    sel_anchor_col: copy_sel_anchor_col,
+                    search_prompt: search_prompt,
+                    search_marker: search_marker.clone(),
+                    search_typed: search_typed.clone(),
+                    search_active: search_active,
+                    search_query: search_query.clone(),
+                    search_matches: search_matches.clone(),
+                    search_total: search_total,
+                    search_current: search_current,
+                    search_has_current: search_has_current
                 }
                 let cout = ""
                 cout.push("\x1b[H")

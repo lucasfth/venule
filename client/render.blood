@@ -228,6 +228,16 @@ pub struct CopyFrameInput {
     pub sel_linewise: bool
     pub sel_anchor_row: u64
     pub sel_anchor_col: u64
+    // P6d search state (DESIGN-p6d-search.md §2.5).
+    pub search_prompt: bool // prompt open (the status line shows it)
+    pub search_marker: str // "/" or "?" (prompt chrome)
+    pub search_typed: str // prompt buffer (rendered while open)
+    pub search_active: bool // committed search state (query non-empty)
+    pub search_query: str // committed query (status segment)
+    pub search_matches: Vec<client.search.Match> // windowed matches
+    pub search_total: u64 // exact total (herdr search_total)
+    pub search_current: u64 // index within search_matches
+    pub search_has_current: bool // a current match exists
 }
 
 pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
@@ -242,7 +252,34 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
     } else {
         " · r${sel.ar + 1}-${sel.cr + 1} ${nchars}c sel"
     }
-    let status = "[COPY] r${input.cursor_row + 1}/${total}${sel_desc} · q:exit esc:back v:vis V:line y:copy"
+    let status = if input.search_prompt {
+        // P6d: the open prompt replaces the status line (herdr renders the
+        // prompt in the mode bar with the footer "  enter search  esc
+        // cancel", render.rs:126-145; venule keeps it on the status row).
+        "[COPY] ${input.search_marker}${input.search_typed}_  enter search · esc cancel"
+    } else {
+        let base = "[COPY] r${input.cursor_row + 1}/${total}${sel_desc}"
+        // herdr's match count (render.rs:167-170): " {current+1}/{total}";
+        // a query with zero matches shows " 0/0" there — venule says
+        // "not found" (P6d task wording; documented divergence).
+        let search_desc = if input.search_active {
+            if input.search_total == 0 {
+                " · ${input.search_query} not found"
+            } else {
+                " · ${input.search_query} ${input.search_current + 1}/${input.search_total}"
+            }
+        } else {
+            ""
+        }
+        // herdr's dynamic exit label (render.rs:172-177): search or
+        // selection state present -> "esc clear  q exit".
+        let exit_hint = if input.search_active || sel.active {
+            " · esc:clear q:exit v:vis V:line y:copy"
+        } else {
+            " · q:exit esc:back v:vis V:line y:copy"
+        }
+        "${base}${search_desc}${exit_hint}"
+    }
     let content_rows = if rows >= 3 { rows - 2 } else { 0 }
     let inner_w = if cols >= 4 { cols - 2 } else { cols }
     let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
@@ -264,39 +301,65 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
             let chars: Vec<u32> = Vec.new()
             for c: u32 in line.chars() { chars.push(c) }
             let n_full = chars.len()
-            // This row's highlight range (clamped to the visible width).
+            // This row's visible width (clamped to the content width).
             let rn = if n_full < content_w { n_full } else { content_w }
-            let hs: u64 = 0
-            let he: u64 = 0
-            let has_hl = false
-            if sel.active && abs_row >= sel.ar && abs_row <= sel.cr {
-                has_hl = true
+            // P6d per-cell highlight style: 0 none, 1 selection (reverse
+            // video), 2 search match, 3 current match. Priority mirrors
+            // herdr's compositing order (composition.rs:356-410: non-current
+            // search -> selection -> current search): current match > selection
+            // > non-current match. herdr's surface1/accent palette is
+            // approximated with basic SGR (documented divergence).
+            let cursor_here = abs_row == input.cursor_row
+            let sel_in_row = sel.active && abs_row >= sel.ar && abs_row <= sel.cr
+            let sel_lo: u64 = 0
+            let sel_hi: u64 = 0
+            if sel_in_row {
                 if sel.linewise {
-                    hs = 0
-                    he = n_full
+                    sel_lo = 0
+                    sel_hi = n_full
                 } else {
-                    hs = if abs_row == sel.ar { sel.ac } else { 0 }
-                    he = if abs_row == sel.cr { sel.cc } else { n_full }
-                    if he > n_full { he = n_full }
-                    if hs > he { hs = he }
+                    sel_lo = if abs_row == sel.ar { sel.ac } else { 0 }
+                    sel_hi = if abs_row == sel.cr { sel.cc } else { n_full }
+                    if sel_hi > n_full { sel_hi = n_full }
+                    if sel_lo > sel_hi { sel_lo = sel_hi }
                 }
             }
-            let cursor_here = abs_row == input.cursor_row
-            // Emit the row in reverse-video groups (selection or cursor).
+            let styles: Vec<u64> = Vec.new()
             let k: u64 = 0
             while k < rn {
-                let rev = has_hl && k >= hs && k < he
-                if cursor_here && k == input.cursor_col && input.cursor_col < rn { rev = true }
-                let j = k + 1
-                while j < rn {
-                    let rev2 = has_hl && j >= hs && j < he
-                    if cursor_here && j == input.cursor_col && input.cursor_col < rn { rev2 = true }
-                    if rev2 != rev { break }
-                    j = j + 1
+                let style: u64 = 0
+                if sel_in_row && k >= sel_lo && k <= sel_hi { style = 1 }
+                let mi: u64 = 0
+                while mi < input.search_matches.len() {
+                    let m = input.search_matches[mi]
+                    if m.row == abs_row && k >= m.sc && k <= m.ec {
+                        if input.search_has_current && mi == input.search_current { style = 3 }
+                        else if style < 2 { style = 2 }
+                    }
+                    mi = mi + 1
                 }
-                if rev { row.push("\x1b[7m") }
-                while k < j { std.text.push_scalar(mut row, chars[k]); k = k + 1 }
-                if rev { row.push("\x1b[27m") }
+                // The cursor cell keeps its reverse-video treatment (P6b);
+                // a match style already marks the position.
+                if cursor_here && k == input.cursor_col && input.cursor_col < rn && style < 1 { style = 1 }
+                styles.push(style)
+                k = k + 1
+            }
+            // Emit the row in style runs (selection and search highlights
+            // share the rows x cols invariant — the escapes are invisible).
+            let k2: u64 = 0
+            while k2 < rn {
+                let style = styles[k2]
+                let j = k2 + 1
+                while j < rn && styles[j] == style { j = j + 1 }
+                if style == 1 { row.push("\x1b[7m") }
+                else if style == 2 { row.push("\x1b[43m") }
+                else if style == 3 { row.push("\x1b[1;43m") }
+                let t = k2
+                while t < j { std.text.push_scalar(mut row, chars[t]); t = t + 1 }
+                if style == 1 { row.push("\x1b[27m") }
+                else if style == 2 { row.push("\x1b[49m") }
+                else if style == 3 { row.push("\x1b[22;49m") }
+                k2 = j
             }
             if rn < content_w { row.push(std.text.repeat(" ", content_w - rn)) }
         }
@@ -308,23 +371,26 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
     std.text.join(body, "\r\n")
 }
 
-// Strip the reverse-video escapes (test helper: the rows x cols invariant
-// counts visible codepoints).
+// Strip the CSI escapes (test helper: the rows x cols invariant counts
+// visible codepoints). Venule's frames carry \x1b[7m/\x1b[27m (selection/
+// cursor) and the P6d search styles \x1b[43m/\x1b[49m, \x1b[1;43m/
+// \x1b[22;49m — every CSI…m sequence is stripped.
 priv fn strip_rev(s: str) -> str {
     let out = ""
     let i: u64 = 0
     let n = s.len()
     while i < n {
-        if s.byte(i) == 27 && i + 1 < n && s.byte(i + 1) == 91 && i + 2 < n {
-            let b2 = s.byte(i + 2)
-            if b2 == 55 && i + 3 < n && s.byte(i + 3) == 109 {
-                i = i + 4 // \x1b[7m
-                continue
+        if s.byte(i) == 27 && i + 1 < n && s.byte(i + 1) == 91 {
+            // CSI: skip parameter (0x30-0x3F) / intermediate (0x20-0x2F)
+            // bytes up to and including the final byte (0x40-0x7E).
+            let j = i + 2
+            while j < n {
+                let b = s.byte(j)
+                j = j + 1
+                if b >= 64 && b <= 126 { break }
             }
-            if b2 == 50 && i + 3 < n && s.byte(i + 3) == 55 && i + 4 < n && s.byte(i + 4) == 109 {
-                i = i + 5 // \x1b[27m
-                continue
-            }
+            i = j
+            continue
         }
         let d = std.text.decode_char(s, i)
         std.text.push_scalar(mut out, d.c)
@@ -338,7 +404,7 @@ test "copy_frame is a rows x cols grid with COPY chrome" {
     lines.push("alpha")
     lines.push("beta")
     lines.push("gamma")
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0 }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -366,7 +432,7 @@ test "copy_frame scrolls to top and marks the linewise selection" {
     lines.push("l4")
     lines.push("l5")
     // top=2: only l3..l5 are visible in a 3-row content area.
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0 }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false }
     let f = copy_frame(5, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 5
@@ -380,6 +446,61 @@ test "copy_frame scrolls to top and marks the linewise selection" {
     // The cursor row (l4) is the gutter-marked row.
     assert rows_out[2].contains("│▸")
 }
+
+test "copy_frame renders search highlights and the match count" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("l1 filler")
+    lines.push("SNIPER-ALPHA one")
+    lines.push("l3 filler")
+    lines.push("tail SNIPER-ALPHA end")
+    let matches: Vec<client.search.Match> = Vec.new()
+    matches.push(client.search.Match { row: 1, sc: 0, ec: 11 })
+    matches.push(client.search.Match { row: 3, sc: 5, ec: 16 })
+    // Post-search state: the cursor sits on the first (current) match.
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "SNIPER-ALPHA", search_matches: matches, search_total: 2, search_current: 0, search_has_current: true }
+    let f = copy_frame(6, 60, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 6
+    let ok = true
+    for l in rows_out {
+        let n = codepoint_count(strip_rev(l))
+        if n != 60 { ok = false }
+    }
+    assert ok
+    // The current match carries the bold style; the other match the plain
+    // match style; the status carries the herdr match count + clear hint.
+    assert rows_out[2].contains("\x1b[1;43m")
+    assert rows_out[4].contains("\x1b[43m")
+    assert rows_out[5].contains("SNIPER-ALPHA 1/2")
+    assert rows_out[5].contains("esc:clear")
+}
+
+test "copy_frame renders the search prompt line" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("l1 filler")
+    lines.push("l2 filler")
+    // Cursor on row 1: row 0 renders plain so the contains() is exact
+    // (the cursor cell is reverse-videoed, splitting its text).
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: true, search_marker: "/", search_typed: "SNIP", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false }
+    let f = copy_frame(6, 60, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 6
+    // herdr's prompt footer verbatim (render.rs:136) on the status row.
+    assert rows_out[5].contains("[COPY] /SNIP_  enter search · esc cancel")
+    // The content area keeps rendering the scrollback view.
+    assert rows_out[1].contains("l1 filler")
+}
+
+test "copy_frame shows not found for a zero-match query" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("l1 filler")
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "ZZZNOPE", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false }
+    let f = copy_frame(5, 60, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out[4].contains("ZZZNOPE not found")
+    assert rows_out[4].contains("esc:clear")
+}
+
 
 test "selection_text slices per the documented convention" {
     let lines: Vec<str> = Vec.new()
@@ -407,7 +528,7 @@ test "selection_text slices per the documented convention" {
 test "copy_frame degrades on tiny sizes" {
     let lines: Vec<str> = Vec.new()
     lines.push("x")
-    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0 }
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false }
     assert copy_frame(0, 20, input) == ""
     assert copy_frame(1, 20, input) != ""
     assert copy_frame(2, 20, input).split("\r\n").len() == 2
@@ -418,7 +539,7 @@ test "copy_frame renders an empty snapshot without crashing" {
     // Empty copy_lines (failed read / empty pane): every content row is
     // blank and the status shows r1/0 — the router guards its own indexing,
     // but the frame itself must stay a valid rows x cols grid.
-    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0 }
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false }
     let f = copy_frame(5, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 5

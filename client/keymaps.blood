@@ -497,6 +497,112 @@ pub fn decode_keys(bytes: Vec<u8>) -> Vec<str> {
     out
 }
 
+// P6i item 2: bracketed paste extraction (herdr raw_input.rs:57-70).
+// Scans work = carry ++ chunk for \x1b[200~ <payload> \x1b[201~ sequences.
+// Returns (payloads, rest, new_carry):
+//   - a complete paste -> the payload UTF-8 decoded, both markers consumed;
+//   - a trailing INCOMPLETE paste (start seen, no end) -> carried verbatim
+//     (start marker included) so the next chunk completes it;
+//   - a trailing PARTIAL start marker (a proper prefix of \x1b[200~ of
+//     length 2-5) -> carried; a lone trailing ESC stays in rest (decode_keys
+//     renders it "esc", matching mouse.parse_stream's lone-ESC path);
+//   - every other byte -> rest (fed to mouse.parse_stream / decode_keys).
+// The payload is the raw text between the markers; the caller forwards it via
+// pane.send_text and herdr's server re-wraps it for the pane app
+// (api_helpers.rs encode_api_text wraps when the pane has DECSET 2004).
+pub fn extract_pastes(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<str>, Vec<u8>, Vec<u8>) {
+    let pastes: Vec<str> = Vec.new()
+    let rest: Vec<u8> = Vec.new()
+    let new_carry: Vec<u8> = Vec.new()
+    let work: Vec<u8> = Vec.new()
+    let cn: u64 = carry.len()
+    let a: u64 = 0
+    while a < cn {
+        work.push(carry[a])
+        a = a + 1
+    }
+    let dn: u64 = chunk.len()
+    let b: u64 = 0
+    while b < dn {
+        work.push(chunk[b])
+        b = b + 1
+    }
+    let total: u64 = work.len()
+    // \x1b[200~ = 27 91 50 48 48 126 ; \x1b[201~ = 27 91 50 48 49 126.
+    let i: u64 = 0
+    while i < total {
+        if i + 6 <= total && work[i] == 27 && work[i + 1] == 91 && work[i + 2] == 50 && work[i + 3] == 48 && work[i + 4] == 48 && work[i + 5] == 126 {
+            let payload_start: u64 = i + 6
+            // Find the first \x1b[201~ at or after payload_start.
+            let end_pos: u64 = total
+            let k: u64 = payload_start
+            while k + 6 <= total {
+                if work[k] == 27 && work[k + 1] == 91 && work[k + 2] == 50 && work[k + 3] == 48 && work[k + 4] == 49 && work[k + 5] == 126 {
+                    end_pos = k
+                    break
+                }
+                k = k + 1
+            }
+            if end_pos < total {
+                let pbytes: Vec<u8> = work.slice(payload_start, end_pos)
+                let ptext = std.text.from_utf8(pbytes) ?? ""
+                pastes.push(ptext)
+                i = end_pos + 6
+            } else {
+                // Incomplete paste: carry work[i..total] (start included).
+                let t: u64 = i
+                while t < total {
+                    new_carry.push(work[t])
+                    t = t + 1
+                }
+                i = total
+            }
+        } else {
+            rest.push(work[i])
+            i = i + 1
+        }
+    }
+    // Trailing partial start marker (length 2-5): carry it so a marker
+    // split across reads reassembles. A lone trailing ESC stays in rest.
+    let rn: u64 = rest.len()
+    if rn >= 2 {
+        let sb: Vec<u8> = Vec.new()
+        sb.push(27)
+        sb.push(91)
+        sb.push(50)
+        sb.push(48)
+        sb.push(48)
+        sb.push(126)
+        let plen: u64 = 0
+        let l: u64 = 5
+        while l >= 2 {
+            if l <= rn {
+                let ok = true
+                let m: u64 = 0
+                while m < l {
+                    if rest[rn - l + m] != sb[m] { ok = false }
+                    m = m + 1
+                }
+                if ok { plen = l }
+            }
+            if plen > 0 { break }
+            if l == 2 { break }
+            l = l - 1
+        }
+        if plen > 0 {
+            let t: u64 = rn - plen
+            while t < rn {
+                new_carry.push(rest[t])
+                t = t + 1
+            }
+            let head = rest.slice(0, rn - plen)
+            rest = head
+        }
+    }
+    (pastes, rest, new_carry)
+}
+
+
 // True when a label is a single codepoint (printable text for the rename
 // prompt / picker filter). Control names ("enter", "ctrl+b", ...) are
 // multi-codepoint and never text.
@@ -1284,3 +1390,52 @@ test "P8: the effective table wires the P8 bindings; navigate registry is direct
     assert navigate_action_for_label(table, "e") is .None
     }
 }
+
+test "extract_pastes pulls bracketed paste payloads and carries splits" {
+    // 1. Complete paste -> payload extracted, markers consumed, rest empty.
+    let c1 = std.bytes.of_str("\x1b[200~hello\x1b[201~")
+    let r1 = extract_pastes(c1, Vec.new())
+    assert r1.0.len() == 1 && r1.0[0] == "hello"
+    assert r1.1.len() == 0
+    assert r1.2.len() == 0
+    // 2. Paste with surrounding keys -> rest keeps the non-paste bytes.
+    let c2 = std.bytes.of_str("a\x1b[200~hi\x1b[201~b")
+    let r2 = extract_pastes(c2, Vec.new())
+    assert r2.0.len() == 1 && r2.0[0] == "hi"
+    assert r2.1.len() == 2 && r2.1[0] == 97 && r2.1[1] == 98
+    // 3. Multiple pastes in one chunk.
+    let c3 = std.bytes.of_str("\x1b[200~x\x1b[201~\x1b[200~y\x1b[201~")
+    let r3 = extract_pastes(c3, Vec.new())
+    assert r3.0.len() == 2 && r3.0[0] == "x" && r3.0[1] == "y"
+    // 4. Incomplete paste -> carried verbatim; completed by the next chunk.
+    let c4 = std.bytes.of_str("\x1b[200~hel")
+    let r4 = extract_pastes(c4, Vec.new())
+    assert r4.0.len() == 0
+    assert r4.2.len() == 9
+    let c5 = std.bytes.of_str("lo\x1b[201~")
+    let r5 = extract_pastes(c5, r4.2)
+    assert r5.0.len() == 1 && r5.0[0] == "hello"
+    assert r5.1.len() == 0 && r5.2.len() == 0
+    // 5. Partial start marker -> carried; reassembled with the next chunk.
+    let c6 = std.bytes.of_str("\x1b[20")
+    let r6 = extract_pastes(c6, Vec.new())
+    assert r6.0.len() == 0
+    assert r6.2.len() == 4
+    let c7 = std.bytes.of_str("0~z\x1b[201~")
+    let r7 = extract_pastes(c7, r6.2)
+    assert r7.0.len() == 1 && r7.0[0] == "z"
+    // 6. Non-paste bytes pass through to rest untouched.
+    let c8 = std.bytes.of_str("abc")
+    let r8 = extract_pastes(c8, Vec.new())
+    assert r8.0.len() == 0 && r8.1.len() == 3
+    // 7. Multiline paste payload preserved (newlines inside the markers).
+    let c9 = std.bytes.of_str("\x1b[200~line1\nline2\x1b[201~")
+    let r9 = extract_pastes(c9, Vec.new())
+    assert r9.0.len() == 1 && r9.0[0] == "line1\nline2"
+    // 8. A lone trailing ESC stays in rest (decode_keys renders "esc"), it is
+    //    not carried as a partial marker.
+    let c10 = std.bytes.of_str("\x1b")
+    let r10 = extract_pastes(c10, Vec.new())
+    assert r10.0.len() == 0 && r10.1.len() == 1 && r10.1[0] == 27 && r10.2.len() == 0
+}
+

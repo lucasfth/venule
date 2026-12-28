@@ -37,6 +37,10 @@ int venule_term_init(void) {
     struct termios raw = g_saved;
     cfmakeraw(&raw);
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)) return 3;
+    // P6i item 2: bracketed paste — the host terminal then wraps pastes in
+    // \x1b[200~ … \x1b[201~ so venule can forward them as one paste event
+    // (herdr raw_input.rs:57-70). Best-effort; cleared in term_restore.
+    (void)!write(STDOUT_FILENO, "\x1b[?2004h", 8);
     struct sigaction sa;
     sa.sa_handler = venule_on_winch;
     sigemptyset(&sa.sa_mask);
@@ -50,6 +54,8 @@ int venule_term_restore(void) {
     if (!g_inited) return 0;
     g_inited = 0;
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
+    // P6i item 2: leave bracketed paste mode.
+    (void)!write(STDOUT_FILENO, "\x1b[?2004l", 8);
     return 0;
 }
 

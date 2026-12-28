@@ -347,6 +347,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // replaces P6h's border resize-drag with the tiled grid's real split
         // dividers (herdr mouse.rs:2205-2218).
         let mouse_carry: Vec<u8> = Vec.new()
+        // P6i item 2: the bracketed-paste carry — a \x1b[200~…\x1b[201~
+        // sequence split across reads reassembles here (extract_pastes).
+        let paste_carry: Vec<u8> = Vec.new()
         let mouse_sel_drag = false
         let mouse_edge: i64 = 0
         let mouse_last_row: u64 = 0
@@ -444,7 +447,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // byte-identically; a trailing partial mouse sequence carries
                 // to the next read.
                 let chunk = key_buf.slice(0, n.to_u64())
-                let parsed = client.mouse.parse_stream(chunk, mouse_carry)
+                // P6i item 2: extract bracketed pastes FIRST — the
+                // \x1b[200~/\x1b[201~ markers must not reach mouse.parse_stream
+                // or decode_keys. The remaining bytes feed the mouse/key path.
+                let pp = client.keymaps.extract_pastes(chunk, paste_carry)
+                let pastes: Vec<str> = pp.0
+                let chunk_rest: Vec<u8> = pp.1
+                paste_carry = pp.2
+                let parsed = client.mouse.parse_stream(chunk_rest, mouse_carry)
                 let mouses: Vec<client.mouse.MouseEvent> = parsed.0
                 let key_bytes: Vec<u8> = parsed.1
                 mouse_carry = parsed.2
@@ -712,6 +722,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         continue
                     }
                     // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
+                }
+
+                // P6i item 2: forward the extracted bracketed pastes. The popup
+                // gate matches the key path (herdr routes Paste through the same
+                // dispatch, input.rs:282); otherwise the selected pane via the
+                // P6a pass-through — herdr's server re-wraps the text for the
+                // pane app (api_helpers.rs encode_api_text, DECSET 2004 aware).
+                let pfi: u64 = 0
+                while pfi < pastes.len() {
+                    let ptext = pastes[pfi]
+                    pfi = pfi + 1
+                    if ep_session.popup.active {
+                        let _: bool = client.endpoint.popup_send_text(ep_fd, ep_session.popup.terminal_id, ptext) ?? false
+                    } else if total > 0 {
+                        let pid_p = panes[sel].pane_id.clone()
+                        let ok_p = client.api.pane_send_text(pid_p, ptext) ?? false
+                        if !ok_p { note = "ERR pane.send_text (paste)"; note_ticks = 20 }
+                    }
                 }
                 // The key stream decodes exactly as before (mouse bytes were
                 // extracted above; non-mouse bytes pass through byte-identically).

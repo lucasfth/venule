@@ -1,0 +1,39 @@
+=== P6i ITEM 2 BRACKETED PASTE PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p42 server_pid=1672
+  ok   — baseline pane count 8
+
+--- scratch tab ---
+  scratch tab=w9:tHP pane=w9:pNH
+  ok   — scratch tab created
+
+--- PTY run (harness/pty_harness, staged bracketed paste) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit via prefix+d)
+[  5.502] key '\x1b[200~echo PASTED_V6I\x1b[201~\r'
+[  7.501] key '\x1b[200~echo PASTED_V6I\x1b[201~\r'
+[ 11.002] key '\x02d'
+
+--- check 1: bracketed-paste enable in the raw capture ---
+  '\x1b[?2004h' occurrences in venule stdout: 1
+  ok   — venule enabled DECSET 2004 on the host terminal (host_term.c)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 7
+  ok   — at least 1 frame replayed
+
+--- check 2: paste round-trip in the frame ---
+  ok   — pasted command executed ('PASTED_V6I' output present)
+  ok   — no literal paste-marker garbage in the frame (markers parsed)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p42 server_pid=1672 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p42 -> w9:p42)
+  ok   — server never restarted (pid 1672 -> 1672)
+  ok   — zero scratch leaks (no venule-p6i-paste label)
+
+RESULT: PASS — item 2 bracketed paste proven: venule enables DECSET 2004, parses the paste markers and the pasted command executes in the pane ('PASTED_V6I'); preservation holds.

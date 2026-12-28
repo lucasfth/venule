@@ -76,7 +76,7 @@ pub fn tab_segments(tabs: Vec<client.endpoint.SnapshotTab>, focused_ws: str, bud
         if t.workspace_id != focused_ws { continue }
         let label = if t.zoomed { "${t.label} Z" } else { t.label.clone() }
         let seg = " ${label} "
-        let w = client.render.codepoint_count(seg)
+        let w = client.render.vis_width(seg)
         if used + w > budget { break }
         out.push(TabSeg { tab_id: t.tab_id.clone(), label: seg, focused: t.focused, x0: used, x1: used + w - 1 })
         used = used + w
@@ -84,13 +84,15 @@ pub fn tab_segments(tabs: Vec<client.endpoint.SnapshotTab>, focused_ws: str, bud
     out
 }
 
-// Pad an escape-carrying line to exactly `cols` VISIBLE codepoints. cell()
+// Pad an escape-carrying line to exactly `cols` VISIBLE cells. cell()
 // counts raw codepoints (escapes included), so it mis-pads styled lines;
-// this strips to measure and pads the visible remainder. Callers guarantee
-// the visible width never EXCEEDS cols (segments fit a budget; the hint is
-// cell-truncated), so only padding is needed here.
+// this strips to measure and pads the visible remainder. P6i: the measure
+// is the display width (std.text.str_width over the stripped line — herdr's
+// display_width model). Callers guarantee the visible width never EXCEEDS
+// cols (segments fit a budget; the hint is cell-truncated), so only
+// padding is needed here.
 pub fn fit_visible(line: str, cols: u64) -> str {
-    let vis = client.render.codepoint_count(client.render.strip_rev(line))
+    let vis = client.render.vis_width_rev(line)
     let out = ""
     out.push(line)
     if vis < cols { out.push(std.text.repeat(" ", cols - vis)) }
@@ -111,17 +113,91 @@ pub fn tab_bar_row(segs: Vec<TabSeg>, cols: u64) -> str {
         }
     }
     if line.is_empty() {
-        line.push("(waiting for workspace snapshot)")
+        // P6i: cell-truncated to cols — fit_visible only pads, so an
+        // over-long placeholder would overflow narrow frames (pre-existing
+        // P7 shape; the CJK width test caught it).
+        line.push(client.render.cell("(waiting for workspace snapshot)", cols, " "))
     }
     fit_visible(line, cols)
 }
 
-// One surface row blitted to exactly `cols` codepoints: every cell's symbol
-// codepoints + its CellData style (fg/bg/modifier map onto CellStyle
-// field-for-field), emitted through the P6f herdr-run path, then padded.
-// skip cells render their symbol (skip is a diff-rendering hint, not a
-// visibility flag — a full redraw shows the cell).
+// One surface row blitted to exactly `cols` CELLS. P6i (herdr parity):
+// herdr's blit (render_ansi.rs:622-645) emits each cell's symbol and then
+// skips the following cell_width-1 cells — the live server encodes a wide
+// grapheme as [grapheme][space] (evidence/p6i cjk-probe): the space is a
+// spacer tail that must NOT be emitted, or every CJK/emoji character shifts
+// the row two columns right of the server's grid. Each cell's CellData
+// style (fg/bg/modifier map onto CellStyle field-for-field) is emitted
+// through the P6f herdr-run path. A cell's skip flag is a diff-rendering
+// hint, not a visibility flag (a full redraw emits the cell — P7 decision).
+// Defensive divergence: a surface whose symbol widths sum past cols stops
+// emitting at cols (herdr's grid guarantees consistency).
+//
+// P6i: herdr's cell_width (render_ansi.rs:750-770) — the display width of
+// one surface cell's symbol. std.text.str_width implements the same
+// UAX #11 + UTS #51 model as unicode-width; the halfwidth-katakana
+// voiced-mark combination (base U+FF66..U+FF9D + mark U+FF9E/U+FF9F) is
+// ported verbatim — ghostty stores those as Wide cells (width 2) although
+// the width tables compute 1+0.
+pub fn cell_width(symbol: str) -> u64 {
+    let cps: Vec<u32> = Vec.new()
+    for c: u32 in symbol.chars() { cps.push(c) }
+    if cps.len() == 2 {
+        let base: u64 = cps[0].to_u64()
+        let mark: u64 = cps[1].to_u64()
+        if base >= 65382 && base <= 65437 && (mark == 65438 || mark == 65439) { return 2 }
+    }
+    std.text.str_width(symbol)
+}
 pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) -> str {
+    let chars: Vec<u32> = Vec.new()
+    let styles: Vec<client.ansi.CellStyle> = Vec.new()
+    let hls: Vec<u64> = Vec.new()
+    let w = surface.width
+    let used: u64 = 0
+    let skip: u64 = 0
+    if surface.has && row < surface.height {
+        let c: u64 = 0
+        while c < w {
+            let idx: u64 = row * w + c
+            if idx < surface.cells.len() {
+                let cell: client.endpoint.PopupCell = surface.cells[idx]
+                let cw: u64 = cell_width(cell.symbol)
+                if skip == 0 && used < cols {
+                    let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
+                    for cp: u32 in cell.symbol.chars() {
+                        chars.push(cp)
+                        styles.push(style)
+                    }
+                    used = used + cw
+                }
+                // herdr's to_skip: the next cell_width-1 cells are spacer
+                // tails (the server's [wide][space] encoding) — consumed,
+                // never emitted. Set for EVERY cell (herdr sets it
+                // unconditionally, including for skipped cells).
+                skip = if cw >= 1 { cw - 1 } else { 0 }
+            } else {
+                if skip == 0 && used < cols {
+                    chars.push(32)
+                    styles.push(client.ansi.default_style())
+                    used = used + 1
+                }
+                skip = 0
+            }
+            c = c + 1
+            if used >= cols { break }
+        }
+    }
+    while used < cols {
+        chars.push(32)
+        styles.push(client.ansi.default_style())
+        used = used + 1
+    }
+    client.ansi.emit_styled_row(chars, styles, hls)
+}
+// P6i regression guard: the pre-P6i codepoint-count blit, kept for the
+// width test (it demonstrates the old drift on the live server's encoding).
+priv fn surface_line_old(surface: client.endpoint.SurfaceState, row: u64, cols: u64) -> str {
     let chars: Vec<u32> = Vec.new()
     let styles: Vec<client.ansi.CellStyle> = Vec.new()
     let hls: Vec<u64> = Vec.new()
@@ -155,18 +231,18 @@ pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) 
 // The mode-bar row: "[MODE] hint" when a mode is active, else the hint
 // (herdr's mode segments, render.rs:31-100 — venule keeps them basic-SGR).
 // The mode segment is reverse-videoed; the hint is cell-truncated to the
-// remaining VISIBLE width so the row is exactly cols visible codepoints.
+// remaining VISIBLE width so the row is exactly cols visible cells.
 pub fn mode_bar_row(mode_label: str, hint: str, cols: u64) -> str {
     let seg = ""
     if !mode_label.is_empty() { seg.push("${mode_label} ") }
-    let seg_vis = client.render.codepoint_count(seg)
+    let seg_vis = client.render.vis_width(seg)
     let out = ""
     if seg_vis > 0 && seg_vis < cols {
         out.push("\x1b[7m")
         out.push(seg)
         out.push("\x1b[27m")
     }
-    // Fit the hint (plain — no escapes, so cell() counts visible codepoints)
+    // Fit the hint (plain — no escapes, so cell() counts visible cells)
     // to the remaining width; a too-narrow row drops the segment entirely.
     let remaining = if cols > seg_vis && !(seg_vis > 0 && seg_vis >= cols) { cols - seg_vis } else { cols }
     out.push(client.render.cell(hint, remaining, "─"))
@@ -364,4 +440,107 @@ test "hit-testing resolves tab, pane and split targets + the split ratio" {
     assert split_ratio_permille(true, 4, 0, area) == 100 // 4/40 = 0.1 -> clamped floor
     assert split_ratio_permille(true, 40, 0, area) == 900 // capped
     assert split_ratio_permille(true, 0, 30, area) == 750 // grab offset counts
+}
+
+// ---------------------------------------------------------------------------
+// P6i tests — CJK/emoji width in the tiled surface blit. The fixture row is
+// the LIVE server's encoding of "CJK:界界 EMO:🦀 END" captured by
+// client.cjk_probe (evidence/p6i): a wide grapheme occupies one cell and
+// the following cell is a spacer-tail SPACE (skip=false) — herdr's blit
+// emits the symbol and skips cell_width-1 following cells.
+// ---------------------------------------------------------------------------
+
+test "cell_width follows herdr's cell model (render_ansi.rs:750-770)" {
+    assert cell_width("a") == 1
+    assert cell_width("界") == 2
+    assert cell_width("🦀") == 2
+    assert cell_width("⚡") == 2
+    // Combining mark alone: zero cells.
+    assert cell_width("\u{0301}") == 0
+    // ZWJ family: one 2-cell grapheme, not the codepoint sum.
+    assert cell_width("👨\u{200d}👩\u{200d}👧") == 2
+    // herdr's special case: a halfwidth-katakana voiced-mark combination
+    // (base U+FF66..U+FF9D + mark U+FF9E/U+FF9F) is a Wide cell (2) even
+    // though the width tables compute 1+0.
+    assert cell_width("\u{ff66}\u{ff9e}") == 2
+    assert cell_width("\u{ff66}\u{ff9f}") == 2
+    // Empty symbol: zero cells.
+    assert cell_width("") == 0
+}
+
+test "surface_line skips spacer-tail cells like herdr's blit" {
+    // The live probe row: CJK:界界 EMO:🦀 END in the server's [wide][space]
+    // encoding — 19 grid cells, 19 columns of rendered width.
+    let syms: Vec<str> = Vec.new()
+    syms.push("C"); syms.push("J"); syms.push("K"); syms.push(":")
+    syms.push("界"); syms.push(" ") // 界 + spacer tail
+    syms.push("界"); syms.push(" "); syms.push(" ") // 界 + spacer + real space
+    syms.push("E"); syms.push("M"); syms.push("O"); syms.push(":")
+    syms.push("🦀"); syms.push(" ") // 🦀 + spacer tail
+    syms.push(" ") // real space
+    syms.push("E"); syms.push("N"); syms.push("D")
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    for i in 0..syms.len() {
+        cells.push(client.endpoint.PopupCell { symbol: syms[i].clone(), fg: 0, bg: 0, modifier: 0, skip: false })
+    }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 19, height: 1, cells, panes: Vec.new(), splits: Vec.new() }
+    // The new blit: spacer tails consumed, the row is exactly 19 CELLS.
+    let line = surface_line(surf, 0, 19)
+    let vis = client.render.strip_rev(line)
+    assert vis.contains("CJK:界界 EMO:🦀 END")
+    assert client.render.vis_width_rev(line) == 19
+    // The OLD codepoint-count blit drifted: it emitted the spacer-tail
+    // spaces too — 19 codepoints but 22 cells (3 columns of overflow).
+    let old_line = surface_line_old(surf, 0, 19)
+    assert client.render.vis_width_rev(old_line) == 22
+    assert client.render.codepoint_count(client.render.strip_rev(old_line)) == 19
+}
+
+test "desktop_frame keeps CJK surface rows exactly cols cells wide" {
+    // A 20x3 surface: row 0 carries CJK, row 1 plain ASCII.
+    let syms: Vec<str> = Vec.new()
+    // Row 0: 界 界 + 16 spaces (4 + 16 = 20 cells).
+    syms.push("界"); syms.push(" "); syms.push("界"); syms.push(" ")
+    let i: u64 = 0
+    while i < 16 { syms.push(" "); i = i + 1 }
+    // Row 1: 20 ASCII.
+    let j: u64 = 0
+    while j < 20 { syms.push("x"); j = j + 1 }
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    for k in 0..syms.len() {
+        cells.push(client.endpoint.PopupCell { symbol: syms[k].clone(), fg: 0, bg: 0, modifier: 0, skip: false })
+    }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 20, height: 2, cells, panes: Vec.new(), splits: Vec.new() }
+    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q" }
+    let f = desktop_frame(5, 20, input)
+    let lines = f.split("\r\n")
+    assert lines.len() == 5
+    // The rows x cols invariant in CELLS (P6i): every row's visible width
+    // is exactly 20 — CJK row included (the old codepoint model left it
+    // at 20 codepoints = 22 cells).
+    let ok = true
+    for l in lines {
+        let n = client.render.vis_width_rev(l)
+        if n != 20 { ok = false }
+    }
+    assert ok
+    assert client.render.strip_rev(lines[1]).contains("界界")
+}
+
+test "fit_visible and tab_segments measure in cells" {
+    // fit_visible pads to CELLS: "界" in 5 -> 2 + 3 spaces.
+    let padded = fit_visible("界", 5)
+    assert client.render.vis_width_rev(padded) == 5
+    // An SGR-carrying line measures after stripping.
+    let styled = fit_visible("\x1b[7m界\x1b[27m", 5)
+    assert client.render.vis_width_rev(styled) == 5
+    // tab_segments budgets in cells: " 界 " = 4 cells; a 6-cell budget
+    // admits it, a 3-cell budget does not.
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "界", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
+    let segs6 = tab_segments(tabs, "w9", 6)
+    assert segs6.len() == 1
+    assert segs6[0].x1 - segs6[0].x0 + 1 == 4
+    let segs3 = tab_segments(tabs, "w9", 3)
+    assert segs3.len() == 0
 }

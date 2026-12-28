@@ -162,11 +162,14 @@ pub fn build_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.W
     groups
 }// --- Frame rendering ---
 
-// Codepoint count (best-effort width model, same as client.render).
+// Display width in cells (P6i: herdr's display_width model — UAX #11 +
+// UTS #51; same as client.render.vis_width). Callers pass plain text.
 fn cp_len(s: str) -> u64 {
-    let n: u64 = 0
-    for _ in s.chars() { n = n + 1 }
-    n
+    std.text.str_width(s)
+}
+// Display width of an SGR-stripped line (the sidebar row invariant).
+fn vis_len(s: str) -> u64 {
+    std.text.str_width(client.render.strip_rev(s))
 }
 
 // Visible text with SGR sequences removed (test helper: SGR is zero-width
@@ -516,4 +519,34 @@ test "sidebar frame is a rows x cols panel with headers and selection" {
     // Icons and status labels present in the frame.
     assert joined.contains("working")
     assert joined.contains("unknown")
+}
+
+test "sidebar rows keep their exact width in CELLS with CJK titles" {
+    // P6i: cp_len/row geometry measure display width — a CJK title counts
+    // two cells per character, and every rendered row stays exactly `width`
+    // cells wide (the rows x cols invariant, herdr's display_width model).
+    let row = SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "终端标题", status_label: "working", focused: false }
+    // "终端标题" = 8 cells; the row geometry reserves icon+space+status.
+    let line = agent_row_line(row, false, 40)
+    assert cp_len(visible(line)) == 40
+    // The CJK title survives (truncated to its cell budget, not dropped).
+    assert visible(line).contains("终端")
+    // A header line with a CJK workspace label keeps the width too.
+    let hdr = header_line("   ", "工作区", 40)
+    assert cp_len(visible(hdr)) == 40
+    assert visible(hdr).contains("工作区")
+    // The full sidebar frame with CJK content: every row exactly 72 cells.
+    let groups: Vec<SidebarGroup> = Vec.new()
+    let rows: Vec<SidebarRow> = Vec.new()
+    rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows })
+    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "")
+    let lines = f.split("\r\n")
+    assert lines.len() == 6
+    let ok = true
+    for l in lines {
+        if cp_len(visible(l)) != 72 { ok = false }
+    }
+    assert ok
+    assert visible(f).contains("中文标题")
 }

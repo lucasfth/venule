@@ -626,32 +626,58 @@ pub fn compose_highlight(pane: CellStyle, hl: u64) -> CellStyle {
 }
 
 // fit_width: truncate/pad a parsed line (visible text + parallel style
-// grid) to exactly `width` codepoints — the rows x cols invariant of
-// render.blood, style-aware. Padding cells carry the default style.
+// grid) to exactly `width` CELLS — the rows x cols invariant of
+// render.blood, style-aware. P6i: display-width aware (herdr's grid model:
+// CJK/emoji count two cells, combining marks zero). The walk is
+// grapheme-cluster based (std.text.next_grapheme + grapheme_width — the
+// UAX #29 + UTX #51 model herdr's unicode-width/ghostty widths implement),
+// so a ZWJ sequence or VS16 emoji counts once as its rendered width.
+// Styles stay codepoint-indexed (parse_line's output contract): every
+// codepoint of a kept cluster carries styles[cp_idx]. A wide cluster that
+// does not fit the remaining cells is dropped before it (herdr's ratatui
+// clips; documented divergence). Padding cells carry the default style.
 pub fn fit_width(text: str, styles: Vec<CellStyle>, width: u64) -> (Vec<u32>, Vec<CellStyle>) {
     let chars: Vec<u32> = Vec.new()
     let out_styles: Vec<CellStyle> = Vec.new()
-    let count: u64 = 0
-    for c: u32 in text.chars() {
-        if count >= width { break }
-        chars.push(c)
-        let st = default_style()
-        if count < styles.len() {
-            // Copy the cell style (Vec index returns a value; CellStyle is
-            // @derive(Copy)).
-            let got = styles[count]
-            out_styles.push(got)
-        } else {
-            out_styles.push(st)
+    let w: u64 = 0
+    let n: u64 = text.len()
+    let at: u64 = 0
+    let cp_idx: u64 = 0
+    while at < n {
+        let end: u64 = std.text.next_grapheme(text, at)
+        let g: str = text[at..end].clone()
+        let gw: u64 = std.text.grapheme_width(g)
+        if w + gw > width { break }
+        for c: u32 in g.chars() {
+            chars.push(c)
+            let st = default_style()
+            if cp_idx < styles.len() {
+                // Copy the cell style (Vec index returns a value; CellStyle is
+                // @derive(Copy)).
+                let got = styles[cp_idx]
+                out_styles.push(got)
+            } else {
+                out_styles.push(st)
+            }
+            cp_idx = cp_idx + 1
         }
-        count = count + 1
+        w = w + gw
+        at = end
     }
-    while count < width {
+    while w < width {
         chars.push(32)
         out_styles.push(default_style())
-        count = count + 1
+        w = w + 1
     }
     (chars, out_styles)
+}
+// P6i test helper: the display width a fit_width result occupies (the
+// rows x cols invariant, measured the way herdr measures it).
+pub fn fitted_width(chars: Vec<u32>) -> u64 {
+    let s = ""
+    let i: u64 = 0
+    while i < chars.len() { std.text.push_scalar(mut s, chars[i]); i = i + 1 }
+    std.text.str_width(s)
 }
 
 // ---------------------------------------------------------------------------
@@ -887,4 +913,78 @@ test "emit_styled_row resets at end of row and between differing runs" {
     hls.push(0)
     hls.push(0)
     assert emit_styled_row(chars, styles, hls) == "\x1b[0;32;49mx\x1b[0my"
+}
+
+// ---------------------------------------------------------------------------
+// P6i tests — fit_width is CELLS-wide (herdr's grid model): CJK/emoji count
+// two cells, combining marks zero, ZWJ/VS16 clusters count once.
+// ---------------------------------------------------------------------------
+
+test "fit_width truncates and pads in CELLS with CJK content" {
+    // ASCII is byte-identical to the P6f codepoint path.
+    let st0: Vec<CellStyle> = Vec.new()
+    let (chars, out_styles) = fit_width("hello", st0, 8)
+    let s = ""
+    for c: u32 in chars { std.text.push_scalar(mut s, c) }
+    assert s == "hello   "
+    assert out_styles.len() == 8
+    // 界 = 2 cells: "界界" in width 3 -> one 界 + one pad space.
+    let (c2, o2) = fit_width("界界", st0, 3)
+    let s2 = ""
+    for c: u32 in c2 { std.text.push_scalar(mut s2, c) }
+    assert s2 == "界 "
+    assert std.text.str_width(s2) == 3
+    // "ab界" in width 3: a+b fit (2 cells), 界 would make 4 -> dropped, pad 1.
+    let (c3, _) = fit_width("ab界", st0, 3)
+    let s3 = ""
+    for c: u32 in c3 { std.text.push_scalar(mut s3, c) }
+    assert s3 == "ab "
+    // Padding to width with CJK: "界" in width 5 -> 2 + 3 spaces.
+    let (c4, _) = fit_width("界", st0, 5)
+    let s4 = ""
+    for c: u32 in c4 { std.text.push_scalar(mut s4, c) }
+    assert std.text.str_width(s4) == 5
+    assert s4 == "界   "
+}
+
+test "fit_width keeps ZWJ and VS16 clusters at their rendered width" {
+    let st0: Vec<CellStyle> = Vec.new()
+    // A ZWJ family renders as ONE 2-cell grapheme — width 2, not 6.
+    let family = "👨\u{200d}👩\u{200d}👧"
+    let (c1, _) = fit_width(family, st0, 4)
+    let s1 = ""
+    for c: u32 in c1 { std.text.push_scalar(mut s1, c) }
+    assert std.text.str_width(s1) == 4
+    // The family cluster survives whole (2 cells) + 2 pad spaces = 4.
+    // VS16 widens a text-presentation emoji to 2 cells.
+    let heart = "❤\u{fe0f}"
+    let (c2, _) = fit_width(heart, st0, 3)
+    let s2 = ""
+    for c: u32 in c2 { std.text.push_scalar(mut s2, c) }
+    assert std.text.str_width(s2) == 3
+}
+
+test "fit_width maps styles per codepoint across a CJK truncation" {
+    // "界a" with per-codepoint styles: 界(2 cells, style fg=1) + a(1, fg=2)
+    // fitted to width 3 -> both fit (3 cells); styles stay codepoint-indexed.
+    let st: Vec<CellStyle> = Vec.new()
+    st.push(CellStyle { fg: 1, bg: 0, modifier: 0 })
+    st.push(CellStyle { fg: 2, bg: 0, modifier: 0 })
+    let (chars, out_styles) = fit_width("界a", st, 3)
+    assert chars.len() == 2
+    assert out_styles[0].fg == 1
+    assert out_styles[1].fg == 2
+    // Truncation drops the wide char: "a界" to width 2 -> "a" (style kept)
+    // + one default-styled pad space (fit_width always fills to width).
+    let (c2, o2) = fit_width("a界", st, 2)
+    assert c2.len() == 2
+    assert c2[0] == 97
+    assert o2[0].fg == 1
+    assert is_default(o2[1])
+    // Padded cell carries the default style.
+    let st1: Vec<CellStyle> = Vec.new()
+    let (_, o3) = fit_width("a", st1, 3)
+    assert o3.len() == 3
+    assert o3[0].fg == 0
+    assert is_default(o3[2])
 }

@@ -182,7 +182,7 @@ pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
     body.push(client.render.border_row("┌", "┐", "venule · settings", cols))
     if rows >= 4 {
         let inner = if cols >= 4 { cols - 3 } else { 0 }
-        let tabs_vis = client.render.codepoint_count(client.render.strip_rev(tabs))
+        let tabs_vis = client.render.vis_width_rev(tabs)
         let tab_row = "│ "
         tab_row.push(tabs)
         if tabs_vis < inner { tab_row.push(std.text.repeat(" ", inner - tabs_vis)) }

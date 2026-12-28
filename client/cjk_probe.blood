@@ -1,0 +1,121 @@
+namespace client.cjk_probe
+
+// ---------------------------------------------------------------------------
+// client.cjk_probe — P6i grounding probe: how does the LIVE server encode
+// CJK/emoji into the tiled PaneSurface cells, and what does pane.read
+// format=ansi return for the same content?
+//
+// Scratch-only mutations (the preservation rule): a focus:true scratch tab +
+// its root pane, CJK/emoji text sent into it, then focus restored to the
+// pre-run pane and the scratch tab closed.
+//
+// Reports:
+//   1. the raw CellData symbols of the surface row carrying the CJK text
+//      (index, symbol bytes, skip flag) — the SpacerTail representation the
+//      P6i width-aware blit must reproduce (herdr render_ansi.rs cell_width
+//      + to_skip semantics).
+//   2. pane.read source=recent format=ansi for the same pane — the formatter
+//      path the copy view consumes (spacer cells emit nothing).
+// Usage: blood run client.cjk_probe
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.SystemProcess } {
+        // 0. the pre-run focus (restore target).
+        let pl = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        for i in 0..pl.len() {
+            if pl[i].focused { focus_before = pl[i].pane_id.clone() }
+        }
+        std.sys.Stdio.eprintln("PROBE focus_before=${focus_before} panes=${pl.len()}")
+
+        // 1. scratch tab (focus:true so the endpoint projects it).
+        let ids = client.api.tab_create("venule-cjk-probe", true) ?? ("", "")
+        let tab_id = ids.0
+        let pane_id = ids.1
+        std.sys.Stdio.eprintln("PROBE scratch tab=${tab_id} pane=${pane_id}")
+        if tab_id.is_empty() { return 2 }
+
+        // 2. CJK + emoji content into the scratch pane.
+        let cmd = "printf 'CJK:界界 EMO:🦀 END\\n'"
+        let ok1 = client.api.pane_send_text(pane_id, cmd) ?? false
+        let keys: Vec<str> = Vec.new()
+        keys.push("enter")
+        let ok2 = client.api.pane_send_keys(pane_id, keys) ?? false
+        std.sys.Stdio.eprintln("PROBE sent text=${ok1} enter=${ok2}")
+
+        // 3. endpoint drain: the surface of the focused (scratch) tab.
+        let raw: i32 = -1
+        let _conn_err: Option<std.sys.IoError> = try {
+            {
+                let fd: i32 = client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                raw = fd
+                Option.None
+            }
+        } catch { e => Option.Some(e) }
+        if raw >= 0 {
+            let ep_fd: std.os.Fd = std.os.from_raw(raw)
+            let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100) ?? false
+            std.sys.Stdio.eprintln("PROBE hello=${hello_ok}")
+            let session: client.endpoint.Session = client.endpoint.new_session()
+            let timer = std.time.Timer.start()
+            loop {
+                let now_ns = timer.elapsed_ns()
+                if now_ns > 2_500_000_000 { break }
+                let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+                if session.surface.has && session.surface.panes.len() > 0 {
+                    // Any surface push after the content change is enough.
+                    if now_ns > 1_000_000_000 { break }
+                }
+            }
+            std.sys.Net.close_quiet(move ep_fd)
+            let surf = session.surface
+            std.sys.Stdio.eprintln("PROBE surface has=${surf.has} ${surf.width}x${surf.height} cells=${surf.cells.len()}")
+            // Find the row whose concatenated symbols contain "CJK:".
+            if surf.height > 0 {
+                let w = surf.width
+                let r: u64 = 0
+                while r < surf.height {
+                    let line = ""
+                    let c: u64 = 0
+                    while c < w {
+                        let idx = r * w + c
+                        if idx < surf.cells.len() { line.push(surf.cells[idx].symbol) }
+                        c = c + 1
+                    }
+                    if line.contains("CJK:") && !line.contains("printf") {
+                        std.sys.Stdio.eprintln("PROBE surface row ${r} contains CJK:")
+                        let c2: u64 = 0
+                        while c2 < w {
+                            let idx2 = r * w + c2
+                            if idx2 < surf.cells.len() {
+                                let cell = surf.cells[idx2]
+                                let bytes: Vec<u8> = std.bytes.of_str(cell.symbol)
+                                std.sys.Stdio.eprintln("  cell[${c2}] symbol_len=${bytes.len()} bytes=${bytes} skip=${cell.skip} sym=${cell.symbol}")
+                            }
+                            c2 = c2 + 1
+                        }
+                        break
+                    }
+                    r = r + 1
+                }
+            }
+        }
+
+        // 4. pane.read recent ansi for the same pane (the formatter path).
+        let ansi = client.api.pane_read_recent_ansi(pane_id, 50) ?? ""
+        std.sys.Stdio.eprintln("PROBE pane.read recent ansi (${ansi.len()} bytes):")
+        std.sys.Stdio.eprintln(ansi)
+
+        // 5. restore: focus the pre-run pane, close the scratch tab.
+        if !focus_before.is_empty() {
+            let fok = client.api.pane_focus(focus_before) ?? false
+            std.sys.Stdio.eprintln("PROBE focus restored=${fok} -> ${focus_before}")
+        }
+        let closed = client.api.tab_close(tab_id) ?? false
+        std.sys.Stdio.eprintln("PROBE scratch tab closed=${closed}")
+        let pl2 = client.api.pane_list() ?? Vec.new()
+        std.sys.Stdio.eprintln("PROBE panes after cleanup=${pl2.len()}")
+        return 0
+    }
+}

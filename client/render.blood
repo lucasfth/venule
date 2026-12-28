@@ -8,25 +8,42 @@ namespace client.render
 //   rows 1 .. rows-2   content:         │ <screen line>    │  (rows-2 rows)
 //   row  rows-1        bottom + status: └─ <status> ──────┘
 //
-// Every row is exactly `cols` codepoints wide, so \x1b[H home + overwrite
-// leaves no artifacts and a resize just rebuilds at the new size. Width is
-// best-effort: one codepoint counts as one column — exact for ASCII and
-// box-drawing (width 1 in Western terminals); CJK/emoji misalign until the
-// P3 cell grid lands display-width handling.
+// Every row is exactly `cols` CELLS wide (P6i: display-width aware — herdr's
+// ui/text.rs display_width model, UAX #11 East Asian Width + UTS #51 emoji
+// presentation; Blood std.text.str_width implements the same model), so
+// \x1b[H home + overwrite leaves no artifacts and a resize just rebuilds at
+// the new size. CJK/emoji count as two cells; combining marks as zero.
 // ---------------------------------------------------------------------------
 
-// The first `width` codepoints of s, pad-filled to exactly width codepoints.
-// pub for client.sidebar (P3a) reuse.
+// The first `width` CELLS of s (P6i: display-width aware — herdr's
+// take_prefix_width, ui/text.rs:24-33, sums UnicodeWidthChar::width per
+// character; Blood std.text.char_width implements the same model),
+// pad-filled to exactly width cells. pub for client.sidebar (P3a) reuse.
+// A wide character that does not fit the remaining cells is dropped before
+// it is emitted (herdr's take_prefix_width breaks before it too; ratatui
+// clips — documented divergence).
 pub fn cell(s: str, width: u64, pad: str) -> str {
     let out = ""
-    let count = 0
+    let w: u64 = 0
     for c in s.chars() {
-        if count >= width { break }
+        let cw: u64 = std.text.char_width(std.text.Char(c))
+        if w + cw > width { break }
         std.text.push_scalar(mut out, c)
-        count = count + 1
+        w = w + cw
     }
-    if count < width { out.push(std.text.repeat(pad, width - count)) }
+    if w < width { out.push(std.text.repeat(pad, width - w)) }
     out
+}
+// P6i: the display width (terminal cells) of a plain string — herdr's
+// ui/text.rs display_width (UnicodeWidthStr::width). SGR-carrying lines are
+// measured after client.render.strip_rev (see vis_width_rev).
+pub fn vis_width(s: str) -> u64 {
+    std.text.str_width(s)
+}
+// P6i: the display width of an SGR-carrying line (every CSI...m sequence
+// stripped, then str_width).
+pub fn vis_width_rev(s: str) -> u64 {
+    std.text.str_width(strip_rev(s))
 }
 
 // "┌─ label ─────┐" / "└─ label ─────┘": label first (truncated to fit),
@@ -317,8 +334,18 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
             let chars: Vec<u32> = Vec.new()
             for c: u32 in line.chars() { chars.push(c) }
             let n_full = chars.len()
-            // This row's visible width (clamped to the content width).
-            let rn = if n_full < content_w { n_full } else { content_w }
+            // P6i: width-aware slice — rn codepoints whose cumulative display
+            // width (rw cells) fits content_w. herdr's copy view is cell-based;
+            // wide characters count two cells. The internal selection/cursor
+            // column space stays codepoint-indexed (P6b, documented).
+            let rn: u64 = 0
+            let rw: u64 = 0
+            while rn < n_full {
+                let cw: u64 = std.text.char_width(std.text.Char(chars[rn]))
+                if rw + cw > content_w { break }
+                rw = rw + cw
+                rn = rn + 1
+            }
             // P6d per-cell highlight style: 0 none, 1 selection (reverse
             // video), 2 search match, 3 current match. Priority mirrors
             // herdr's compositing order (composition.rs:356-410: non-current
@@ -382,7 +409,7 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
                 ti = ti + 1
             }
             row.push(client.ansi.emit_styled_row(vis_chars, pane_row, styles))
-            if rn < content_w { row.push(std.text.repeat(" ", content_w - rn)) }
+            if rw < content_w { row.push(std.text.repeat(" ", content_w - rw)) }
         }
         if cols >= 4 { row.push("│") }
         body.push(row)
@@ -845,4 +872,91 @@ test "copy_frame linewise selection over colored content keeps REVERSED on pane 
     // The status carries the selection range (P6b semantics preserved).
     assert lines_out[2].contains("r1-1")
     assert lines_out[2].contains("1L sel")
+}
+
+// ---------------------------------------------------------------------------
+// P6i tests — CJK/emoji display width (herdr's ui/text.rs display_width
+// model: UAX #11 East Asian Width + UTS #51 emoji presentation).
+// ---------------------------------------------------------------------------
+
+test "vis_width counts CJK and emoji as two cells, marks as zero" {
+    assert vis_width("abc") == 3
+    assert vis_width("界") == 2
+    assert vis_width("界界") == 4
+    assert vis_width("a界b") == 4
+    // Emoji: default-emoji-presentation scalars are width 2.
+    assert vis_width("🦀") == 2
+    assert vis_width("⚡") == 2
+    // Combining marks are zero-width; a precomposed char is one cell.
+    assert vis_width("e\u{0301}") == 1
+    assert vis_width("é") == 1
+    // ZWJ sequences render as ONE wide grapheme (UTS #51), not the sum.
+    assert vis_width("👨\u{200d}👩\u{200d}👧") == 2
+    // VS16 widens a text-presentation emoji.
+    assert vis_width("❤\u{fe0f}") == 2
+    // herdr's ui/text.rs test vector: display_width <= max after truncation.
+    assert vis_width("提交 herdr 的反…") <= 16
+    assert vis_width("提交 herdr 的反馈") == 17
+}
+
+test "cell truncates and pads in CELLS (herdr take_prefix_width semantics)" {
+    // ASCII is unchanged from the P2/P3a codepoint path.
+    assert cell("abc", 6, "-") == "abc---"
+    assert cell("abcdefg", 4, "-") == "abcd"
+    // CJK: 界 = 2 cells; pad to width 5 -> 2 + 3 spaces.
+    assert cell("界", 5, " ") == "界   "
+    // Truncation drops the wide char that does not fit (herdr breaks before
+    // it too): 提(2) fits width 3, 交(2) would make 4 > 3.
+    assert cell("提交", 3, "") == "提"
+    assert cell("提交", 4, "") == "提交"
+    // Mixed: "a界b" in width 4 -> a(1)+界(2)=3, b(1) fits -> "a界b" (4 cells).
+    assert cell("a界b", 4, "") == "a界b"
+    assert cell("a界bc", 4, "") == "a界b"
+}
+
+test "copy_frame keeps CJK content rows exactly content_w cells wide" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("CJK:界界 EMO:🦀 END")
+    lines.push("plain ascii row")
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let f = copy_frame(4, 40, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 4
+    // The rows x cols invariant now holds in CELLS (P6i): every row's
+    // visible width is exactly 40 even with CJK/emoji content.
+    let ok = true
+    for l in rows_out {
+        let n = vis_width_rev(l)
+        if n != 40 { ok = false }
+    }
+    assert ok
+    // The CJK row renders whole (no drift): the content survives verbatim.
+    assert strip_rev(rows_out[1]).contains("CJK:界界 EMO:🦀 END")
+}
+
+test "copy_frame truncates an over-wide CJK row in cells" {
+    // 20 CJK chars = 40 cells; content_w = 37 in a 40-col frame (cols-3)
+    // border+gutter) -> the row truncates to 18 界 (36 cells) + 1 pad cell.
+    let long = ""
+    let i: u64 = 0
+    while i < 20 { long.push("界"); i = i + 1 }
+    let lines: Vec<str> = Vec.new()
+    lines.push(long)
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let f = copy_frame(3, 40, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 3
+    let ok = true
+    for l in rows_out {
+        let n = vis_width_rev(l)
+        if n != 40 { ok = false }
+    }
+    assert ok
+    // 18 界 = 36 cells fit; the 19th (cells 36-37) is dropped, then padded
+    // to 37: the row is exactly 40 cells with the borders.
+    let content = strip_rev(rows_out[1])
+    assert content.contains("界界界")
+    // Exactly 18 界 survive (split yields 19 pieces); the row's visible
+    // width is exactly 40 cells (borders included — asserted above).
+    assert content.split("界").len() == 19
 }

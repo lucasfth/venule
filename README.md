@@ -1,12 +1,14 @@
-<div align="center">
+<h1 align="center">venule</h1>
 
-# venule
-
+<p align="center">
 A Blood rewrite of the Herdr terminal client — same wire contract, same TUI, server unchanged.
+</p>
 
-![Blood 0.0.25](https://img.shields.io/badge/blood-0.0.25-cba6f7) ![herdr 0.9.5](https://img.shields.io/badge/herdr-0.9.5-89b4fa) [![Listed on blood.so](https://blood.so/badges/lucasfth--venule.svg)](https://blood.so/project/lucasfth--venule/?utm_source=github&utm_medium=badge)
-
-</div>
+<p align="center">
+<img src="https://img.shields.io/badge/blood-0.0.25-cba6f7" alt="Blood 0.0.25" height="20">
+<img src="https://img.shields.io/badge/herdr-0.9.5-89b4fa" alt="herdr 0.9.5" height="20">
+<a href="https://blood.so/project/lucasfth--venule/?utm_source=github&utm_medium=badge"><img src="https://blood.so/badges/lucasfth--venule.svg" alt="Listed on blood.so" height="20"></a>
+</p>
 
 **Status: all 12 parity rows proven against the live herdr server (2026-12-27).** Phase 0 probes green; P2 client runtime proven (rows 1–5: attach, pane grid, raw mode + quit, resize, navigation — `evidence/`); P3a agent sidebar proven (rows 6–8 — `evidence/sidebar-evidence.md`); P3b proven (rows 9–12: Ctrl+B key tables + config.toml parity, tab rename, omni-style picker). P4 integration proof: ONE end-to-end harness session exercised the full feature surface against the live server and the preservation audit re-verified every evidence pair — `evidence/integration/`. Test suite 23/23 green, `blood lint` clean. **Tag: `v2026.0.0-beta` (applied on the acceptance commit; the visual-acceptance gate closed via delegation — ACCEPTANCE.md; Lucas's own on-screen confirmation remains available as follow-up).**
 

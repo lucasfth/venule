@@ -1,0 +1,24 @@
+┌─ venule · w9:p82 · [10/10] · lucasfreytorreshanson@lucas-ma ─────────────────┐
+│ ➜ config    main ⇕⇡12⇣4                                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ moved w9:p82 -> tab w9:t4E · ctrl+b:commands · [10/10] w9:p82 · 80x24 ──────┘

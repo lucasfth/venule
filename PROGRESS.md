@@ -803,3 +803,70 @@ label space delivers printable/bs/enter/esc); word/paragraph motion
 pane.copy_motion); block selection (herdr has none); the full-history
 search scope (venule searches the ≤1000-line snapshot — herdr searches the
 full retained history server-side).
+
+## P6e status — PANE LAYOUT parity implemented and proven, 2026-12-28
+
+ACCEPTANCE row 13 (pane layout management) is proven against the live
+server. Full details, herdr's binding/param grounding, the run-1 anomaly +
+restoration record and the deferred gaps live in
+`evidence/pane-layout/pane-layout.md` and `DESIGN-p6e-pane-layout.md`.
+
+venule now drives herdr's pane management over the API with herdr's own
+bindings and TUI params (DESIGN-p6e §3):
+
+- `client/api.blood` — typed wrappers `pane_split` (workspace+target+
+  direction right/down + focus:true — actions.rs:1049-1058), `pane_zoom`
+  (mode toggle), `pane_resize` (amount omitted → server default 0.05),
+  `pane_swap` (direction form), `pane_focus_direction`, `pane_move_new_tab`
+  (NewTab destination, focus:true — herdr CLI parity), `pane_close`,
+  `pane_layout_info` (zoomed + rect), priv `pane_focus` (test-only). Param/
+  result shapes grounded in api/schema/panes.rs; the P2 envelope pattern and
+  the `if ... is .Some(x)` / match-next_elem extraction style unchanged.
+- `client/keymaps.blood` — `VenuleAction` gains SplitVertical/
+  SplitHorizontal/Zoom/ResizeMode/SwapPane(dir)/FocusPane(dir)/ClosePane/
+  MovePane. `focus_pane_*` UPGRADED from the P3b 1-D cycle approximation to
+  directional `pane.focus_direction` (herdr parity); the cycle fields keep
+  the documented flat-list approximation. `is_resize_exit_key` scans the
+  effective table for the resize_mode binding's right-hand label (herdr
+  input.rs:1048-1055 exit semantics). pane.move has NO herdr TUI binding
+  (KeybindAction lacks MovePane; CLI-only) → venule binds `prefix+m` IFF the
+  label is free (config-aware extension, DESIGN §3.2).
+- `client/main.blood` — herdr's Resize MODE (input.rs:720-723,
+  1042-1070): while active every key is consumed (the prefix key included;
+  copy state retained across it), h/j/k/l+arrows `pane.resize`, the
+  binding's own label + esc/enter exit. Handlers for split (right/down),
+  zoom (state VERIFIED via a follow-up `pane.layout` call), swap,
+  focus-direction (no fallback cycle — herdr parity), close, move. Every
+  layout change refreshes the pane/workspace snapshots, adjusts the
+  selection, notes the server state, and re-renders.
+
+herdr's bindings (grounding, DESIGN §1): split_vertical `prefix+v` (Lucas
+override `prefix+|`), split_horizontal `prefix+minus` (override `prefix+-`),
+zoom `prefix+z`, resize_mode `prefix+r` (DISABLED in Lucas's config — his
+`reload_config="prefix+r"` collides and herdr's own conflict rule
+keybinds.rs:1099-1108 keeps the user binding), swap `prefix+shift+h/j/k/l`,
+focus `prefix+h/j/k/l`, close `prefix+x`. No TUI move binding exists.
+
+Proof (STEP 3, `evidence/pane-layout/`): one canonical harness run, exit 0,
+against scripted scratch only — split (2 panes in the scratch tab), zoom
+ON/OFF verified via pane.layout, resize 98x65→88x65→78x65, focus-direction
+both ways, swap, move, close, restoration. 36 frames + manifest under
+`evidence/pane-layout/frames/`; pane/tab inventories before/mid/after;
+preservation: 8 panes before/after, identical pane_id sets, focus restored
+to w9:p1Q (scripted pane.focus — the layout ops carry focus:true, herdr
+parity), zero leaks, server never restarted (pid 1672, 48 days). A first
+run had a digit-key scheduling bug (ops hit Lucas's real tab w9:t1); its
+residual deltas (root split ratio 0.5→0.6, a stray typed `9`) were
+restored by scripted `layout.set_split_ratio` + `ctrl+u`, and the run-1
+artifacts are kept as the anomaly record. The proof config is Lucas's live
+config minus the `reload_config` override (so herdr's default resize_mode
+binding survives — the same conflict herdr itself resolves).
+
+`blood test` 52/52 client (50 carried + 2 new: the P6e keymap binding test
++ the pane-layout live lifecycle test) + 16/16 harness. `blood check` ok;
+`blood lint` exit 0 (the pre-existing advice items only); `blood build` ok.
+
+Deferred gaps (DESIGN §5): mouse drag-resize/drag-split; pane.move --tab /
+--new-workspace destinations; layout.set_split_ratio/export/apply and
+pane.neighbor/edges as venule actions; herdr's navigate-mode direct h/j/k/l
+pane focus; the resize-mode exit via a DIRECT resize_mode binding.

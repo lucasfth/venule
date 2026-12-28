@@ -1,0 +1,24 @@
+┌─ venule · w9:p47 · [8/8] · π - config ───────────────────────────────────────┐
+│  Gimle has two config paths: /Users/gimle/config and /Users/gimle/Desktop/cod│
+│  check which one is the real checkout (or whether one is a symlink to the oth│
+│  to find the standalone Volundr checkout used by Loki.                       │
+│                                                                              │
+│  Let me investigate both config paths and look for volundr.                  │
+│                                                                              │
+│  Gimle has two config paths. Let me resolve which is canonical and find Loki'│
+│  Volundr checkout.                                                           │
+│                                                                              │
+│ ╭────────────────────────────────────────────────────────────────────────────│
+│ │ $ ssh gimle 'echo "=== resolve paths ==="; ls -ld ~/config ~/Desktop/code/c│
+│ │ "--- is ~/config a symlink? ---"; readlink ~/config 2>&1; echo "--- Desktop│
+│ │ ---"; ls -la ~/Desktop/code/ 2>&1 | head; echo "=== find standalone volundr│
+│ │ config) ==="; find ~ -maxdepth 4 -name volundr -type d 2>/dev/null | grep -│
+│ │ head; echo "--- volundr inside each config ---"; for d in ~/config ~/Deskto│
+│ │ do echo "[$d/volundr]"; ls -ld "$d/volundr" 2>&1; done' 2>&1 | head -40    │
+│ ├ Running ───────────────────────────────────────────────────────────────────│
+│ │                                                                            │
+│ │ Elapsed 54.0s                                                              │
+│ ╰────────────────────────────────────────────────────────────────────────────│
+│                                                                              │
+│ ╭────────────────────────────────────────────────────────────────────────────│
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [8/8] w9:p47 · 80x24 ┘

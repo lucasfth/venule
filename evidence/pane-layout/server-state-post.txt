@@ -1,0 +1,2 @@
+  PID STARTED                          ELAPSED COMMAND
+ 1672 Tue Nov 10 10:44:26 2026     48-00:19:26 /Users/lucasfreytorreshanson/.local/libexec/herdr-patched server

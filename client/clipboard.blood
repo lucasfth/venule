@@ -1,0 +1,115 @@
+namespace client.clipboard
+
+// ---------------------------------------------------------------------------
+// client.clipboard — P6b copy-mode clipboard (system clipboard write).
+//
+// herdr parity (grounding: DESIGN-p6b-copy-mode.md §1): herdr's copy path
+// ends in crate::selection::write_osc52_bytes (herdr-src src/selection.rs:
+// 355-373) — the platform clipboard tool FIRST (macOS: pbcopy) unless the
+// environment prefers OSC 52 (SSH/WSL), with BEL-terminated OSC 52
+// (`\x1b]52;c;<base64>\x07`, selection.rs:425-427) as the fallback. venule
+// is a local macOS client, so it mirrors that order: pbcopy via
+// std.sys.Process first; the caller writes the OSC 52 sequence to the host
+// terminal when pbcopy fails.
+//
+// This module is process-only (no server): base64 + OSC 52 are pure, and
+// pbcopy spawns the platform tool with the text on stdin.
+// ---------------------------------------------------------------------------
+
+// One alphabet character as a str (the alphabet is pure ASCII).
+priv fn b64_char(alpha: str, idx: u64) -> str {
+    let s = ""
+    let b = alpha.byte(idx)
+    std.text.push_scalar(mut s, b.to_u64().to_u32())
+    s
+}
+
+// Standard base64 (RFC 4648) with "=" padding — the OSC 52 payload encoding.
+pub fn base64_encode(data: [u8]) -> str {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = ""
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        let b0 = data[i].to_u64()
+        let b1 = if i + 1 < n { data[i + 1].to_u64() } else { 0 }
+        let b2 = if i + 2 < n { data[i + 2].to_u64() } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        out.push(b64_char(alpha, (triple >> 18) & 63))
+        out.push(b64_char(alpha, (triple >> 12) & 63))
+        if i + 1 < n { out.push(b64_char(alpha, (triple >> 6) & 63)) }
+        if i + 2 < n { out.push(b64_char(alpha, triple & 63)) }
+        i = i + 3
+    }
+    let rem = n % 3
+    if rem == 1 { out.push("==") }
+    else if rem == 2 { out.push("=") }
+    out
+}
+
+// The OSC 52 clipboard-write escape for the primary selection ("c"), BEL
+// terminated — herdr's exact format (selection.rs:357, test 425-427).
+pub fn osc52_sequence(text: str) -> str {
+    let b64 = base64_encode(std.bytes.of_str(text))
+    let out = "\x1b]52;c;"
+    out.push(b64)
+    out.push("\x07")
+    out
+}
+
+// Write text to the system clipboard via pbcopy (stdin pipe, exit 0 = ok).
+// herdr's local-macOS order: the platform tool first, OSC 52 as the caller's
+// fallback. Fails only on transport errors (IoError); a nonzero exit is
+// reported as false.
+pub fn pbcopy(text: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_stdin(std.sys.command("pbcopy"))?
+    // Linear handle: consume on EVERY path (the std process_tests pattern) —
+    // a failed write aborts the child instead of leaking it.
+    let write_err: Option<std.sys.IoError> = try {
+        {
+            child.write_all(std.bytes.of_str(text))?
+        };
+        Option.None
+    } catch {
+        e => Option.Some(e),
+    };
+    if write_err is Option.Some(value) {
+        child.abort()
+        fail value
+    };
+    let out = child.close()?
+    out.status is .Code { code: 0 }
+}
+
+// --- Fixtures (hermetic: no server, no clipboard daemon) -------------------
+
+test "base64_encode matches the RFC 4648 vectors" {
+    assert base64_encode(std.bytes.of_str("")) == ""
+    assert base64_encode(std.bytes.of_str("f")) == "Zg=="
+    assert base64_encode(std.bytes.of_str("fo")) == "Zm8="
+    assert base64_encode(std.bytes.of_str("foo")) == "Zm9v"
+    assert base64_encode(std.bytes.of_str("foob")) == "Zm9vYg=="
+    assert base64_encode(std.bytes.of_str("fooba")) == "Zm9vYmE="
+    assert base64_encode(std.bytes.of_str("foobar")) == "Zm9vYmFy"
+    // The herdr test vector: "hello" -> aGVsbG8= (selection.rs:426).
+    assert base64_encode(std.bytes.of_str("hello")) == "aGVsbG8="
+}
+
+test "osc52_sequence is the BEL-terminated herdr format" {
+    // Mirrors herdr-src src/selection.rs:425-427.
+    assert osc52_sequence("hello") == "\x1b]52;c;aGVsbG8=\x07"
+    assert osc52_sequence("") == "\x1b]52;c;\x07"
+}
+
+// --- Live pbcopy/pbpaste round trip (needs the platform clipboard) ---------
+
+test "pbcopy round trips through the macOS clipboard" {
+    provide { std.sys.SystemProcess, std.sys.SystemStdio } {
+        let probe = "venule-p6b-clipboard-probe-8451\n"
+        let ok = pbcopy(probe)?
+        assert ok
+        let out = std.sys.Process.run(std.sys.command("pbpaste"))?
+        assert out.stdout == probe
+        std.sys.Stdio.eprintln("pbcopy -> pbpaste round trip ok")
+    }
+}

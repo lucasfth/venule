@@ -51,10 +51,12 @@ namespace client.keymaps
 //   new_tab / close_tab -> tab.create (focus:false — documented
 //   divergence: herdr focuses the new tab; venule keeps Lucas's focus) /
 //   tab.close on the selected pane's tab
-//   everything else in the herdr table (split/resize/zoom/copy_mode/
-//   help/settings/worktrees/...) -> Recognized: reported in the status
-//   line as "no venule action: <field>" (the client is read-only; those
-//   are server-side layout operations).
+//   copy_mode -> the P6b copy view (scrollback navigation + selection +
+//   copy; DESIGN-p6b-copy-mode.md §3). herdr's binding is prefix+[.
+//   everything else in the herdr table (split/resize/zoom/help/settings/
+//   worktrees/...) -> Recognized: reported in the status line as
+//   "no venule action: <field>" (the client is read-only; those are
+//   server-side layout operations).
 //
 // Legacy P2 direct aliases (q, Ctrl+C, n, p, s) remain handled in
 // client.main BEFORE the table lookup (documented there); the table's
@@ -73,6 +75,7 @@ pub enum VenuleAction {
     NewTab
     CloseTab
     ReloadConfig
+    CopyMode // P6b: copy_mode binding -> enter the scrollback copy view
     Recognized { field: str } // in the herdr table, no venule action yet
 }
 
@@ -490,6 +493,7 @@ priv fn action_for_field(field: str, label: str) -> VenuleAction {
     if field == "reload_config" { return .ReloadConfig }
     if field == "new_tab" { return .NewTab }
     if field == "close_tab" { return .CloseTab }
+    if field == "copy_mode" { return .CopyMode } // P6b: enter the copy view
     .Recognized { field: field.clone() }
 }
 
@@ -745,11 +749,8 @@ test "field-to-action mapping covers the venule scope" {
     assert action_for_field("reload_config", "r") == .ReloadConfig
     assert action_for_field("new_tab", "c") == .NewTab
     assert action_for_field("close_tab", "shift+x") == .CloseTab
-    // Server-side layout operations stay Recognized (read-only client).
-    match action_for_field("copy_mode", "[") {
-        .Recognized { field } => assert field == "copy_mode",
-        _ => assert false
-    }
+    // P6b: copy_mode now drives venule's copy view.
+    assert action_for_field("copy_mode", "[") == .CopyMode
     match action_for_field("split_vertical", "|") {
         .Recognized { field } => assert field == "split_vertical",
         _ => assert false
@@ -780,7 +781,7 @@ test "build_table applies canonical config overrides and commands" {
         _ => assert false
     }
     match find_action(table, true, "[") {
-        .Some(.Recognized { field }) => assert field == "copy_mode",
+        .Some(.CopyMode) => { },
         _ => assert false
     }
     // Direct (non-prefix) bindings are parsed but the loop does not activate

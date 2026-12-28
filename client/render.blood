@@ -107,6 +107,313 @@ test "frame is a rows x cols bordered grid" {
 }
 
 // ---------------------------------------------------------------------------
+// P6b copy-mode view — the scrollback navigation frame (DESIGN-p6b-copy-mode.md
+// §3). Same rows x cols bordered invariant as frame(), with:
+//   - top border "venule · COPY · <pane_id>"
+//   - content rows sliced from the snapshot at `top` (the scroll offset)
+//   - the cursor row marked with a "▸" gutter (a codepoint, so it survives
+//     the harness's codepoint-only xterm-model replay)
+//   - the selected range in reverse video (\x1b[7m...\x1b[27m — the real
+//     terminal shows it; the harness vt model is codepoint-only, so the
+//     status line also carries the selection range + count as evidence)
+//   - bottom status "[COPY] rA-B/total · kL sel · <keys>".
+//
+// Selection model (herdr parity): the selection is the ordered anchor ->
+// cursor range (herdr sync_copy_selection, copy_mode.rs:670-696). Linewise
+// (V) selects whole rows; characterwise (v/space) selects (row,col) ->
+// (row,col). Moving the cursor extends the selection — the cursor IS the
+// selection end; there is no separate end state.
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct SelRange {
+    pub active: bool
+    pub linewise: bool
+    pub ar: u64 // ordered first row
+    pub ac: u64 // its column (0 for linewise)
+    pub cr: u64 // ordered last row
+    pub cc: u64 // its column (ignored for linewise)
+}
+
+pub fn codepoint_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n = n + 1 }
+    n
+}
+
+// Order the selection into (ar,ac) <= (cr,cc). Linewise normalizes to whole
+// rows (ac=0; cc unused). Inactive selections yield active=false.
+pub fn order_selection(sel_active: bool, sel_linewise: bool, anchor_row: u64, anchor_col: u64, cursor_row: u64, cursor_col: u64) -> SelRange {
+    if !sel_active {
+        return SelRange { active: false, linewise: sel_linewise, ar: 0, ac: 0, cr: 0, cc: 0 }
+    }
+    let ar = anchor_row
+    let ac = anchor_col
+    let cr = cursor_row
+    let cc = cursor_col
+    if sel_linewise {
+        if ar > cr { let tr = ar; ar = cr; cr = tr }
+        ac = 0
+        cc = 0
+    } else if (cr < ar) || (cr == ar && cc < ac) {
+        let tr = ar; ar = cr; cr = tr
+        let tc = ac; ac = cc; cc = tc
+    }
+    SelRange { active: true, linewise: sel_linewise, ar, ac, cr, cc }
+}
+
+// The copied text: every selected row followed by \n (the documented
+// trailing-newline convention, DESIGN §3). Characterwise spans from
+// (ar,ac) through (cr,cc) inclusive; codepoint-indexed slicing.
+pub fn selection_text(lines: Vec<str>, sel: SelRange) -> str {
+    let out = ""
+    if !sel.active { return out }
+    if sel.linewise {
+        let r = sel.ar
+        while r <= sel.cr {
+            out.push(lines[r])
+            out.push("\n")
+            r = r + 1
+        }
+        return out
+    }
+    if sel.ar == sel.cr {
+        let idx: u64 = 0
+        for c in lines[sel.ar].chars() {
+            if idx >= sel.ac && idx <= sel.cc { std.text.push_scalar(mut out, c) }
+            idx = idx + 1
+        }
+        out.push("\n")
+        return out
+    }
+    // first row: ac..end
+    let idx: u64 = 0
+    for c in lines[sel.ar].chars() {
+        if idx >= sel.ac { std.text.push_scalar(mut out, c) }
+        idx = idx + 1
+    }
+    out.push("\n")
+    let r = sel.ar + 1
+    while r < sel.cr {
+        out.push(lines[r])
+        out.push("\n")
+        r = r + 1
+    }
+    // last row: 0..=cc
+    let idx2: u64 = 0
+    for c in lines[sel.cr].chars() {
+        if idx2 <= sel.cc { std.text.push_scalar(mut out, c) }
+        idx2 = idx2 + 1
+    }
+    out.push("\n")
+    out
+}
+
+// Status counts: (selected lines, selected chars). Linewise reports lines;
+// characterwise reports the codepoint count of the copied text.
+pub fn selection_counts(lines: Vec<str>, sel: SelRange) -> (u64, u64) {
+    if !sel.active { return (0, 0) }
+    let nlines = sel.cr - sel.ar + 1
+    if sel.linewise { return (nlines, 0) }
+    (nlines, codepoint_count(selection_text(lines, sel)) - nlines)
+}
+
+pub struct CopyFrameInput {
+    pub pane_id: str
+    pub lines: Vec<str> // the snapshot
+    pub top: u64 // index of the first visible line
+    pub cursor_row: u64
+    pub cursor_col: u64
+    pub sel_active: bool
+    pub sel_linewise: bool
+    pub sel_anchor_row: u64
+    pub sel_anchor_col: u64
+}
+
+pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let total = input.lines.len()
+    let sel = order_selection(input.sel_active, input.sel_linewise, input.sel_anchor_row, input.sel_anchor_col, input.cursor_row, input.cursor_col)
+    let (nlines, nchars) = selection_counts(input.lines, sel)
+    let sel_desc = if !sel.active {
+        ""
+    } else if sel.linewise {
+        " · r${sel.ar + 1}-${sel.cr + 1} ${nlines}L sel"
+    } else {
+        " · r${sel.ar + 1}-${sel.cr + 1} ${nchars}c sel"
+    }
+    let status = "[COPY] r${input.cursor_row + 1}/${total}${sel_desc} · q:exit esc:back v:vis V:line y:copy"
+    let content_rows = if rows >= 3 { rows - 2 } else { 0 }
+    let inner_w = if cols >= 4 { cols - 2 } else { cols }
+    let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
+    let body: Vec<str> = Vec.new()
+    body.push(border_row("┌", "┐", "venule · COPY · ${input.pane_id}", cols))
+    let i: u64 = 0
+    while i < content_rows {
+        let abs_row = input.top + i
+        let row = ""
+        if cols >= 4 {
+            // The cursor row gets a visible gutter marker (a codepoint, so
+            // it survives the codepoint-only harness replay).
+            row.push(if abs_row == input.cursor_row { "│▸" } else { "│ " })
+        }
+        if abs_row >= input.lines.len() {
+            row.push(std.text.repeat(" ", content_w))
+        } else {
+            let line = input.lines[abs_row]
+            let chars: Vec<u32> = Vec.new()
+            for c: u32 in line.chars() { chars.push(c) }
+            let n_full = chars.len()
+            // This row's highlight range (clamped to the visible width).
+            let rn = if n_full < content_w { n_full } else { content_w }
+            let hs: u64 = 0
+            let he: u64 = 0
+            let has_hl = false
+            if sel.active && abs_row >= sel.ar && abs_row <= sel.cr {
+                has_hl = true
+                if sel.linewise {
+                    hs = 0
+                    he = n_full
+                } else {
+                    hs = if abs_row == sel.ar { sel.ac } else { 0 }
+                    he = if abs_row == sel.cr { sel.cc } else { n_full }
+                    if he > n_full { he = n_full }
+                    if hs > he { hs = he }
+                }
+            }
+            let cursor_here = abs_row == input.cursor_row
+            // Emit the row in reverse-video groups (selection or cursor).
+            let k: u64 = 0
+            while k < rn {
+                let rev = has_hl && k >= hs && k < he
+                if cursor_here && k == input.cursor_col && input.cursor_col < rn { rev = true }
+                let j = k + 1
+                while j < rn {
+                    let rev2 = has_hl && j >= hs && j < he
+                    if cursor_here && j == input.cursor_col && input.cursor_col < rn { rev2 = true }
+                    if rev2 != rev { break }
+                    j = j + 1
+                }
+                if rev { row.push("\x1b[7m") }
+                while k < j { std.text.push_scalar(mut row, chars[k]); k = k + 1 }
+                if rev { row.push("\x1b[27m") }
+            }
+            if rn < content_w { row.push(std.text.repeat(" ", content_w - rn)) }
+        }
+        if cols >= 4 { row.push("│") }
+        body.push(row)
+        i = i + 1
+    }
+    body.push(border_row("└", "┘", status, cols))
+    std.text.join(body, "\r\n")
+}
+
+// Strip the reverse-video escapes (test helper: the rows x cols invariant
+// counts visible codepoints).
+priv fn strip_rev(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == 27 && i + 1 < n && s.byte(i + 1) == 91 && i + 2 < n {
+            let b2 = s.byte(i + 2)
+            if b2 == 55 && i + 3 < n && s.byte(i + 3) == 109 {
+                i = i + 4 // \x1b[7m
+                continue
+            }
+            if b2 == 50 && i + 3 < n && s.byte(i + 3) == 55 && i + 4 < n && s.byte(i + 4) == 109 {
+                i = i + 5 // \x1b[27m
+                continue
+            }
+        }
+        let d = std.text.decode_char(s, i)
+        std.text.push_scalar(mut out, d.c)
+        i = i + d.len
+    }
+    out
+}
+
+test "copy_frame is a rows x cols grid with COPY chrome" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("alpha")
+    lines.push("beta")
+    lines.push("gamma")
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0 }
+    let f = copy_frame(6, 60, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 6
+    let ok = true
+    for l in rows_out {
+        let n = codepoint_count(strip_rev(l))
+        if n != 60 { ok = false }
+    }
+    assert ok
+    assert rows_out[0].starts_with("┌") && rows_out[0].contains("COPY") && rows_out[0].contains("w9:p1")
+    assert rows_out[1].contains("alpha")
+    // The cursor row (beta, col 0) carries the gutter marker; its leading
+    // character is reverse-videoed, so assert the post-cursor text instead.
+    assert rows_out[2].contains("eta")
+    // The cursor row carries the gutter marker.
+    assert rows_out[2].contains("│▸")
+    assert rows_out[5].starts_with("└") && rows_out[5].contains("[COPY]") && rows_out[5].contains("r2/3")
+}
+
+test "copy_frame scrolls to top and marks the linewise selection" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("l1")
+    lines.push("l2")
+    lines.push("l3")
+    lines.push("l4")
+    lines.push("l5")
+    // top=2: only l3..l5 are visible in a 3-row content area.
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0 }
+    let f = copy_frame(5, 40, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 5
+    assert rows_out[1].contains("l3")
+    assert rows_out[2].contains("l4")
+    assert !rows_out[1].contains("l1") && !rows_out[1].contains("l2")
+    // The selection covers l3+l4: reverse video + the status range.
+    assert rows_out[1].contains("\x1b[7m") && rows_out[1].contains("l3")
+    assert rows_out[2].contains("\x1b[7m") && rows_out[2].contains("l4")
+    assert rows_out[4].contains("r3-4") && rows_out[4].contains("2L sel")
+    // The cursor row (l4) is the gutter-marked row.
+    assert rows_out[2].contains("│▸")
+}
+
+test "selection_text slices per the documented convention" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("alpha")
+    lines.push("beta")
+    lines.push("gamma")
+    // Linewise rows 0..1 (anchor above cursor -> ordered).
+    let lw = order_selection(true, true, 1, 0, 0, 0)
+    assert selection_text(lines, lw) == "alpha\nbeta\n"
+    // Characterwise single row, columns 1..3 of "beta" -> "eta".
+    let cw = order_selection(true, false, 1, 1, 1, 3)
+    assert selection_text(lines, cw) == "eta\n"
+    // Characterwise across rows: anchor (0,2) "pha", cursor (2,1) "ga".
+    let mw = order_selection(true, false, 0, 2, 2, 1)
+    assert selection_text(lines, mw) == "pha\nbeta\nga\n"
+    // Inactive: empty.
+    let none = order_selection(false, false, 0, 0, 1, 1)
+    assert selection_text(lines, none) == ""
+    let (nl, _) = selection_counts(lines, lw)
+    assert nl == 2
+    let (_, nc) = selection_counts(lines, cw)
+    assert nc == 3
+}
+
+test "copy_frame degrades on tiny sizes" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("x")
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0 }
+    assert copy_frame(0, 20, input) == ""
+    assert copy_frame(1, 20, input) != ""
+    assert copy_frame(2, 20, input).split("\r\n").len() == 2
+}
+
+// ---------------------------------------------------------------------------
 // picker view (P3b row 12) — the omni-style picker frame. herdr's omni is a
 // server-side overlay; venule renders the picker as a dedicated view:
 // filter prompt on top, pre-formatted item lines (built by client.main:

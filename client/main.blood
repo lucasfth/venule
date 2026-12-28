@@ -107,7 +107,7 @@ priv fn load_cfg(path: str) -> (client.config.ParsedConfig, str, bool) needs { s
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let rc = client.host.HostTerm.term_init()
         if rc != 0 {
             std.sys.Stdio.eprintln("venule: host terminal init failed (rc ${rc}; a tty is required)")
@@ -152,6 +152,19 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let picker_active = false
         let picker_filter = ""
         let picker_sel: u64 = 0
+        // P6b copy-mode state (DESIGN-p6b-copy-mode.md §3): a scrollback
+        // snapshot + the selection being navigated. copy_active gates the
+        // copy-mode key router, which takes precedence over picker/rename/
+        // prefix/passthrough (herdr parity: route_copy_mode_key sees all keys).
+        let copy_active = false
+        let copy_lines: Vec<str> = Vec.new()
+        let copy_top: u64 = 0
+        let copy_cursor: u64 = 0
+        let copy_col: u64 = 0
+        let copy_sel_active = false
+        let copy_sel_linewise = false
+        let copy_sel_anchor_row: u64 = 0
+        let copy_sel_anchor_col: u64 = 0
 
         // Initial render so the view appears immediately.
         render_once(panes, sel, rows, cols, sidebar_mode, groups, "")
@@ -179,6 +192,130 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let keys = key_buf.slice(0, n.to_u64())
                 let labels = client.keymaps.decode_keys(keys)
                 for label in labels {
+                    // --- P6b copy mode: EVERY key is consumed by the copy
+                    // router (herdr parity). Gated by copy_active; it precedes
+                    // the picker/rename/prefix/passthrough branches.
+                    if copy_active {
+                        let content_rows = if rows >= 3 { rows - 2 } else { 1 }
+                        // herdr copy_mode_page_lines (src/copy_mode.rs:33-41):
+                        // full = height-2, half = height/2, minimum 1.
+                        let page_full = if content_rows > 2 { content_rows - 2 } else { 1 }
+                        let page_half = if content_rows / 2 > 0 { content_rows / 2 } else { 1 }
+                        let n_lines = copy_lines.len()
+                        let max_top = if n_lines > content_rows { n_lines - content_rows } else { 0 }
+                        let max_row = if n_lines > 0 { n_lines - 1 } else { 0 }
+                        let cur_len = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
+                        if label == "esc" {
+                            if copy_sel_active {
+                                copy_sel_active = false
+                                note = "selection cleared"
+                                note_ticks = 20
+                            } else {
+                                copy_active = false
+                                note = ""
+                                note_ticks = 0
+                                need_clear = true
+                            }
+                        } else if label == "q" {
+                            copy_active = false
+                            note = ""
+                            note_ticks = 0
+                            need_clear = true
+                        } else if label == "up" || label == "k" {
+                            if copy_cursor > 0 { copy_cursor = copy_cursor - 1 }
+                            if copy_cursor < copy_top { copy_top = copy_cursor }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                            let nl = client.render.codepoint_count(copy_lines[copy_cursor])
+                            if copy_col >= nl { copy_col = if nl > 0 { nl - 1 } else { 0 } }
+                        } else if label == "down" || label == "j" {
+                            if copy_cursor < max_row { copy_cursor = copy_cursor + 1 }
+                            if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
+                            let nl = client.render.codepoint_count(copy_lines[copy_cursor])
+                            if copy_col >= nl { copy_col = if nl > 0 { nl - 1 } else { 0 } }
+                        } else if label == "left" || label == "h" {
+                            if copy_col > 0 { copy_col = copy_col - 1 }
+                        } else if label == "right" || label == "l" {
+                            if copy_col < cur_len { copy_col = copy_col + 1 }
+                        } else if label == "pageup" || label == "ctrl+b" {
+                            copy_top = if copy_top >= page_full { copy_top - page_full } else { 0 }
+                            copy_cursor = if copy_cursor >= page_full { copy_cursor - page_full } else { 0 }
+                        } else if label == "pagedown" || label == "ctrl+f" {
+                            copy_top = if copy_top + page_full < max_top { copy_top + page_full } else { max_top }
+                            copy_cursor = if copy_cursor + page_full < max_row { copy_cursor + page_full } else { max_row }
+                        } else if label == "ctrl+u" {
+                            copy_top = if copy_top >= page_half { copy_top - page_half } else { 0 }
+                            copy_cursor = if copy_cursor >= page_half { copy_cursor - page_half } else { 0 }
+                        } else if label == "ctrl+d" {
+                            copy_top = if copy_top + page_half < max_top { copy_top + page_half } else { max_top }
+                            copy_cursor = if copy_cursor + page_half < max_row { copy_cursor + page_half } else { max_row }
+                        } else if label == "g" {
+                            copy_cursor = 0
+                            copy_top = 0
+                            copy_col = 0
+                        } else if label == "G" {
+                            copy_cursor = max_row
+                            copy_top = max_top
+                            copy_col = 0
+                        } else if label == "home" || label == "0" {
+                            copy_col = 0
+                        } else if label == "end" || label == "$" {
+                            copy_col = if cur_len > 0 { cur_len - 1 } else { 0 }
+                        } else if label == "^" {
+                            let ln = copy_lines[copy_cursor]
+                            let idx: u64 = 0
+                            let fnb: u64 = 0
+                            let found = false
+                            for c: u32 in ln.chars() {
+                                if !found && c != 32 && c != 9 {
+                                    fnb = idx
+                                    found = true
+                                }
+                                idx = idx + 1
+                            }
+                            copy_col = if found { fnb } else { 0 }
+                        } else if label == "v" || label == " " {
+                            copy_sel_active = true
+                            copy_sel_linewise = false
+                            copy_sel_anchor_row = copy_cursor
+                            copy_sel_anchor_col = copy_col
+                        } else if label == "V" {
+                            copy_sel_active = true
+                            copy_sel_linewise = true
+                            copy_sel_anchor_row = copy_cursor
+                            copy_sel_anchor_col = 0
+                        } else if label == "y" || label == "enter" {
+                            // Copy the selection, then exit (herdr y/Enter).
+                            if copy_sel_active {
+                                let sel = client.render.order_selection(true, copy_sel_linewise, copy_sel_anchor_row, copy_sel_anchor_col, copy_cursor, copy_col)
+                                let text = client.render.selection_text(copy_lines, sel)
+                                let (nsl, nsc) = client.render.selection_counts(copy_lines, sel)
+                                let ok = client.clipboard.pbcopy(text) ?? false
+                                if copy_sel_linewise {
+                                    if ok {
+                                        note = "yanked ${nsl} lines"
+                                    } else {
+                                        let _: i64 = client.host.write(client.clipboard.osc52_sequence(text))
+                                        note = "yanked ${nsl} lines (OSC 52)"
+                                    }
+                                } else {
+                                    if ok {
+                                        note = "copied ${nsc} chars"
+                                    } else {
+                                        let _: i64 = client.host.write(client.clipboard.osc52_sequence(text))
+                                        note = "copied ${nsc} chars (OSC 52)"
+                                    }
+                                }
+                                note_ticks = 30
+                            } else {
+                                note = "no selection — v/V to select"
+                                note_ticks = 20
+                            }
+                            copy_active = false
+                            copy_sel_active = false
+                            need_clear = true
+                        }
+                        continue
+                    }
                     // --- picker mode (row 12): type-to-filter pane list ---
                     if picker_active {
                         if label == "esc" {
@@ -297,6 +434,27 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             note = "rename tab: enter commits, esc cancels"
                                             note_ticks = 40
                                         }
+                                        .CopyMode => {
+                                            // P6b: enter copy mode on the selected pane —
+                                            // snapshot the scrollback (source=recent, the
+                                            // server's 1000-line cap), cursor at the live
+                                            // bottom (DESIGN-p6b-copy-mode.md §3).
+                                            let pid = panes[sel].pane_id.clone()
+                                            let text = client.api.pane_read_recent(pid, 1000) ?? ""
+                                            copy_lines = text.lines()
+                                            let content_rows = if rows >= 3 { rows - 2 } else { 1 }
+                                            copy_top = if copy_lines.len() > content_rows { copy_lines.len() - content_rows } else { 0 }
+                                            copy_cursor = if copy_lines.len() > 0 { copy_lines.len() - 1 } else { 0 }
+                                            copy_col = 0
+                                            copy_sel_active = false
+                                            copy_sel_linewise = false
+                                            copy_sel_anchor_row = 0
+                                            copy_sel_anchor_col = 0
+                                            copy_active = true
+                                            note = "copy mode — q:exit esc:back v/V:select y:copy"
+                                            note_ticks = 40
+                                            need_clear = true
+                                        }
                                         .Picker => {
                                             picker_active = true
                                             picker_filter = ""
@@ -409,10 +567,27 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 client.host.write("\x1b[2J")
                 need_clear = false
             }
-            // Picker view (row 12) replaces the grid/sidebar while open;
-            // otherwise the status hint: rename prompt (while typing) >
-            // prefix indicator > transient notes.
-            if picker_active {
+            // P6b copy-mode view replaces the grid/sidebar while active (like
+            // the picker); its status chrome lives inside the frame. Otherwise
+            // the picker view (row 12); otherwise the status hint: rename
+            // prompt (while typing) > prefix indicator > transient notes.
+            if copy_active {
+                let cinput = client.render.CopyFrameInput {
+                    pane_id: panes[sel].pane_id.clone(),
+                    lines: copy_lines.clone(),
+                    top: copy_top,
+                    cursor_row: copy_cursor,
+                    cursor_col: copy_col,
+                    sel_active: copy_sel_active,
+                    sel_linewise: copy_sel_linewise,
+                    sel_anchor_row: copy_sel_anchor_row,
+                    sel_anchor_col: copy_sel_anchor_col
+                }
+                let cout = ""
+                cout.push("\x1b[H")
+                cout.push(client.render.copy_frame(rows, cols, cinput))
+                let _: i64 = client.host.write(cout)
+            } else if picker_active {
                 let matches = picker_matches(panes, picker_filter)
                 if picker_sel >= matches.len() {
                     picker_sel = if matches.len() == 0 { 0 } else { matches.len() - 1 }

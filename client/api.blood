@@ -117,6 +117,35 @@ pub fn pane_read(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.
     read.str_or("text", "")?
 }
 
+// P6b: pane.read source=recent -> the trailing `lines` of scrollback +
+// visible screen (trailing blank rows trimmed; the server caps `lines` at
+// 1000 and defaults to 80 — herdr-src src/app/api_helpers.rs:112-137,
+// ReadSource::Recent). This is how venule's copy mode fetches scrollback;
+// `visible` (above) stays the live-screen read (DESIGN-p6b-copy-mode.md §2).
+pub fn pane_read_recent(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let capped = if lines > 1000 { 1000 } else { if lines < 1 { 1 } else { lines } }
+    let req = "{\"id\":\"venule-read-recent\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"recent\",\"format\":\"text\",\"lines\":${capped},\"strip_ansi\":true}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let read = result.field("read")?
+    read.str_or("text", "")?
+}
+
+test "pane_read_recent fetches scrollback over the live socket" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let pl = pane_list() ?? Vec.new()
+        if pl.len() == 0 { std.sys.Stdio.eprintln("no panes — skipping live recent-read test"); return }
+        let pid = pl[0].pane_id.clone()
+        // A live pane always answers; the text may legitimately be empty.
+        let recent = pane_read_recent(pid, 50) ?? "<fail>"
+        assert recent != "<fail>"
+        std.sys.Stdio.eprintln("pane_read_recent ok for ${pid} (${recent.len()} bytes)")
+    }
+}
+
 pub struct WorkspaceRef {
     pub workspace_id: str
     pub label: str
@@ -302,6 +331,15 @@ pub fn pane_send_keys(pane_id: str, keys: Vec<str>) -> bool needs { std.sys.Unix
     true
 }
 
+// A venule scratch label prefix. The live lifecycle tests create focus:false
+// scratch with "venule-" labels; because they run concurrently, one test's
+// `before` snapshot can capture the other's scratch tab, which is then closed.
+// The preservation (identity) checks exclude venule-* scratch so only the real
+// inventory is asserted (P6b).
+priv fn is_venule_scratch(label: str) -> bool {
+    label.starts_with("venule-")
+}
+
 // --- Live lifecycle test (ACCEPTANCE row 11 API proof; needs the running
 // server — the preservation rule holds: focus:false scratch, renamed,
 // closed, verified gone, counts match before/after).
@@ -329,28 +367,42 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
             if final_tl[t].tab_id == tab_id { still = true }
         }
         assert !still
-        // Preservation, identity-based (P6a: the two live tests may run
-        // concurrently — exact counts can include the other test's scratch
-        // tab, so verify every pre-existing tab/pane id survives instead).
+        // Preservation, identity-based and scratch-aware (P6b): the live
+        // tests run concurrently, so a `before` snapshot can capture the
+        // other test's venule-* scratch tab, which is then closed. Verify
+        // every pre-existing REAL (non-scratch) tab/pane id survives; the
+        // scratch tabs/panes churn by design and are excluded. (A scratch
+        // pane in before_pl implies its scratch tab is in before_tl — the
+        // two snapshots are consecutive — so the tab-id filter is exact.)
         let missing = false
         for b in 0..before_tl.len() {
             let bid = before_tl[b].tab_id.clone()
+            let scratch = is_venule_scratch(before_tl[b].label.clone())
             let present = false
             for f in 0..final_tl.len() {
                 if final_tl[f].tab_id == bid { present = true }
             }
-            if !present { missing = true }
+            if !present && !scratch { missing = true }
         }
         assert !missing
+        let scratch_tids: Vec<str> = Vec.new()
+        for b in 0..before_tl.len() {
+            if is_venule_scratch(before_tl[b].label.clone()) { scratch_tids.push(before_tl[b].tab_id.clone()) }
+        }
         let final_pl = pane_list()?
         let missing_p = false
         for b in 0..before_pl.len() {
             let pid = before_pl[b].pane_id.clone()
+            let ptid = before_pl[b].tab_id.clone()
+            let in_scratch = false
+            for s in 0..scratch_tids.len() {
+                if scratch_tids[s] == ptid { in_scratch = true }
+            }
             let present = false
             for f in 0..final_pl.len() {
                 if final_pl[f].pane_id == pid { present = true }
             }
-            if !present { missing_p = true }
+            if !present && !in_scratch { missing_p = true }
         }
         assert !missing_p
         std.sys.Stdio.eprintln("scratch tab renamed, closed and verified gone")
@@ -471,27 +523,38 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
             if final_tl[t].tab_id == tab_id { still = true }
         }
         assert !still
-        // Preservation, identity-based (concurrent live tests may add a
-        // scratch tab — verify every pre-existing tab/pane id survives).
+        // Preservation, identity-based and scratch-aware (P6b — see the
+        // rename test above): concurrent live tests churn venule-* scratch,
+        // so only the real (non-scratch) inventory is asserted.
         let missing = false
         for b in 0..before_tl.len() {
             let bid = before_tl[b].tab_id.clone()
+            let scratch = is_venule_scratch(before_tl[b].label.clone())
             let present = false
             for f in 0..final_tl.len() {
                 if final_tl[f].tab_id == bid { present = true }
             }
-            if !present { missing = true }
+            if !present && !scratch { missing = true }
         }
         assert !missing
+        let scratch_tids: Vec<str> = Vec.new()
+        for b in 0..before_tl.len() {
+            if is_venule_scratch(before_tl[b].label.clone()) { scratch_tids.push(before_tl[b].tab_id.clone()) }
+        }
         let final_pl = pane_list()?
         let missing_p = false
         for b in 0..before_pl.len() {
             let pid = before_pl[b].pane_id.clone()
+            let ptid = before_pl[b].tab_id.clone()
+            let in_scratch = false
+            for s in 0..scratch_tids.len() {
+                if scratch_tids[s] == ptid { in_scratch = true }
+            }
             let present = false
             for f in 0..final_pl.len() {
                 if final_pl[f].pane_id == pid { present = true }
             }
-            if !present { missing_p = true }
+            if !present && !in_scratch { missing_p = true }
         }
         assert !missing_p
         std.sys.Stdio.eprintln("scratch pane received text+enter, vocabulary gap confirmed, closed and verified gone")

@@ -15,6 +15,11 @@ namespace client.api
 // Ownership note: std.json.Cursor borrows the response buffer, so cursors
 // never cross a function boundary; every public fn owns the full pipeline
 // locally and returns owned str/Vec values.
+//
+// P6a adds the input interface: pane_send_text / pane_send_keys (the
+// pane.send_text / pane.send_keys NDJSON methods) — the param shapes and
+// the live 0.9.5 vocabulary gaps are documented in
+// DESIGN-p6a-input-parity.md §2/§4.
 // ---------------------------------------------------------------------------
 
 pub enum ApiError {
@@ -171,6 +176,19 @@ priv fn json_escape(s: str) -> str {
         else if c == 10 { out.push("\\n") }
         else if c == 13 { out.push("\\r") }
         else if c == 9 { out.push("\\t") }
+        else if c < 32 {
+            // P6a: raw control bytes (e.g. the ESC in the home/end raw-VT
+            // fallback payloads) must be \u00XX-escaped inside JSON strings.
+            let v = c / 16
+            let r = c % 16
+            let h1 = ""
+            let h2 = ""
+            if v < 10 { std.text.push_scalar(mut h1, 48 + v) } else { std.text.push_scalar(mut h1, 87 + v) }
+            if r < 10 { std.text.push_scalar(mut h2, 48 + r) } else { std.text.push_scalar(mut h2, 87 + r) }
+            out.push("\\u00")
+            out.push(h1)
+            out.push(h2)
+        }
         else { std.text.push_scalar(mut out, c) }
     }
     out
@@ -244,6 +262,46 @@ pub fn tab_close(tab_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails 
     true
 }
 
+// --- Pane input (P6a): the NDJSON input interface ---------------------------
+//
+// Param shapes verified against herdr-src src/api/schema/panes.rs:326-345:
+//   PaneSendTextParams { pane_id: String, text: String }
+//   PaneSendKeysParams { pane_id: String, keys: Vec<String> }
+// and the method names at src/api/schema.rs:196-199. send_text writes the
+// text bytes to the pane (bracketed-paste wrapped ONLY when the pane has
+// DECSET 2004 set); send_keys tokens go through herdr's parse_key_combo
+// (src/config/keybinds.rs:1281) — vocabulary and live 0.9.5 gaps in
+// DESIGN-p6a-input-parity.md §2. An out-of-vocabulary token fails the call
+// with invalid_key BEFORE anything is written (herdr-src app/api/panes.rs).
+
+pub fn pane_send_text(pane_id: str, text: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let text_json = json_escape(text)
+    let req = "{\"id\":\"venule-send-text\",\"method\":\"pane.send_text\",\"params\":{\"pane_id\":\"${pane_json}\",\"text\":\"${text_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+pub fn pane_send_keys(pane_id: str, keys: Vec<str>) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let arr = ""
+    for k in 0..keys.len() {
+        if k > 0 { arr.push(",") }
+        arr.push("\"")
+        arr.push(json_escape(keys[k]))
+        arr.push("\"")
+    }
+    let req = "{\"id\":\"venule-send-keys\",\"method\":\"pane.send_keys\",\"params\":{\"pane_id\":\"${pane_json}\",\"keys\":[${arr}]}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
 // --- Live lifecycle test (ACCEPTANCE row 11 API proof; needs the running
 // server — the preservation rule holds: focus:false scratch, renamed,
 // closed, verified gone, counts match before/after).
@@ -251,9 +309,7 @@ pub fn tab_close(tab_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails 
 test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
     provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
         let before_pl = pane_list()?
-        let before_panes = before_pl.len()
         let before_tl = tab_list()?
-        let before_tabs = before_tl.len()
         let created = tab_create("venule-rename-probe", false)?
         let tab_id = created.0.clone()
         std.sys.Stdio.eprintln("scratch tab created: ${tab_id} pane ${created.1}")
@@ -273,9 +329,30 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
             if final_tl[t].tab_id == tab_id { still = true }
         }
         assert !still
-        assert final_tl.len() == before_tabs
+        // Preservation, identity-based (P6a: the two live tests may run
+        // concurrently — exact counts can include the other test's scratch
+        // tab, so verify every pre-existing tab/pane id survives instead).
+        let missing = false
+        for b in 0..before_tl.len() {
+            let bid = before_tl[b].tab_id.clone()
+            let present = false
+            for f in 0..final_tl.len() {
+                if final_tl[f].tab_id == bid { present = true }
+            }
+            if !present { missing = true }
+        }
+        assert !missing
         let final_pl = pane_list()?
-        assert final_pl.len() == before_panes
+        let missing_p = false
+        for b in 0..before_pl.len() {
+            let pid = before_pl[b].pane_id.clone()
+            let present = false
+            for f in 0..final_pl.len() {
+                if final_pl[f].pane_id == pid { present = true }
+            }
+            if !present { missing_p = true }
+        }
+        assert !missing_p
         std.sys.Stdio.eprintln("scratch tab renamed, closed and verified gone")
     }
 }
@@ -334,5 +411,89 @@ test "envelope parsing fixtures: success passes, error fails with code+message" 
         ok_type = result.str_or("type", "")?
         assert ok_type == "tab_list"
         std.sys.Stdio.eprintln("envelope smoke ok")
+    }
+}
+
+// --- P6a: json_escape control bytes + live pane input lifecycle -------------
+
+test "json_escape escapes the P6a raw-VT control bytes" {
+    assert json_escape("\x1b[H") == "\\u001b[H"
+    assert json_escape("\x1b[5~") == "\\u001b[5~"
+    assert json_escape("a\x07b") == "a\\u0007b"
+}
+
+// Live input lifecycle (needs the running server — the preservation rule
+// holds: focus:false scratch, text+enter delivered and verified on screen,
+// the out-of-vocabulary token confirmed rejected, scratch closed, and the
+// pre-existing inventory preserved id-for-id). Mirrors the tab-rename
+// lifecycle test above.
+
+test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, gone" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let before_pl = pane_list()?
+        let before_tl = tab_list()?
+        let created = tab_create("venule-input-probe", false)?
+        let tab_id = created.0.clone()
+        let pane_id = created.1.clone()
+        std.sys.Stdio.eprintln("scratch tab created: ${tab_id} pane ${pane_id}")
+        // Text + Enter: the shell line-buffers and runs it once ready.
+        let sent_t = pane_send_text(pane_id, "echo venule-p6a-input-probe")?
+        assert sent_t
+        let ks: Vec<str> = Vec.new()
+        ks.push("enter")
+        let sent_k = pane_send_keys(pane_id, ks)?
+        assert sent_k
+        // Poll pane.read until the marker is on screen (the herdr-probe
+        // pattern: each call is a fresh connection, so polling is the wait).
+        let hits: u64 = 0
+        for i in 0..300 {
+            let screen = pane_read(pane_id, 30) ?? ""
+            if screen.contains("venule-p6a-input-probe") {
+                std.sys.Stdio.eprintln("marker visible after ${i} poll(s)")
+                hits = 1
+                break
+            }
+        }
+        assert hits == 1
+        // Out-of-vocabulary token: the 0.9.5 send_keys vocabulary rejects
+        // "home" (DESIGN §2) — the call fails with invalid_key before writing.
+        let bad: Vec<str> = Vec.new()
+        bad.push("home")
+        let bad_ok = pane_send_keys(pane_id, bad) ?? false
+        assert !bad_ok
+        // Cleanup: close the scratch tab; the pre-existing inventory must
+        // survive (identity-based — see the rename test above).
+        let closed = tab_close(tab_id)?
+        assert closed
+        let final_tl = tab_list()?
+        let still = false
+        for t in 0..final_tl.len() {
+            if final_tl[t].tab_id == tab_id { still = true }
+        }
+        assert !still
+        // Preservation, identity-based (concurrent live tests may add a
+        // scratch tab — verify every pre-existing tab/pane id survives).
+        let missing = false
+        for b in 0..before_tl.len() {
+            let bid = before_tl[b].tab_id.clone()
+            let present = false
+            for f in 0..final_tl.len() {
+                if final_tl[f].tab_id == bid { present = true }
+            }
+            if !present { missing = true }
+        }
+        assert !missing
+        let final_pl = pane_list()?
+        let missing_p = false
+        for b in 0..before_pl.len() {
+            let pid = before_pl[b].pane_id.clone()
+            let present = false
+            for f in 0..final_pl.len() {
+                if final_pl[f].pane_id == pid { present = true }
+            }
+            if !present { missing_p = true }
+        }
+        assert !missing_p
+        std.sys.Stdio.eprintln("scratch pane received text+enter, vocabulary gap confirmed, closed and verified gone")
     }
 }

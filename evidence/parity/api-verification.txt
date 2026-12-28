@@ -1,0 +1,5 @@
+➜ config    main ⇡12   echo hello-1798450017
+hello-1798450017
+➜ config    main ⇡12   aXbc
+zsh: command not found: aXbc
+➜ config    main ⇡12 ✘

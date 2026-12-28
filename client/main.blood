@@ -25,13 +25,22 @@ namespace client
 // runs the bound command (navigation, tabs, panes, sidebar, detach,
 // reload). Unbound prefix keys report "prefix+<key>: unbound"; recognized
 // herdr fields without a venule action report "no venule action: <field>"
-// (venule is a read-only client — split/resize/zoom/copy_mode are
-// server-side layout operations). prefix+r re-reads the config live.
+// (venule performs no server-side layout operations — split/resize/zoom/
+// copy_mode stay server-side). prefix+r re-reads the config live.
 // prefix+c / prefix+shift+x create/close the selected tab's tab via the
 // API (tab.create focuses:false — documented divergence: herdr focuses the
 // new tab; venule keeps Lucas's focus) and refresh the pane snapshot.
 // rename_tab and the picker bindings land in rows 11/12 (stub notes).
 //
+//
+// P6a (input parity): the loop is no longer view-only. Every key that is not
+// herdr-owned — no active prefix binding, not a direct alias — is forwarded
+// to the SELECTED pane over the NDJSON API: printable text via pane.send_text,
+// special keys via pane.send_keys (client.keymaps.pane_input_for;
+// DESIGN-p6a-input-parity.md). The poll tick is 33ms (~30Hz redraw) so echoes
+// are instant; note TTLs scale to preserve their wall-clock durations. The
+// server focus is never touched — every input call carries an explicit
+// pane_id, so the preservation rule holds structurally.
 // Legacy P2 direct aliases remain (documented): q or Ctrl+C quit, n/p
 // cycle panes, s toggles the sidebar — handled BEFORE the key table, so
 // they work even when config redefines the prefix. The table's direct
@@ -150,6 +159,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
         let need_clear = false
+        // P6a: loop-iteration counter — the note TTL decrements every 3rd
+        // tick to preserve the wall-clock durations of the 100ms era.
+        let tick: u64 = 0
         loop {
             // SIGWINCH -> re-query size; clear+redraw only if it changed.
             if client.host.HostTerm.term_resize_check() != 0 {
@@ -160,8 +172,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     need_clear = true
                 }
             }
-            // Non-blocking key poll; the 100ms timeout doubles as the tick.
-            let n = client.host.HostTerm.term_poll_key(mut key_buf, 100)
+            // Non-blocking key poll; the 33ms timeout doubles as the tick
+            // (P6a: ~30Hz redraw so forwarded echoes are instant).
+            let n = client.host.HostTerm.term_poll_key(mut key_buf, 33)
             if n > 0 {
                 let keys = key_buf.slice(0, n.to_u64())
                 let labels = client.keymaps.decode_keys(keys)
@@ -354,11 +367,41 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         sidebar_mode = if sidebar_mode { false } else { true }
                         need_clear = true
                     }
+                    else {
+                        // --- P6a input pass-through: keys herdr does not own
+                        // go to the SELECTED pane (DESIGN-p6a-input-parity.md
+                        // §4). The server focus is never touched: every call
+                        // carries an explicit pane_id.
+                        let pid = panes[sel].pane_id.clone()
+                        match client.keymaps.pane_input_for(label) {
+                            .Text(t) => {
+                                let ok = client.api.pane_send_text(pid, t) ?? false
+                                if !ok {
+                                    note = "ERR pane.send_text: ${label}"
+                                    note_ticks = 20
+                                }
+                            }
+                            .Keys(ks) => {
+                                let ok = client.api.pane_send_keys(pid, ks) ?? false
+                                if !ok {
+                                    note = "ERR pane.send_keys: ${label}"
+                                    note_ticks = 20
+                                }
+                            }
+                            .None => {
+                                note = "no pane input: ${label}"
+                                note_ticks = 20
+                            }
+                        }
+                    }
                 }
             }
             if quit { break }
-            // Transient note TTL (ticks are 100ms loop iterations).
-            if note_ticks > 0 {
+            // Transient note TTL — P6a: ticks are 33ms loop iterations, so
+            // the decrement runs every 3rd iteration; the wall-clock
+            // durations the 100ms-era values were sized for are preserved.
+            tick = tick + 1
+            if note_ticks > 0 && tick % 3 == 0 {
                 note_ticks = note_ticks - 1
                 if note_ticks == 0 { note = "" }
             }

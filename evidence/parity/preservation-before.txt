@@ -1,0 +1,9 @@
+PANES 8
+w6:p1 w6:t1 
+w6:pB w6:t1 
+w6:pE w6:t1 
+w6:pG w6:t1 
+w9:p1Q w9:t1 FOCUSED
+w9:p42 w9:t1 
+w9:p43 w9:t1 
+w9:p47 w9:t1 

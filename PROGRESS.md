@@ -490,3 +490,78 @@ Pushed SHAs (built on top of the rewritten main; no history rewrite):
 proof), d7e2828 (python removal + docs), c96b074 (.gitattributes).
 Tag/release: v2026.0.0-beta — the supervisor cut the GitHub Release
 (pre-release, arm64 asset) on c96b074.
+
+## P6a status — interactive INPUT parity implemented and proven, 2026-12-29
+
+Mission: venule P6a — interactive INPUT parity. venule VIEWed/navigated/
+managed panes but could not TYPE into them; the real herdr client streams
+pane input as ClientPaneInputEvent over a persistent connection. P6a closes
+the gap over venule's existing per-request NDJSON model (no streaming
+protocol reimplementation, per the task decision).
+
+Design + grounding: `DESIGN-p6a-input-parity.md` (repo root). It records the
+real client's dispatch (`route_key_press`, herdr-src src/client/shell/
+input.rs:610), the wire shapes (ClientPaneInputEvent / ClientKeyCode /
+ClientKeyKind, src/protocol/wire.rs:58-186), the exact NDJSON param shapes
+(PaneSendTextParams {pane_id, text} / PaneSendKeysParams {pane_id, keys},
+src/api/schema/panes.rs:326-345), the send_keys token vocabulary (verified
+live against 0.9.5), and the deferred gaps.
+
+Implementation (3 files, existing behavior preserved):
+
+- `client/keymaps.blood` — `decode_keys` gains the legacy special sequences
+  (home/end/pageup/pagedown/insert/delete, F1-F12, ctrl+misc bytes 28-31 ->
+  concrete labels) mirroring herdr-src src/input/parse.rs; new
+  `pane_input_for(label) -> PaneInput` maps every non-herdr key to
+  `Text` (pane.send_text), `Keys` (pane.send_keys) or `None` (reported).
+- `client/api.blood` — `pane_send_text` / `pane_send_keys` over the existing
+  one-request-per-connection `call()` pattern; `json_escape` now escapes raw
+  control bytes as \u00XX (needed for the raw-VT fallback payloads).
+- `client/main.blood` — the key loop's terminal branch: every key that is not
+  herdr-owned (prefix mode, prefix bindings, legacy q/Ctrl+C/n/p/s aliases)
+  forwards to the SELECTED pane. Poll tick 100ms -> 33ms (~30Hz redraw) for
+  instant echoes; note TTLs decrement every 3rd tick to preserve wall-clock
+  durations. The server focus is never touched (explicit pane_id on every
+  call), so the preservation rule holds structurally.
+
+Dispatch semantics (DESIGN §4): printable single codepoints go via
+pane.send_text; named/special keys in herdr's parse_key_combo vocabulary go
+via pane.send_keys (identity tokens; nul -> ctrl+space); modifier chords
+forward by construction; home/end/pageup/pagedown/insert/delete are NOT in
+the 0.9.5 send_keys vocabulary (live invalid_key) and ride raw xterm VT
+sequences through pane.send_text (DECSET 2004 caveat documented). Unmappable
+labels report "no pane input: <label>" — never silently swallowed.
+
+Proof (STEP 3, `evidence/parity/parity.md`): two Blood PTY harness runs
+against the live server, scripted scratch only (focus:false tab w9:t2B /
+pane w9:p5Z). Run 1 fed `echo hello-1798450017\r` then `abc` + left + left +
+`X` + `\r`: the rendered frame shows the command's OUTPUT and the cursor-
+moved `aXbc` + `zsh: command not found: aXbc` — proving key -> send_text /
+send_keys -> pane PTY -> pane.read -> render for both text and special keys.
+API-level pane.read double-check matches. Run 2 (alias regression): n/p
+cycle and q quit unchanged. Zero client error notes during run 1.
+
+Preservation audit: before/after pane+tab inventories byte-identical — 8
+panes, focus w9:p1Q, 2 tabs, scratch closed and verified gone, zero leaks,
+server never restarted.
+
+Test suite: `blood test` 27/27 (23 carried + 2 new keymap tests: extended
+legacy-special decode + pane_input_for mapping; + 2 new api tests: json_escape
+control bytes + live pane-input lifecycle with the vocabulary-gap probe). The
+two live tests now assert identity-based preservation (every pre-existing
+tab/pane id survives) instead of exact counts — they can run concurrently
+without racing. `blood check` ok; `blood lint` exit 0 (the two documented
+advice items); `blood build` ok. Harness untouched: `blood test` 16/16,
+lint 0 findings.
+
+Deferred gaps (DESIGN §5, documented not implemented): mouse, paste
+(bracketed), composition/IME, graphics, out-of-vocabulary keys over the wire
+(they ride the send_text fallback), modified arrow/function chords (CSI
+parameter decode), kitty-protocol fidelity (Repeat/Release, shifted_codepoint).
+
+Known harness/client size quirk (pre-existing, not a P6a regression): the
+client's startup size query races the harness's post-fork TIOCSWINSZ and the
+macOS slave reports 0x0 until a resize lands (documented quirk #1 in
+evidence/harness-parity/; verified directly). The client rendered at its
+24x80 fallback; the input proof is size-independent. The Python original
+behaved identically (P5 parity was byte-identical at 24x80 defaults).

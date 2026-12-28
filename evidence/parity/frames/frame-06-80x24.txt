@@ -1,0 +1,24 @@
+┌─ venule · w9:p5Z · [9/9] · lucasfreytorreshanson@lucas-ma ───────────────────┐
+│ ➜ config    main ⇡12   echo hello-1798450017                            │
+│ hello-1798450017                                                             │
+│ ➜ config    main ⇡12                                                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ config: 10 keybind overrides from /Users · q:quit n/p · [9/9] w9:p5Z · 80x24┘

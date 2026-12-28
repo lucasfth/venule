@@ -27,7 +27,9 @@ namespace client.keymaps
 //   alt+char:         "alt+[", "alt+8"
 //   ctrl+alt+char:    "ctrl+alt+1"   (ESC + ctrl-byte in the decoder)
 //   named:            "tab", "shift+tab", "esc", "enter", "bs", "up",
-//                     "down", "left", "right"
+//                     "down", "left", "right" — plus the P6a legacy specials:
+//                     "home", "end", "pageup", "pagedown", "insert", "delete",
+//                     "f1".."f12" (herdr-src src/input/parse.rs table)
 // Shift folds into character case ("shift+t" -> "T"; terminals send the
 // uppercase codepoint); shift+tab is the one named shift combination
 // (terminals send ESC [ Z). ctrl+alt+digit chords are best-effort: the
@@ -214,7 +216,13 @@ priv fn base_label(b: u8) -> str {
         std.text.push_scalar(mut s, (96 + b.to_u64()).to_u32())
         return s
     }
-    if b >= 28 && b <= 31 { return "ctrl+misc" } // ctrl+\ ] ^ _
+    // P6a: ctrl+misc bytes decode to their concrete labels (herdr-src
+    // src/input/parse.rs:228-234 maps 28-31 to ctrl+\ ] ^ _), so the
+    // pass-through mapper can forward them as chords.
+    if b == 28 { return "ctrl+\\" }
+    if b == 29 { return "ctrl+]" }
+    if b == 30 { return "ctrl+^" }
+    if b == 31 { return "ctrl+_" }
     if b >= 32 && b <= 126 {
         let s = ""
         std.text.push_scalar(mut s, b.to_u32())
@@ -223,6 +231,131 @@ priv fn base_label(b: u8) -> str {
     let s = ""
     std.text.push_scalar(mut s, b.to_u32())
     s
+}
+
+// P6a: ESC [ <n>~ parameter -> label (mirrors herdr-src src/input/
+// parse.rs:239 parse_legacy_special_sequence). Unknown or modified
+// parameters (e.g. "5;2") stay "csi" — the modified-chord decode is
+// deferred (DESIGN-p6a-input-parity.md §5).
+priv fn csi_tilde_label(param: str) -> str {
+    if param == "1" || param == "7" { return "home" }
+    if param == "2" { return "insert" }
+    if param == "3" { return "delete" }
+    if param == "4" || param == "8" { return "end" }
+    if param == "5" { return "pageup" }
+    if param == "6" { return "pagedown" }
+    if param == "11" { return "f1" }
+    if param == "12" { return "f2" }
+    if param == "13" { return "f3" }
+    if param == "14" { return "f4" }
+    if param == "15" { return "f5" }
+    if param == "17" { return "f6" }
+    if param == "18" { return "f7" }
+    if param == "19" { return "f8" }
+    if param == "20" { return "f9" }
+    if param == "21" { return "f10" }
+    if param == "23" { return "f11" }
+    if param == "24" { return "f12" }
+    "csi"
+}
+
+// --- P6a pane input mapping (label -> herdr NDJSON input) ------------------
+//
+// DESIGN-p6a-input-parity.md §4: client.main routes every non-herdr-owned
+// key here. Printable text goes via pane.send_text; semantic keys via
+// pane.send_keys using herdr's parse_key_combo vocabulary
+// (src/config/keybinds.rs:1281, verified live against 0.9.5). Keys the
+// 0.9.5 vocabulary rejects (delete/home/end/pageup/pagedown/insert — live
+// invalid_key) ride raw xterm normal-mode VT sequences through
+// pane.send_text instead; the DECSET 2004 wrapping caveat is documented.
+
+pub enum PaneInput {
+    Text(str)      // pane.send_text { pane_id, text }
+    Keys(Vec<str>) // pane.send_keys { pane_id, keys }
+    None           // not forwardable — the caller reports it
+}
+
+// True for a herdr parse_key_combo named token usable as a chord
+// right-hand side.
+priv fn herdr_vocab_token(tok: str) -> bool {
+    if tok == "space" || tok == "enter" || tok == "return" || tok == "esc" || tok == "escape" { return true }
+    if tok == "tab" || tok == "backspace" || tok == "bs" || tok == "left" || tok == "right" || tok == "up" || tok == "down" { return true }
+    if tok == "minus" || tok == "comma" || tok == "period" || tok == "slash" || tok == "backslash" || tok == "quote" { return true }
+    if tok == "double_quote" || tok == "double-quote" || tok == "semicolon" || tok == "colon" || tok == "percent" { return true }
+    if tok == "ampersand" || tok == "backtick" || tok == "plus" { return true }
+    false
+}
+
+// True for f<N>, N in 1..=255 (herdr: starts_with('f') + u8 parse).
+priv fn herdr_f_token(tok: str) -> bool {
+    let n = tok.len()
+    if n < 2 || n > 4 { return false }
+    if tok.byte(0) != 102 { return false } // 'f'
+    let k: u64 = 0
+    let i: u64 = 1
+    while i < n {
+        let b = tok.byte(i)
+        if b < 48 || b > 57 { return false }
+        k = k * 10 + (b - 48).to_u64()
+        i = i + 1
+    }
+    k >= 1 && k <= 255
+}
+
+// True for a single codepoint (herdr's single-char token path).
+priv fn single_codepoint(tok: str) -> bool {
+    let count: u64 = 0
+    let n = tok.len()
+    let i: u64 = 0
+    while i < n {
+        if (tok.byte(i) & 192) != 128 { count = count + 1 }
+        i = i + 1
+    }
+    count == 1
+}
+
+// Map a normalized label to its pane input (DESIGN-p6a-input-parity.md §4).
+pub fn pane_input_for(label: str) -> PaneInput {
+    // Printable text: a single codepoint (includes " " and UTF-8).
+    if is_printable(label) { return .Text(label.clone()) }
+    let keys: Vec<str> = Vec.new()
+    // Named keys in the send_keys vocabulary — identity tokens.
+    if label == "enter" || label == "bs" || label == "esc" || label == "tab" || label == "shift+tab"
+        || label == "up" || label == "down" || label == "left" || label == "right" {
+        keys.push(label.clone())
+        return .Keys(keys)
+    }
+    if herdr_f_token(label) {
+        keys.push(label.clone())
+        return .Keys(keys)
+    }
+    if label == "nul" {
+        keys.push("ctrl+space")
+        return .Keys(keys)
+    }
+    // Modifier chords: ctrl+/alt+/ctrl+alt+<vocabulary token or single
+    // codepoint>. venule's chord label space is a subset of
+    // parse_key_combo by construction; anything else is not forwardable.
+    let rhs = ""
+    if label.starts_with("ctrl+alt+") { rhs = label[9..].clone() }
+    else if label.starts_with("ctrl+") { rhs = label[5..].clone() }
+    else if label.starts_with("alt+") { rhs = label[4..].clone() }
+    if !rhs.is_empty() {
+        if herdr_vocab_token(rhs) || single_codepoint(rhs) {
+            keys.push(label.clone())
+            return .Keys(keys)
+        }
+        return .None
+    }
+    // Out-of-vocabulary named keys ride raw xterm normal-mode VT sequences
+    // (documented caveat: DECSET 2004 panes wrap them as a one-key paste).
+    if label == "home" { return .Text("\x1b[H") }
+    if label == "end" { return .Text("\x1b[F") }
+    if label == "pageup" { return .Text("\x1b[5~") }
+    if label == "pagedown" { return .Text("\x1b[6~") }
+    if label == "insert" { return .Text("\x1b[2~") }
+    if label == "delete" { return .Text("\x1b[3~") }
+    .None
 }
 
 // Decode a raw-mode poll buffer into normalized key labels. ESC handling:
@@ -241,12 +374,15 @@ pub fn decode_keys(bytes: Vec<u8>) -> Vec<str> {
             if i + 1 >= n { out.push("esc"); i = i + 1; continue }
             let nx = bytes[i + 1]
             if nx == 91 {
-                // CSI: scan for the final byte (0x40..0x7e).
+                // CSI: scan for the final byte (0x40..0x7e), capturing
+                // parameter bytes (0x30..0x3f) for the P6a special keys.
                 let j = i + 2
                 let final_b: u8 = 0
+                let param: str = ""
                 while j < n {
                     let f = bytes[j]
                     if f >= 64 && f <= 126 { final_b = f; j = j + 1; break }
+                    if f >= 48 && f <= 63 { std.text.push_scalar(mut param, f.to_u32()) }
                     j = j + 1
                 }
                 if final_b == 0 { out.push("alt+["); i = n; continue }
@@ -255,18 +391,32 @@ pub fn decode_keys(bytes: Vec<u8>) -> Vec<str> {
                 else if final_b == 67 { out.push("right") }
                 else if final_b == 68 { out.push("left") }
                 else if final_b == 90 { out.push("shift+tab") }
+                else if final_b == 72 && param.is_empty() { out.push("home") }
+                else if final_b == 70 && param.is_empty() { out.push("end") }
+                else if final_b == 80 && param.is_empty() { out.push("f1") }
+                else if final_b == 81 && param.is_empty() { out.push("f2") }
+                else if final_b == 83 && param.is_empty() { out.push("f4") }
+                else if final_b == 126 { out.push(csi_tilde_label(param)) }
                 else { out.push("csi") }
                 i = j
                 continue
             }
             if nx == 79 {
-                // SS3 (application cursor keys).
+                // SS3 (application cursor keys + P6a specials: herdr-src
+                // src/input/parse.rs maps ESC O P/Q/R/S to F1-F4 and
+                // ESC O H/F to Home/End).
                 if i + 2 >= n { out.push("ss3"); i = i + 2; continue }
                 let f = bytes[i + 2]
                 if f == 65 { out.push("up") }
                 else if f == 66 { out.push("down") }
                 else if f == 67 { out.push("right") }
                 else if f == 68 { out.push("left") }
+                else if f == 80 { out.push("f1") }
+                else if f == 81 { out.push("f2") }
+                else if f == 82 { out.push("f3") }
+                else if f == 83 { out.push("f4") }
+                else if f == 72 { out.push("home") }
+                else if f == 70 { out.push("end") }
                 else { out.push("ss3") }
                 i = i + 3
                 continue
@@ -650,4 +800,83 @@ test "is_printable gates text input to single codepoints" {
     assert is_printable("ctrl+b") == false
     assert is_printable("") == false
     assert is_printable("tab") == false
+}
+
+// --- P6a: extended legacy-special decode + pane input mapping (DESIGN §4) ----
+
+test "decode_keys names the P6a legacy special sequences" {
+    let esc_h: Vec<u8> = Vec.new()
+    esc_h.push(27)
+    esc_h.push(91)
+    esc_h.push(72) // ESC [ H — home
+    let l1 = decode_keys(esc_h)
+    assert l1.len() == 1 && l1[0] == "home"
+    let esc_f: Vec<u8> = Vec.new()
+    esc_f.push(27)
+    esc_f.push(91)
+    esc_f.push(70) // ESC [ F — end
+    let l2 = decode_keys(esc_f)
+    assert l2.len() == 1 && l2[0] == "end"
+    let esc_5t: Vec<u8> = Vec.new()
+    esc_5t.push(27)
+    esc_5t.push(91)
+    esc_5t.push(53)
+    esc_5t.push(126) // ESC [ 5 ~ — pageup
+    let l3 = decode_keys(esc_5t)
+    assert l3.len() == 1 && l3[0] == "pageup"
+    let esc_3t: Vec<u8> = Vec.new()
+    esc_3t.push(27)
+    esc_3t.push(91)
+    esc_3t.push(51)
+    esc_3t.push(126) // ESC [ 3 ~ — delete
+    let l4 = decode_keys(esc_3t)
+    assert l4.len() == 1 && l4[0] == "delete"
+    let ss3_p: Vec<u8> = Vec.new()
+    ss3_p.push(27)
+    ss3_p.push(79)
+    ss3_p.push(80) // ESC O P — F1
+    let l5 = decode_keys(ss3_p)
+    assert l5.len() == 1 && l5[0] == "f1"
+    let esc_15t: Vec<u8> = Vec.new()
+    esc_15t.push(27)
+    esc_15t.push(91)
+    esc_15t.push(49)
+    esc_15t.push(53)
+    esc_15t.push(126) // ESC [ 1 5 ~ — F5
+    let l6 = decode_keys(esc_15t)
+    assert l6.len() == 1 && l6[0] == "f5"
+    let ctrl_bs: Vec<u8> = Vec.new()
+    ctrl_bs.push(28) // ctrl+\\
+    let l7 = decode_keys(ctrl_bs)
+    assert l7.len() == 1 && l7[0] == "ctrl+\\"
+    // Modified chords with CSI parameters keep the pre-P6a decode
+    // (documented misread): ESC [ 1;5A — ctrl+up — still decodes to "up".
+    let esc_15a: Vec<u8> = Vec.new()
+    esc_15a.push(27)
+    esc_15a.push(91)
+    esc_15a.push(49)
+    esc_15a.push(59)
+    esc_15a.push(65)
+    let l8 = decode_keys(esc_15a)
+    assert l8.len() == 1 && l8[0] == "up"
+}
+
+test "pane_input_for maps labels per the P6a dispatch design" {
+    match pane_input_for("a") { .Text(t) => assert t == "a", _ => assert false }
+    match pane_input_for(" ") { .Text(t) => assert t == " ", _ => assert false }
+    match pane_input_for("é") { .Text(t) => assert t == "é", _ => assert false }
+    match pane_input_for("enter") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "enter", _ => assert false }
+    match pane_input_for("bs") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "bs", _ => assert false }
+    match pane_input_for("left") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "left", _ => assert false }
+    match pane_input_for("shift+tab") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "shift+tab", _ => assert false }
+    match pane_input_for("f5") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "f5", _ => assert false }
+    match pane_input_for("nul") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+space", _ => assert false }
+    match pane_input_for("ctrl+j") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+j", _ => assert false }
+    match pane_input_for("alt+[") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "alt+[", _ => assert false }
+    match pane_input_for("ctrl+alt+1") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+alt+1", _ => assert false }
+    match pane_input_for("home") { .Text(t) => assert t == "\x1b[H", _ => assert false }
+    match pane_input_for("pagedown") { .Text(t) => assert t == "\x1b[6~", _ => assert false }
+    match pane_input_for("csi") { .None => { }, _ => assert false }
+    match pane_input_for("ss3") { .None => { }, _ => assert false }
+    match pane_input_for("alt+nul") { .None => { }, _ => assert false }
 }

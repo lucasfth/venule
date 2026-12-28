@@ -923,7 +923,8 @@ pane_id sets, focus preserved, pid 1672 never restarted, zero scratch leaks):
 `blood test` 112/112 client (94 carried -> 106 after item 1 -> 108 after
 UG18 -> 111 after item 3 -> 112 after item 2). `blood check` ok; `blood
 lint` categories identical to baseline (needless_clone advice 15 -> 11, an
-improvement); `blood build` ok. origin/main == main == `161dd61`.
+improvement); `blood build` ok. Implementation head `a15ee18` (the
+design/progress docs sit on top of it; all pushed — origin/main == main).
 
 Residual risk (DESIGN §8): UG7 (outer terminal focus integration) deferred
 — venule never sends ClientShellFocus, so it does not proactively re-claim

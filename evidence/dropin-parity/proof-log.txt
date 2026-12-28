@@ -1,0 +1,90 @@
+=== venule DROP-IN PARITY proof (consolidated) ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+date: 2026-12-28T18:49:19Z
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p12Y server_pid=1716
+  ok   — baseline pane count 8
+  ok   — baseline focus captured
+  ok   — live server pid captured (never restart it)
+
+--- 1a. venule agent navigation + reload + detach (live config) ---
+  ok   — nav session exited 0 (prefix+d detach)
+  ok   — live config.toml loaded (13 frames carry the keybind-overrides note)
+  ok   — next_agent prefix+ctrl+j fires (11 frames: 'focus … (next agent)')
+  ok   — previous_agent prefix+ctrl+k fires (13 frames)
+  ok   — focus_agent prefix+ctrl+alt+2 fires (11 frames: '(agent 2)')
+  ok   — reload_config prefix+r fires (16 frames: 'reload: client ok · server …')
+  focus after nav session: w9:p120 (was w9:p12Y)
+
+--- 1b. venule copy_mode chords (prefix+[ / prefix+alt+[ / prefix+alt+8) ---
+  ok   — copy_mode chord 025b entered+exited copy mode, exit 0
+  ok   — COPY view rendered for chord 025b (13 frames)
+  ok   — copy_mode chord 021b5b entered+exited copy mode, exit 0
+  ok   — COPY view rendered for chord 021b5b (8 frames)
+  ok   — copy_mode chord 021b38 entered+exited copy mode, exit 0
+  ok   — COPY view rendered for chord 021b38 (13 frames)
+
+--- 1c. herdr client reference: same transport chords ---
+  herdr harness exit=0 focus after chords: w9:p120 (was w9:p12Y)
+  ok   — herdr client exited 0 on the same chords
+  ok   — the chords move server focus on real herdr too (semantics parity)
+
+--- 2. split_vertical / split_horizontal (focused tab, then teardown) ---
+  panes after 2 splits: 10 (expected 10 = 8 + 2); new: w9:p132 w9:p133
+  ok   — split session exited 0
+  ok   — prefix+| and prefix+- created the two split panes (8 -> 10)
+  ok   — exactly two new panes appeared (zero strays)
+  panes after teardown: 8 (expected 8)
+  ok   — teardown-B session exited 0
+  ok   — teardown-A session exited 0
+  ok   — both split panes closed (10 -> 8; zero leaks)
+
+--- 3. host-summary sidebar tokens (AUDIT item 3 fix) ---
+  ok   — sidebar session exited 0
+  ok   — $host_load token line renders (5 lines, e.g. '52%  6.4G')
+  ok   — $host_storage token line renders (5 lines, e.g. '58G  80%')
+  ok   — state_icon + workspace row for [1] ecoray (5 lines)
+  ok   — state_icon + workspace row for [2] personal (5 lines)
+  ok   — branch (+ git_status) rows render (10 lines)
+  ok   — herdr reference renders the same $host_load row (2 lines) — structure parity
+  ok   — herdr reference renders [1] ecoray workspace row (1 lines)
+
+--- 4. prefix+g -> herdr-omni command binding (Go To disabled) ---
+  ok   — omni session exited 0
+  ok   — prefix+g resolved via command.invoke (2 frames: 'command invoked (prefix+g)')
+  ok   — the real Herdr Omni popup rendered (46 frames)
+  ok   — built-in picker fallback did NOT fire (goto=[] disables Go To; 0 frames)
+
+--- 5. ui.toast.delivery=system honored ---
+  notification result: {"id":"cli:notification:show","result":{"reason":"shown","shown":true,"type":"notification_show"}}
+  osascript process caught by poller: 1
+  ok   — toast session exited 0
+  ok   — server reported the notification shown
+  ok   — venule fired the OS desktop notification (osascript process observed)
+
+--- 6. theme catppuccin + plugin boundaries ---
+  ok   — catppuccin rgb(205;214;244) present in venule sidebar chrome (29 lines)
+  ok   — catppuccin rgb(108;112;134) present in venule sidebar chrome (699 lines)
+  ok   — catppuccin rgb(30;30;46) present in venule sidebar chrome (957 lines)
+  ok   — catppuccin mantle rgb(24;24;37) present in venule tiled view (75 lines)
+  ok   — herdr chrome carries the same catppuccin rgb(205;214;244) (1 lines)
+  ok   — herdr chrome carries the same catppuccin rgb(108;112;134) (1 lines)
+  ok   — herdr-automatic-rename present in plugins.json (3 match) — server-side policy
+  ok   — server-side title chain renders in venule (70 frames — automatic-rename output is not duplicated client-side)
+
+--- 7. agent sidebar (client.patch feature) present at parity ---
+  ok   — machine header renders (23 lines)
+  ok   — agent rows render (15 lines, product identity)
+  ok   — status labels render (34 lines)
+  Huginn raven (U+EDEA) frames: 9 (P3a gate; glyph rendering is terminal-font dependent)
+
+--- post-run inventory + preservation ---
+  panes=8 focus=w9:p12Y server_pid=1716 leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p12Y -> w9:p12Y)
+  ok   — server never restarted (pid 1716 -> 1716)
+  ok   — zero leaks (no scratch labels in the pane list)
+
+RESULT: PASS — all drop-in parity rows proven against the live server.

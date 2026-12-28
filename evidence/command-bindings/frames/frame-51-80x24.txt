@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mherdr-core, or whether "herdr" is a [0m                                        │
+│  [0;3;38;2;150;160;164;49msingle product with an embedded     [0m                                        │
+│  [0;3;38;2;150;160;164;49mserver. From Lucas's notes:         [0m                                        │
+│  [0;3;38;2;150;160;164;49m"Homebrew binaries and running      [0m                                        │
+│  [0;3;38;2;150;160;164;49mservers were untouched; Gimle       [0m                                        │
+│  [0;3;38;2;150;160;164;49mserver PID 67562 and local PID 4471 [0m                                        │
+│  [0;3;38;2;150;160;164;49mpersisted" — so there's a server    [0m                                        │
+│  [0;3;38;2;150;160;164;49mprocess. "Existing viewing          [0m                                        │
+│  [0;3;38;2;150;160;164;49mclients/worker extensions retain    [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

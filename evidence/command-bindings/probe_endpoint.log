@@ -1,0 +1,120 @@
+baseline panes (8): ['w6:p1', 'w6:pB', 'w6:pE', 'w6:pG', 'w9:p1Q', 'w9:p42', 'w9:p43', 'w9:p47']
+[post-hello] WELCOME v0.9.5 error=null methods=40
+[post-hello] EndpointControl kind=endpoint.agent-completions.v1 data[:120]={"boot_id":"1672-1794303866384237000","revision":1,"completions":{"w9:p1Q":4558,"w9:p42":6555}}
+[post-hello] SNAPSHOT rev=1 commands=[{"command_id": "cmd_1672-1794303866381422000-1_0", "binding_label": "prefix+g", "binding_labels": ["prefix+g"], "action": "Shell", "description": "Open Herdr Omni"}]
+[post-hello] ServerMessage tag=8 len=3 head=080000
+[post-hello] ServerMessage tag=17 len=2 head=1100
+[post-hello] ServerMessage tag=6 len=34 head=06011f6c756361732d6d6163626f6f6b2d70726f3a205b32
+[post-hello] PaneSurface rev=1 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=4 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=9 frame=80x24 panes=8 popup=no
+[post-hello] PaneSurface rev=10 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=13 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=17 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=20 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=25 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=29 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=33 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] PaneSurface rev=36 frame=80x24 panes=8 popup=no
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[post-hello] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+
+plugin pane open rc: 0 {"id":"cli:plugin","result":{"type":"ok"}}
+[after-open] PaneSurface rev=41 frame=80x24 panes=8 popup=no
+[after-open] ServerMessage tag=19 len=71 head=1318313637322d3137393433303338363633383432333730
+[after-open] PaneSurface rev=43 frame=80x24 panes=8 popup=YES
+
+popup terminal_id=term_663af5691b7de11c title='Herdr Omni' size=('percent', 90)/('percent', 90) frame=69x19
+--- POPUP FRAME (omni's own UI) ---
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+--- END ---
+[after-type] PaneSurface rev=44 frame=80x24 panes=8 popup=YES
+--- POPUP FRAME AFTER TextCommit('p4') ---
+p4
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+--- END ---
+cells changed: True
+
+popup.close -> {"id": "p6g-ep2-close", "result": {"type": "ok"}}
+[after-close] ServerMessage tag=8 len=3 head=080100
+[after-close] PaneSurface rev=45 frame=80x24 panes=8 popup=YES
+[after-close] ServerMessage tag=8 len=3 head=080000
+[after-close] PaneSurface rev=46 frame=80x24 panes=8 popup=no
+[after-close] PaneSurface rev=47 frame=80x24 panes=8 popup=no
+[after-close] ServerMessage tag=19 len=110 head=1318313637322d3137393433303338363633383432333730
+[after-close] PaneSurface rev=49 frame=80x24 panes=8 popup=no
+[after-close] ServerMessage tag=19 len=110 head=1318313637322d3137393433303338363633383432333730
+[after-close] PaneSurface rev=51 frame=80x24 panes=8 popup=no
+[after-close] ServerMessage tag=19 len=75 head=1318313637322d3137393433303338363633383432333730
+[after-close] ServerMessage tag=19 len=75 head=1318313637322d3137393433303338363633383432333730
+[after-close] PaneSurface rev=54 frame=80x24 panes=8 popup=no
+[after-close] ServerMessage tag=19 len=110 head=1318313637322d3137393433303338363633383432333730
+[after-close] PaneSurface rev=56 frame=80x24 panes=8 popup=no
+[after-close] ServerMessage tag=19 len=110 head=1318313637322d3137393433303338363633383432333730
+[after-close] ServerMessage tag=19 len=110 head=1318313637322d3137393433303338363633383432333730
+
+final panes (8): ['w6:p1', 'w6:pB', 'w6:pE', 'w6:pG', 'w9:p1Q', 'w9:p42', 'w9:p43', 'w9:p47'] focused=['w9:p1Q']
+baseline == final: True
+snapshot commands (grounding for command.invoke):
+   {"command_id": "cmd_1672-1794303866381422000-1_0", "binding_label": "prefix+g", "binding_labels": ["prefix+g"], "action": "Shell", "description": "Open Herdr Omni"}

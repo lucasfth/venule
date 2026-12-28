@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mAlternative: put the delay inside   [0m                                        │
+│  [0;3;38;2;150;160;164;49mthe scratch command itself:         [0m                                        │
+│  [0;3;38;2;150;160;164;49msend_text "sleep 1; echo            [0m                                        │
+│  [0;3;38;2;150;160;164;49mvenule-scratch-ok\r" — the sleep    [0m                                        │
+│  [0;3;38;2;150;160;164;49mruns inside the pane's shell        [0m                                        │
+│  [0;3;38;2;150;160;164;49m(server-side time), and polling     [0m                                        │
+│  [0;3;38;2;150;160;164;49mreads until the marker appears. But [0m                                        │
+│  [0;3;38;2;150;160;164;49mpolling still needs to outlast      [0m                                        │
+│  [0;3;38;2;150;160;164;49msleep(1) + startup. Same [0m                                                   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

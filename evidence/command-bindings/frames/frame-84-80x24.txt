@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│        [0;3;38;2;150;160;164;49mloop — Blood's syntax         [0m                                        │
+│        [0;3;38;2;150;160;164;49munknown!! Hmm. [0;38;2;166;227;161;49mwhile[0;3;38;2;150;160;164;49m + mut    [0m                                        │
+│        [0;3;38;2;150;160;164;49mcounter — while syntax also   [0m                                        │
+│        [0;3;38;2;150;160;164;49munknown. Ugh — Blood is       [0m                                        │
+│        [0;3;38;2;150;160;164;49mpre-alpha; I don't            [0m                                        │
+│        [0;3;38;2;150;160;164;49mconfidently know the loop     [0m                                        │
+│        [0;3;38;2;150;160;164;49msyntax. Check: [0;38;2;166;227;161;49mblood guide    [0m                                        │
+│        [0;38;2;166;227;161;49mlanguage | grep -A8 -iE       [0m                                        │
+│        [0;38;2;166;227;161;49m'loop|while|for'[0;3;38;2;150;160;164;49m — need this  [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ┘

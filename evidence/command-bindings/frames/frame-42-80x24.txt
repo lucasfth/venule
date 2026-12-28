@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mthen move the tag + create the      [0m                                        │
+│  [0;3;38;2;150;160;164;49mrelease on the confirmed final tip. [0m                                        │
+│  [0;3;38;2;150;160;164;49mBut the user is asking now and      [0m                                        │
+│  [0;3;38;2;150;160;164;49mexpects an answer/action.[0m                                                   │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mActually — I can answer the         [0m                                        │
+│  [0;3;38;2;150;160;164;49mquestion now AND take action. The   [0m                                        │
+│  [0;3;38;2;150;160;164;49mthree P5 commits are pushed. Even   [0m                                        │
+│  [0;3;38;2;150;160;164;49mif the worker does final            [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ command invoked (prefix+g) · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ────────┘

@@ -1,0 +1,44 @@
+BASELINE panes (8):
+   {"pane_id": "w6:p1", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pG", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pB", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pE", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w9:p1Q", "focused": true, "label": "terminal", "agent": "pi"}
+   {"pane_id": "w9:p42", "focused": false, "label": null, "agent": "pi"}
+   {"pane_id": "w9:p43", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w9:p47", "focused": false, "label": null, "agent": "pi"}
+focused: ['w9:p1Q']
+
+command.invoke(bogus id) -> {"id": "p6g-inv", "error": {"code": "command_not_found", "message": "custom command manifest is stale; reload configuration"}}
+
+herdr plugin pane open rc: 0
+stdout: {"id":"cli:plugin","result":{"type":"ok"}}
+stderr: 
+
+AFTER OPEN pane.list (8):
+   {"pane_id": "w6:p1", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pG", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pB", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pE", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w9:p1Q", "focused": true, "label": "terminal", "agent": "pi"}
+   {"pane_id": "w9:p42", "focused": false, "label": null, "agent": "pi"}
+   {"pane_id": "w9:p43", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w9:p47", "focused": false, "label": null, "agent": "pi"}
+new pane ids vs baseline: []
+
+session.snapshot: workspaces=0 tabs=0 panes=0 layouts=0 agents=0
+snapshot pane ids: []
+snapshot has 'commands' key: False
+
+popup.close -> {"id": "p6g-close", "result": {"type": "ok"}}
+
+FINAL panes (8):
+   {"pane_id": "w6:p1", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pG", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pB", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w6:pE", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w9:p1Q", "focused": true, "label": "terminal", "agent": "pi"}
+   {"pane_id": "w9:p42", "focused": false, "label": null, "agent": "pi"}
+   {"pane_id": "w9:p43", "focused": false, "label": null, "agent": null}
+   {"pane_id": "w9:p47", "focused": false, "label": null, "agent": "pi"}
+baseline == final: True

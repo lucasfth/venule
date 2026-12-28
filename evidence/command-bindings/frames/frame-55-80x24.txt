@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mis. From the vault notes:           [0m                                        │
+│  [0;3;38;2;150;160;164;49m"configs/herdr/client.patch" and    [0m                                        │
+│  [0;3;38;2;150;160;164;49m"client-build.env" — there's a      [0m                                        │
+│  [0;3;38;2;150;160;164;49mclient-build.env in his config      [0m                                        │
+│  [0;3;38;2;150;160;164;49mrepo! Let me read that to see how   [0m                                        │
+│  [0;3;38;2;150;160;164;49mhe builds the client — that'll tell [0m                                        │
+│  [0;3;38;2;150;160;164;49mme the source repo and language.[0m                                            │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mActually, that's a good idea: read  [0m                                        │
+│  [0;38;2;166;227;161;49mconfigs/herdr/client-build.env[0;3;38;2;150;160;164;49m and  [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

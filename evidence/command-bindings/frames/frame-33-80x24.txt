@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mevidence files? Let me check:       [0m                                        │
+│  [0;3;38;2;150;160;164;49mtracked files: txt 76, json 14,     [0m                                        │
+│  [0;3;38;2;150;160;164;49mblood 14, md 8, log 8, raw 6, py 2, [0m                                        │
+│  [0;3;38;2;150;160;164;49mc 2. Python is only 2 files. Hmm,   [0m                                        │
+│  [0;3;38;2;150;160;164;49mbut maybe the user glanced at the   [0m                                        │
+│  [0;3;38;2;150;160;164;49mGitHub UI and saw [0;38;2;166;227;161;49m.py[0;3;38;2;150;160;164;49m files. Or     [0m                                        │
+│  [0;3;38;2;150;160;164;49mmaybe he means the entire repo has  [0m                                        │
+│  [0;3;38;2;150;160;164;49mtoo much Python in general.[0m                                                 │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mActual[0m                                                                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ┘

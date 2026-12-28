@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mmethod enum), not parameter structs [0m                                        │
+│  [0;3;38;2;150;160;164;49mnamed SendTextParams. Let me        [0m                                        │
+│  [0;3;38;2;150;160;164;49mreconsider what the API's           [0m                                        │
+│  [0;3;38;2;150;160;164;49msend_text/send_keys accept.[0m                                                 │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mActually — the API methods are      [0m                                        │
+│  [0;3;38;2;150;160;164;49mprobably defined as an enum         [0m                                        │
+│  [0;3;38;2;150;160;164;49m(Method::SendText,                  [0m                                        │
+│  [0;3;38;2;150;160;164;49mMethod::SendKeys), and the          [0m                                        │
+│  [0;3;38;2;150;160;164;49mparameters are defined somewhere    [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

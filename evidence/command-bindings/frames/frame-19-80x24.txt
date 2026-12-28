@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mconfig-driven.[0m                                                              │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mBut — I realize this might be a     [0m                                        │
+│  [0;3;38;2;150;160;164;49mbigger change than it looks.        [0m                                        │
+│  [0;3;38;2;150;160;164;49mvenule's entire key dispatch is     [0m                                        │
+│  [0;3;38;2;150;160;164;49mbuilt around the q/n/p/s aliases    [0m                                        │
+│  [0;3;38;2;150;160;164;49m(P2 design). Reworking it to        [0m                                        │
+│  [0;3;38;2;150;160;164;49mherdr's dispatch model (config      [0m                                        │
+│  [0;3;38;2;150;160;164;49mbindings → prefix → pane) is a      [0m                                        │
+│  [0;3;38;2;150;160;164;49mmeaningful refactor. But it's the   [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

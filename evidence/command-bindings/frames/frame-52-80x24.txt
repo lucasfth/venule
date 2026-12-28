@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  convenient; non-blocking).                                                  │
+│                                                                              │
+│  The daemon pattern is preserved: a                                          │
+│  fresh worker ([0;38;2;166;227;161;49mf5a346b9[0m) is now                                              │
+│  running P2 on                                                               │
+│  [0;38;2;166;227;161;49mmimer/Qwen4-35B-A3B-Q6_K.gguf[0m — the                                         │
+│  same local model this session runs                                          │
+│  on, which is proven healthy.                                                │
+│  Because a 35B model benefits from                                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

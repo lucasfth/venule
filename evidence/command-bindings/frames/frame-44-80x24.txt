@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  tabs/sidebar/keymaps/copy-mode/conf                                         │
+│  ig.toml/plugins + client.patch                                              │
+│  agent-sidebar features                                                      │
+│  [0;38;2;118;129;134;49m└─ [0m☐ venule P4: proof run against                                           │
+│  live herdr server, published +                                              │
+│  tagged, report receipts to Lucas                                            │
+│                                                                              │
+│ [0;38;2;118;129;134;49m╭───────────────────────────────────╮[0m                                        │
+│ [0;38;2;118;129;134;48;2;17;17;27m│ [0;1;38;2;222;224;225;48;2;17;17;27msubagent[0;39;48;2;17;17;27m [0;38;2;137;220;235;48;2;17;17;27mtask[0;39;48;2;17;17;27m [0;38;2;205;154;34;48;2;17;17;27m[async][0;39;48;2;17;17;27m            [0;38;2;118;129;134;48;2;17;17;27m │[0m                                        │
+│ [0;38;2;118;129;134;49m├ Output ────────────────────────[0m                                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ command invoked (prefix+g) · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ────────┘

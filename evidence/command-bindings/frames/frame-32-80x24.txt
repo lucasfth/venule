@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│         [0;3;38;2;150;160;164;49mtouches (scope signal).[0m                                              │
+│      [0;38;2;167;152;215;49m3. [0;3;38;2;150;160;164;49mSynthesize: verdict + gates  [0m                                        │
+│         [0;3;38;2;150;160;164;49m+ plan + ask the one         [0m                                        │
+│         [0;3;38;2;150;160;164;49mdecision if needed.[0m                                                  │
+│                                                                              │
+│     [0;3;38;2;150;160;164;49mLet me also recall what I know   [0m                                        │
+│     [0;3;38;2;150;160;164;49mabout Blood from search:         [0m                                        │
+│     [0;3;38;2;150;160;164;49manomalyco/blood —                [0m                                        │
+│     [0;3;38;2;150;160;164;49m"general-purpose programming     [0m                                        │
+│     [0;3;38;2;150;160;164;49mlanguage. Compiles to nat[0m                                                │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ┘

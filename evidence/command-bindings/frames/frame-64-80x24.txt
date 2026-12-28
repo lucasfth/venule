@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mdefault-allowed. Include 2 static   [0m                                        │
+│  [0;3;38;2;150;160;164;49mshields badges (Blood 0.0.25, herdr [0m                                        │
+│  [0;3;38;2;150;160;164;49m0.9.5/protocol 22) — real tech, no  [0m                                        │
+│  [0;3;38;2;150;160;164;49mstatus implications. License:       [0m                                        │
+│  [0;3;38;2;150;160;164;49mundecided — skip.[0m                                                           │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mARCHITECTURE.md content — tight:[0m                                            │
+│                                                                              │
+│  [0;38;2;157;165;169;49m```markdown[0m                                                                 │
+│    [0;38;2;222;224;225;49m# venule architecture[0m                                                     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

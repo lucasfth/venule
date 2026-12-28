@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│    [0;3;38;2;150;160;164;49mthe worker ~1 hour. Doable by me  [0m                                        │
+│    [0;3;38;2;150;160;164;49mbut context-heavy.[0m                                                        │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mBetter: new worker with             [0m                                        │
+│  [0;3;38;2;150;160;164;49mclaude-sonnet. If that fails too →  [0m                                        │
+│  [0;3;38;2;150;160;164;49mparent does it.[0m                                                             │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mAlso — should I check whether the   [0m                                        │
+│  [0;3;38;2;150;160;164;49mgpt-6-luna route has recovered      [0m                                        │
+│  [0;3;38;2;150;160;164;49mbefore switching? A quick resume    [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

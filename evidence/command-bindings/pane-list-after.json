@@ -1,0 +1,195 @@
+{
+  "id": "p6g-post",
+  "result": {
+    "type": "pane_list",
+    "panes": [
+      {
+        "pane_id": "w6:p1",
+        "terminal_id": "term_65fe8ec915183a",
+        "workspace_id": "w6",
+        "tab_id": "w6:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/work/home",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/work/home",
+        "terminal_title": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home",
+        "terminal_title_stripped": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home",
+        "agent_status": "unknown",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 0,
+          "viewport_rows": 31
+        },
+        "revision": 38809
+      },
+      {
+        "pane_id": "w6:pG",
+        "terminal_id": "term_6612b279695275b",
+        "workspace_id": "w6",
+        "tab_id": "w6:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/work/home",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/work/home",
+        "terminal_title": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home",
+        "terminal_title_stripped": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home",
+        "agent_status": "unknown",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 0,
+          "viewport_rows": 30
+        },
+        "revision": 1956
+      },
+      {
+        "pane_id": "w6:pB",
+        "terminal_id": "term_65fea641e1a1315",
+        "workspace_id": "w6",
+        "tab_id": "w6:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/work/vera",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/work/vera",
+        "terminal_title": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/vera",
+        "terminal_title_stripped": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/vera",
+        "agent_status": "unknown",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 33,
+          "viewport_rows": 31
+        },
+        "revision": 10304
+      },
+      {
+        "pane_id": "w6:pE",
+        "terminal_id": "term_660612d9df43757",
+        "workspace_id": "w6",
+        "tab_id": "w6:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/work/home",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/work/home",
+        "terminal_title": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home",
+        "terminal_title_stripped": "lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home",
+        "agent_status": "unknown",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 0,
+          "viewport_rows": 30
+        },
+        "revision": 37372
+      },
+      {
+        "pane_id": "w9:p1Q",
+        "terminal_id": "term_65fe8ec9180abe",
+        "workspace_id": "w9",
+        "tab_id": "w9:t1",
+        "focused": true,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/code/config",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/code/config",
+        "label": "terminal",
+        "agent": "pi",
+        "title": "no i am only interested in the herdr tui and maybe rewritten in blood",
+        "terminal_title": "\u03c0 - no i am only interested in the herdr tui and maybe rewritten in blood - config",
+        "terminal_title_stripped": "\u03c0 - no i am only interested in the herdr tui and maybe rewritten in blood - config",
+        "display_agent": "huginn",
+        "agent_status": "idle",
+        "state_labels": {
+          "done": "\u23f3 1 subagent (task) \u00b7 venule P6g command bindings",
+          "working": "\u23f3 1 subagent (task) \u00b7 venule P6g command bindings",
+          "idle": "\u23f3 1 subagent (task) \u00b7 venule P6g command bindings"
+        },
+        "tokens": {
+          "agent_profile": "huginn",
+          "summary": "\u23f3 1 subagent (task) \u00b7 venule P6g command bindings",
+          "title-suffix": "\u23f31"
+        },
+        "agent_session": {
+          "source": "herdr:pi",
+          "agent": "pi",
+          "kind": "path",
+          "value": "/var/folders/jy/jby57l3d2q708vg51sp9h8hc0000gn/T/huginn-pi-sdk-BvCEVH/sessions/2026-12-04T09-49-55-458Z_01a24075-db81-7257-9923-7598336acdff.jsonl"
+        },
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 21147,
+          "viewport_rows": 31
+        },
+        "revision": 45534
+      },
+      {
+        "pane_id": "w9:p42",
+        "terminal_id": "term_6626ddbf95dd061",
+        "workspace_id": "w9",
+        "tab_id": "w9:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/code/config",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/code/config",
+        "agent": "pi",
+        "title": "remove nook from config and ensure all packages are updated to newest versions a",
+        "terminal_title": "\u03c0 - remove nook from config and ensure all packages are updated to newest versions also can we use bloodnix instead (https:\u2026 - config",
+        "terminal_title_stripped": "\u03c0 - remove nook from config and ensure all packages are updated to newest versions also can we use bloodnix instead (https:\u2026 - config",
+        "display_agent": "huginn",
+        "agent_status": "idle",
+        "tokens": {
+          "agent_profile": "huginn"
+        },
+        "agent_session": {
+          "source": "herdr:pi",
+          "agent": "pi",
+          "kind": "path",
+          "value": "/Users/lucasfreytorreshanson/.local/share/huginn-pi/agent/sessions/--Users-lucasfreytorreshanson-Desktop-code-config--/2026-12-26T12-26-12-099Z_01a2b250-d701-7468-a602-97de39124434.jsonl"
+        },
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 11265,
+          "viewport_rows": 30
+        },
+        "revision": 22867
+      },
+      {
+        "pane_id": "w9:p43",
+        "terminal_id": "term_6626ddc46a64a62",
+        "workspace_id": "w9",
+        "tab_id": "w9:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/code/situated-technology-3026018",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/code/situated-technology-3026018",
+        "terminal_title": "lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technology-3026018",
+        "terminal_title_stripped": "lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technology-3026018",
+        "agent_status": "unknown",
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 0,
+          "viewport_rows": 31
+        },
+        "revision": 22957
+      },
+      {
+        "pane_id": "w9:p47",
+        "terminal_id": "term_662bfe95bb02367",
+        "workspace_id": "w9",
+        "tab_id": "w9:t1",
+        "focused": false,
+        "cwd": "/Users/lucasfreytorreshanson/Desktop/code/config",
+        "foreground_cwd": "/Users/lucasfreytorreshanson/Desktop/code/config",
+        "agent": "pi",
+        "terminal_title": "\u03c0 - config",
+        "terminal_title_stripped": "\u03c0 - config",
+        "display_agent": "huginn",
+        "agent_status": "working",
+        "tokens": {
+          "agent_profile": "huginn"
+        },
+        "agent_session": {
+          "source": "herdr:pi",
+          "agent": "pi",
+          "kind": "path",
+          "value": "/Users/lucasfreytorreshanson/.local/share/huginn-pi/agent/sessions/--Users-lucasfreytorreshanson-Desktop-code-config--/2026-12-28T10-01-31-518Z_01a2bc19-1a7d-72ea-8806-6ec736418fd6.jsonl"
+        },
+        "scroll": {
+          "offset_from_bottom": 0,
+          "max_offset_from_bottom": 959,
+          "viewport_rows": 30
+        },
+        "revision": 4147
+      }
+    ]
+  }
+}

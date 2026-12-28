@@ -5,3 +5,4 @@ client/client
 client/term_check
 harness/pty_harness
 harness/render_capture
+__pycache__/

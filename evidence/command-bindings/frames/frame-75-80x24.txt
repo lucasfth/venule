@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;38;2;167;152;215;49m2. [0;1;3;38;2;150;160;164;49mclient/[0;3;38;2;150;160;164;49m: All claimed files exist [0m                                        │
+│     [0;3;38;2;150;160;164;49m(api.blood, host_term.c,         [0m                                        │
+│     [0;3;38;2;150;160;164;49mhost.blood, render.blood,        [0m                                        │
+│     [0;3;38;2;150;160;164;49mmain.blood, package.blood,       [0m                                        │
+│     [0;3;38;2;150;160;164;49mterm_check.blood) + built        [0m                                        │
+│     [0;3;38;2;150;160;164;49mbinaries.[0m                                                                │
+│  [0;38;2;167;152;215;49m3. [0;1;3;38;2;150;160;164;49mEvidence[0;3;38;2;150;160;164;49m: All claimed files      [0m                                        │
+│     [0;3;38;2;150;160;164;49mexist (frames 01-05, manifest,   [0m                                        │
+│     [0;3;38;2;150;160;164;49mattach-session.log, pane-list    [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

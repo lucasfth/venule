@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mActually — I realize I should       [0m                                        │
+│  [0;3;38;2;150;160;164;49mdouble-check: will rebuilding dirty [0m                                        │
+│  [0;3;38;2;150;160;164;49mthe git tree (if client/client is   [0m                                        │
+│  [0;3;38;2;150;160;164;49mtracked)? Let me check [0;38;2;166;227;161;49mgit ls-files [0m                                        │
+│  [0;38;2;166;227;161;49mclient/client[0;3;38;2;150;160;164;49m. If it returns the    [0m                                        │
+│  [0;3;38;2;150;160;164;49mpath → tracked. If error →          [0m                                        │
+│  [0;3;38;2;150;160;164;49muntracked. And [0;38;2;166;227;161;49mgit check-ignore[0;3;38;2;150;160;164;49m →   [0m                                        │
+│  [0;3;38;2;150;160;164;49mignored or not. Let me include      [0m                                        │
+│  [0;3;38;2;150;160;164;49mthose.[0m                                                                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

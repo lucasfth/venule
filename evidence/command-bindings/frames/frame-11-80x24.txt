@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mmight push more. Hmm. The worker    [0m                                        │
+│  [0;3;38;2;150;160;164;49mpushed c96b074 as its last          [0m                                        │
+│  [0;3;38;2;150;160;164;49mdeliverable (gitattributes). The    [0m                                        │
+│  [0;3;38;2;150;160;164;49moutput tail shows it's now polling  [0m                                        │
+│  [0;3;38;2;150;160;164;49mthe languages API (waiting for      [0m                                        │
+│  [0;3;38;2;150;160;164;49mlinguist re-analysis). So the       [0m                                        │
+│  [0;3;38;2;150;160;164;49mworker is essentially done with     [0m                                        │
+│  [0;3;38;2;150;160;164;49mcommits and is verifying the        [0m                                        │
+│  [0;3;38;2;150;160;164;49mlanguage bar. So c96b074 is very    [0m                                        │
+│  [0;3;38;2;150;160;164;49mlikely the final commit. Good — I   [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

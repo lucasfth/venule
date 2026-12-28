@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mmight be the same thing or a        [0m                                        │
+│  [0;3;38;2;150;160;164;49mrelated directory.[0m                                                          │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mSo "blood-core" by Walkercito is    [0m                                        │
+│  [0;3;38;2;150;160;164;49mprobably a tool written in the      [0m                                        │
+│  [0;3;38;2;150;160;164;49mBlood language that "keeps          [0m                                        │
+│  [0;3;38;2;150;160;164;49mterminals and coding agents alive   [0m                                        │
+│  [0;3;38;2;150;160;164;49mbehind a small API" — similar in    [0m                                        │
+│  [0;3;38;2;150;160;164;49mconcept to herdr-core (the [0;38;2;166;227;161;49mhc[0;3;38;2;150;160;164;49m       [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mlet me check. The search results    [0m                                        │
+│  [0;3;38;2;150;160;164;49mfrom earlier had a mention of       [0m                                        │
+│  [0;3;38;2;150;160;164;49m"blood.tools/projects/category/ai-a [0m                                        │
+│  [0;3;38;2;150;160;164;49mnd-coding-agents". The site in the  [0m                                        │
+│  [0;3;38;2;150;160;164;49mscreenshot is "BloodBuilds", which  [0m                                        │
+│  [0;3;38;2;150;160;164;49mmight be bloodbuilds.com or         [0m                                        │
+│  [0;3;38;2;150;160;164;49msomething similar.[0m                                                          │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mLet me search for blood-core        [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ┘

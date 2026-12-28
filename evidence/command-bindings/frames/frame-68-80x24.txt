@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│    [0;3;38;2;150;160;164;49mcommitter).[0m                                                               │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mOne blemish: the root commit      [0m                                        │
+│    [0;38;2;166;227;161;49m6b820bb "Initial commit"[0;3;38;2;150;160;164;49m —        [0m                                        │
+│    [0;3;38;2;150;160;164;49mcreated via the GitHub API when   [0m                                        │
+│    [0;3;38;2;150;160;164;49mthe repo was created (committer   [0m                                        │
+│    [0;3;38;2;150;160;164;49m"GitHub [0;3;4;38;2;150;160;164;49mnoreply@github.com[0;3;38;2;150;160;164;49m",      [0m                                        │
+│    [0;3;38;2;150;160;164;49mauthor is the GitHub noreply      [0m                                        │
+│    [0;3;38;2;150;160;164;49memail address), just a 2-line     [0m                                        │
+│    [0;3;38;2;150;160;164;49mREADME.md, and the message is a   [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

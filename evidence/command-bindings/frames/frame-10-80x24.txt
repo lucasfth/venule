@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49m…oh. Oh wait. I get it. [0;1;3;38;2;150;160;164;49mThe first   [0m                                        │
+│  [0;1;3;38;2;150;160;164;49mharness's [0;1;38;2;166;227;161;49mselect[0;1;3;38;2;150;160;164;49m loop didn't start  [0m                                        │
+│  [0;1;3;38;2;150;160;164;49mreading until t=2.5. The probe's    [0m                                        │
+│  [0;1;3;38;2;150;160;164;49mpoll loop: fd 0 POLLIN — nobody…    [0m                                        │
+│  [0;1;3;38;2;150;160;164;49mno, the probe doesn't care whether  [0m                                        │
+│  [0;1;3;38;2;150;160;164;49mthe harness reads; it reads fd 0    [0m                                        │
+│  [0;1;3;38;2;150;160;164;49mitself.[0m                                                                     │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mRight — the answer might be         [0m                                        │
+│  [0;3;38;2;150;160;164;49manti-climacti[0m                                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

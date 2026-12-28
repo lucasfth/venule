@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;38;2;126;136;142;49mcompacting 1 pending turn[0m                                                   │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mAll verified:[0m                                                               │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mHEAD = main = origin/main =       [0m                                        │
+│    [0;3;38;2;150;160;164;49m223ce5b (final commit, clean).[0m                                            │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mTag v2026.0.0-beta moved to       [0m                                        │
+│    [0;3;38;2;150;160;164;49m223ce5b (tag object 685493c →     [0m                                        │
+│    [0;3;38;2;150;160;164;49mcommit 223ce5b). ✓[0m                                                        │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mRelease's target_commitish =      [0m                                        │
+│    [0;3;38;2;150;160;164;49m"main" — mea[0m                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ┘

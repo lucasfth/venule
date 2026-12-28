@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│     [0;3;38;2;150;160;164;49mherdr config).[0m                                                           │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mNow let's report to Lucas:[0m                                                  │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mP6c verified and closed.[0m                                                  │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mWhat changed: q/n/p/s now get     [0m                                        │
+│    [0;3;38;2;150;160;164;49mtyped into the pane. venule's     [0m                                        │
+│    [0;3;38;2;150;160;164;49mcommands are prefix-scoped. Quit  [0m                                        │
+│    [0;3;38;2;150;160;164;49mis prefix+d (his config's detach  [0m                                        │
+│    [0;3;38;2;150;160;164;49mbinding).[0m                                                                 │
+│  [0;38;2;167;152;215;49m- [0m                                                                          │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

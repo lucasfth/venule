@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mup the multi-phase mission.[0m                                                 │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mLet me reconsider the language bar  [0m                                        │
+│  [0;3;38;2;150;160;164;49msituation once more. It's been      [0m                                        │
+│  [0;3;38;2;150;160;164;49mabout 15 minutes since the push,    [0m                                        │
+│  [0;3;38;2;150;160;164;49mstill stale. I should be honest:    [0m                                        │
+│  [0;3;38;2;150;160;164;49mit's pending, and I'm not going to  [0m                                        │
+│  [0;3;38;2;150;160;164;49mkeep polling. Either Lucas confirms [0m                                        │
+│  [0;3;38;2;150;160;164;49mit, or I can check on the next      [0m                                        │
+│  [0;3;38;2;150;160;164;49minteraction. Actually — I [0m                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

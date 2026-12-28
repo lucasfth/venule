@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│     [0;3;38;2;150;160;164;49mif you want it public).[0m                                                  │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mSub-agent brief — let me finalize   [0m                                        │
+│  [0;3;38;2;150;160;164;49mit. Key elements:[0m                                                           │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mMission: venule P0 — install      [0m                                        │
+│    [0;3;38;2;150;160;164;49mBlood, run Probe A                [0m                                        │
+│    [0;3;38;2;150;160;164;49m(PTY/raw-mode/grid-rendering on   [0m                                        │
+│    [0;3;38;2;150;160;164;49mmacOS) and Probe B (herdr API     [0m                                        │
+│    [0;3;38;2;150;160;164;49mclient: list panes, create +      [0m                                        │
+│    [0;3;38;2;150;160;164;49mattach + render + k[0m                                                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

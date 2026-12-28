@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mkeeps terminals and coding agents   [0m                                        │
+│  [0;3;38;2;150;160;164;49malive behind a small API — i.e., a  [0m                                        │
+│  [0;3;38;2;150;160;164;49mclone of herdr-core written in      [0m                                        │
+│  [0;3;38;2;150;160;164;49mBlood.[0m                                                                      │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mActually, wait. Is herdr itself     [0m                                        │
+│  [0;3;38;2;150;160;164;49mwritten in Blood? Hmm. The          [0m                                        │
+│  [0;3;38;2;150;160;164;49mherdr.dev/core page doesn't say.    [0m                                        │
+│  [0;3;38;2;150;160;164;49mLucas's config notes mention        [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

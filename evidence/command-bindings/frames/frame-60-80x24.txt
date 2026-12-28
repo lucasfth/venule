@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│     [0;3;38;2;150;160;164;49m(claude-sonnet) — async; if      [0m                                        │
+│     [0;3;38;2;150;160;164;49mlaunch itself succeeds, the 503  [0m                                        │
+│     [0;3;38;2;150;160;164;49mwill come as a failure           [0m                                        │
+│     [0;3;38;2;150;160;164;49mnotification later... launch is  [0m                                        │
+│     [0;3;38;2;150;160;164;49mfire-and-forget; failure         [0m                                        │
+│     [0;3;38;2;150;160;164;49mnotification wakes me. Hmm — if  [0m                                        │
+│     [0;3;38;2;150;160;164;49mI launch and end turn, the       [0m                                        │
+│     [0;3;38;2;150;160;164;49mnotification comes → I report.   [0m                                        │
+│     [0;3;38;2;150;160;164;49mThat works: launch P2 worker     [0m                                        │
+│     [0;3;38;2;150;160;164;49masync now; it eithe[0m                                                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

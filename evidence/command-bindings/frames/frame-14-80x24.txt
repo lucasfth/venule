@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mSo: the history is essentially      [0m                                        │
+│  [0;3;38;2;150;160;164;49mclean, with one cosmetic flaw on    [0m                                        │
+│  [0;3;38;2;150;160;164;49mthe root commit. Options:[0m                                                   │
+│  [0;38;2;167;152;215;49m1. [0;3;38;2;150;160;164;49mLeave it as is (harmless; the    [0m                                        │
+│     [0;3;38;2;150;160;164;49mroot commit identity is common   [0m                                        │
+│     [0;3;38;2;150;160;164;49mfor API-created repos).[0m                                                  │
+│  [0;38;2;167;152;215;49m2. [0;3;38;2;150;160;164;49mRewrite the root commit to       [0m                                        │
+│     [0;3;38;2;150;160;164;49mnormalize the identity + message [0m                                        │
+│     [0;3;38;2;150;160;164;49m(e.g., [0;38;2;166;227;161;49mchore: initial repository [0m                                        │
+│     [0;38;2;166;227;161;49mscaffold[0;3;38;2;150;160;164;49m or [0m                                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mimmediately. The difference: in the [0m                                        │
+│  [0;3;38;2;150;160;164;49mfirst run, the harness didn't read… [0m                                        │
+│  [0;3;38;2;150;160;164;49mno.[0m                                                                         │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mRight — the actual difference       [0m                                        │
+│  [0;3;38;2;150;160;164;49mbetween runs: the first run sent    [0m                                        │
+│  [0;3;38;2;150;160;164;49mSIGWINCH via os.kill, and           [0m                                        │
+│  [0;3;38;2;150;160;164;49mTIOCSWINSZ… both runs did. The      [0m                                        │
+│  [0;3;38;2;150;160;164;49mfirst run's zsh: orphan 51392 is    [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ command invoked (prefix+g) · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ────────┘

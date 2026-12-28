@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;38;2;205;154;34;49m(providers=claude,                  [0m                                        │
+│  [0;38;2;205;154;34;49mmodel=claude-haiku-5-5; last        [0m                                        │
+│  [0;38;2;205;154;34;49mupstream error: rate_limit_error:   [0m                                        │
+│  [0;38;2;205;154;34;49mThis request would exceed your      [0m                                        │
+│  [0;38;2;205;154;34;49maccount's rate limit. Please try    [0m                                        │
+│  [0;38;2;205;154;34;49magain later.); check Claude         [0m                                        │
+│  [0;38;2;205;154;34;49mauth/key session and cooldown state [0m                                        │
+│  [0;38;2;205;154;34;49mvia                                 [0m                                        │
+│  [0;38;2;205;154;34;49m/v0/management/auth-files","type":" [0m                                        │
+│  [0;38;2;205;154;34;49mserver_error","code":"internal_serv [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

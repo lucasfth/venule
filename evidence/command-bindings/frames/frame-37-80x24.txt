@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49m(REQ escaping is correct, recv_upto [0m                                        │
+│  [0;3;38;2;150;160;164;49mn=5564 is immediate) are recorded.  [0m                                        │
+│  [0;3;38;2;150;160;164;49mDelete.[0m                                                                     │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mCommit strategy — one commit or     [0m                                        │
+│  [0;3;38;2;150;160;164;49mtwo? The worker's brief said commit [0m                                        │
+│  [0;3;38;2;150;160;164;49m+ push everything. Two logical      [0m                                        │
+│  [0;3;38;2;150;160;164;49mcommits:[0m                                                                    │
+│  [0;38;2;167;152;215;49m1. [0;3;38;2;150;160;164;49m"feat(probes): phase 0 evidence  [0m                                        │
+│     [0;3;38;2;150;160;164;49m— PTY shim + full herdr          [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ PREFIX ctrl+b — next key = command · ctrl+b:commands · [5/8] w9:p1Q · 80x24 ┘

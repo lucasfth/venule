@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mdirect bindings → prefix → pane     [0m                                        │
+│  [0;3;38;2;150;160;164;49minput. And the hardcoded q/n/p/s    [0m                                        │
+│  [0;3;38;2;150;160;164;49maliases should be removed (or made  [0m                                        │
+│  [0;3;38;2;150;160;164;49mconfig-driven), so they get typed   [0m                                        │
+│  [0;3;38;2;150;160;164;49minto the pane by default.[0m                                                   │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mBut — this is a behavior change.    [0m                                        │
+│  [0;3;38;2;150;160;164;49mvenule's convenient aliases         [0m                                        │
+│  [0;3;38;2;150;160;164;49m(q=quit, n/p=cycle, s=sidebar)      [0m                                        │
+│  [0;3;38;2;150;160;164;49mwould no longer fire o[0m                                                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

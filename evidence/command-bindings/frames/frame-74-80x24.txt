@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│    [0;3;38;2;150;160;164;49mspaces = signed self-hosted       [0m                                        │
+│    [0;3;38;2;150;160;164;49mmembership with no cloud login).  [0m                                        │
+│    [0;3;38;2;150;160;164;49mIf you like the herdr-core model, [0m                                        │
+│    [0;3;38;2;150;160;164;49mthe official [0;38;2;166;227;161;49mhc[0;3;38;2;150;160;164;49m already supports  [0m                                        │
+│    [0;3;38;2;150;160;164;49mmacOS — that's the sensible path, [0m                                        │
+│    [0;3;38;2;150;160;164;49mnot the Blood rewrite.[0m                                                    │
+│  [0;38;2;167;152;215;49m- [0;3;38;2;150;160;164;49mWorth watching for headless agent [0m                                        │
+│    [0;3;38;2;150;160;164;49mruntimes on Linux machines        [0m                                        │
+│    [0;3;38;2;150;160;164;49m(Freyr/Mimer/VPS) — the "agents   [0m                                        │
+│    [0;3;38;2;150;160;164;49mrun agents" + spa[0m                                                         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

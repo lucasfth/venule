@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mstack with blood-core's runtime.    [0m                                        │
+│  [0;3;38;2;150;160;164;49mWhat he's interested in is:[0m                                                 │
+│  [0;38;2;167;152;215;49m1. [0;3;38;2;150;160;164;49mThe [0;1;3;38;2;150;160;164;49mHerdr TUI[0;3;38;2;150;160;164;49m itself (the        [0m                                        │
+│     [0;3;38;2;150;160;164;49minteractive client — the thing   [0m                                        │
+│     [0;3;38;2;150;160;164;49mwith the Agents sidebar, panes,  [0m                                        │
+│     [0;3;38;2;150;160;164;49mkeyboard navigation)[0m                                                     │
+│  [0;38;2;167;152;215;49m2. [0;3;38;2;150;160;164;49mAnd the possibility that the TUI [0m                                        │
+│     [0;3;38;2;150;160;164;49mgets [0;1;3;38;2;150;160;164;49mrewritten in Blood[0;3;38;2;150;160;164;49m.[0m                                                 │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mKey facts I've now confirmed:[0m                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│     [0;3;38;2;150;160;164;49mtraceback shows the BrokenPipe   [0m                                        │
+│     [0;3;38;2;150;160;164;49mon the sendall of a later call   [0m                                        │
+│     [0;3;38;2;150;160;164;49m(line 32), meaning the           [0m                                        │
+│     [0;3;38;2;150;160;164;49mtab.create's sendall+recv        [0m                                        │
+│     [0;3;38;2;150;160;164;49mcompleted (with EOF → empty).    [0m                                        │
+│     [0;3;38;2;150;160;164;49mHmm — so: request 1 (pane.list)  [0m                                        │
+│     [0;3;38;2;150;160;164;49m→ response OK. Request 2         [0m                                        │
+│     [0;3;38;2;150;160;164;49m(tab.create) → sendall OK, recv  [0m                                        │
+│     [0;3;38;2;150;160;164;49m→ EOF (server closed the         [0m                                        │
+│     [0;3;38;2;150;160;164;49mconnection without/in the middle[0m                                         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

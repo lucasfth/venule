@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/8] · π - no i am only interested in ───────────────────┐
+│  [0;3;38;2;150;160;164;49mdeployed version. Actually — what   [0m                                        │
+│  [0;3;38;2;150;160;164;49mmatters is the deployed/live one    [0m                                        │
+│  [0;3;38;2;150;160;164;49m(what venule reads). Let me check   [0m                                        │
+│  [0;3;38;2;150;160;164;49m~/.config/herdr/config.toml.[0m                                                │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mHmm — but actually, venule reads    [0m                                        │
+│  [0;3;38;2;150;160;164;49mthe config via config.blood (which  [0m                                        │
+│  [0;3;38;2;150;160;164;49mparses config.toml). Which          [0m                                        │
+│  [0;3;38;2;150;160;164;49mconfig.toml does venule read?       [0m                                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

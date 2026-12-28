@@ -81,6 +81,36 @@ pub fn pbcopy(text: str) -> bool needs { std.sys.Process } fails { std.sys.IoErr
     out.status is .Code { code: 0 }
 }
 
+// P6i item 5: desktop notification via osascript (herdr's
+// ToastDelivery::System -> platform/macos.rs show_desktop_notification).
+// The AppleScript is passed on stdin (osascript reads stdin when no -e
+// source is given). Returns true on exit 0.
+pub fn osascript_notify(title: str, body: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let te = escape_applescript(title)
+    let be = escape_applescript(body)
+    let script = "display notification \"${be}\" with title \"${te}\""
+    let child = std.sys.spawn_stdin(std.sys.command("osascript"))?
+    let write_err: Option<std.sys.IoError> = try { { child.write_all(std.bytes.of_str(script))? }; Option.None } catch { e => Option.Some(e) }
+    if write_err is Option.Some(value) {
+        child.abort()
+        fail value
+    };
+    let out = child.close()?
+    out.status is .Code { code: 0 }
+}
+
+// Escape a codepoint string for an AppleScript double-quoted literal
+// (backslash and double-quote). Codepoint-wise, so UTF-8 is preserved.
+priv fn escape_applescript(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else { std.text.push_scalar(mut out, c) }
+    }
+    out
+}
+
 // --- Fixtures (hermetic: no server, no clipboard daemon) -------------------
 
 test "base64_encode matches the RFC 4648 vectors" {

@@ -279,6 +279,57 @@ pub fn confirm_frame(rows: u64, cols: u64, message: str, hint: str) -> str {
     std.text.join(body, "\r\n")
 }
 
+// --- P6i item 5: notification card (herdr render_notification_card) ---------
+
+pub struct NotifCard {
+    pub lines: Vec<str>
+    pub width: u64
+    pub height: u64
+}
+
+// A bordered toast card: "● title" (dot colored per kind, title bold) plus an
+// optional body line (2-space indent). herdr geometry (notifications.rs:
+// 107-176): width = max(title_w, body_w) + 6 (clamped to cols), height 3 (no
+// body) / 4 (body). herdr's palette is approximated with basic SGR (documented;
+// matches copy_frame's approach): border/body dim, dot red (NeedsAttention) /
+// blue (Finished) / cyan (UpdateInstalled, Custom), title bold.
+pub fn notification_card(title: str, body: str, kind: u64, cols: u64) -> NotifCard {
+    let tw = client.render.vis_width(title)
+    let bw = client.render.vis_width(body)
+    let base = if tw > bw { tw } else { bw }
+    let width = if base + 6 < cols { base + 6 } else { cols }
+    let inner = if width >= 2 { width - 2 } else { 0 }
+    let height = if body.is_empty() { 3 } else { 4 }
+    let dot = if kind == 0 { "\x1b[31m" } else if kind == 1 { "\x1b[34m" } else { "\x1b[36m" }
+    let dash = if inner >= 1 { std.text.repeat("─", inner) } else { "" }
+    let lines: Vec<str> = Vec.new()
+    lines.push("\x1b[2m┌${dash}┐\x1b[0m")
+    let tvis = 2 + tw
+    let tpad = if inner > tvis { inner - tvis } else { 0 }
+    let tpad_str = std.text.repeat(" ", tpad)
+    lines.push("\x1b[2m│\x1b[0m${dot}●\x1b[0m \x1b[1m${title}\x1b[0m${tpad_str}\x1b[2m│\x1b[0m")
+    if !body.is_empty() {
+        let bvis = 2 + bw
+        let bpad = if inner > bvis { inner - bvis } else { 0 }
+        let bpad_str = std.text.repeat(" ", bpad)
+        lines.push("\x1b[2m│\x1b[0m  \x1b[2m${body}\x1b[0m${bpad_str}\x1b[2m│\x1b[0m")
+    }
+    lines.push("\x1b[2m└${dash}┘\x1b[0m")
+    NotifCard { lines, width, height }
+}
+
+// Toast anchor position (herdr ToastHerdrPosition: 0 TopLeft, 1 TopRight,
+// 2 BottomLeft, 3 BottomRight default). A 1-cell margin from the anchored
+// edges; returns the card's top-left (x, y).
+pub fn notification_position(rows: u64, cols: u64, position: u64, card: NotifCard) -> (u64, u64) {
+    let m: u64 = 1
+    let right = position == 1 || position == 3
+    let bottom = position == 2 || position == 3
+    let x = if right && cols > card.width + m { cols - card.width - m } else { m }
+    let y = if bottom && rows > card.height + m { rows - card.height - m } else { m }
+    (x, y)
+}
+
 // ---------------------------------------------------------------------------
 // tests
 // ---------------------------------------------------------------------------
@@ -370,4 +421,44 @@ test "settings_frame renders sections + the confirm dialog" {
     assert cf.contains("close workspace [2] personal?")
     assert cf.contains("┌")
     assert cf.contains("└")
+}
+
+test "notification_card renders a bordered card with title and body" {
+    // herdr geometry: width = max(title_w, body_w) + 6; height 4 with a body.
+    let card = notification_card("Alert", "Something happened", 0, 80)
+    assert card.width == 24 // max(5, 18) + 6
+    assert card.height == 4
+    assert card.lines.len() == 4
+    assert card.lines[0].contains("┌")
+    assert card.lines[1].contains("●")
+    assert card.lines[1].contains("Alert")
+    assert card.lines[2].contains("Something happened")
+    assert card.lines[3].contains("└")
+}
+
+test "notification_card without a body is 3 rows" {
+    let card = notification_card("Done", "", 1, 80)
+    assert card.width == 10 // max(4, 0) + 6
+    assert card.height == 3
+    assert card.lines.len() == 3
+    assert card.lines[1].contains("Done")
+}
+
+test "notification_card clamps width to cols" {
+    // a title wider than cols clamps the card to cols.
+    let card = notification_card("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", "", 3, 20)
+    assert card.width == 20
+}
+
+test "notification_position anchors the card with a 1-cell margin" {
+    let card = notification_card("T", "", 3, 80) // width 7, height 3
+    assert card.width == 7
+    // BottomRight (default): x = cols - width - 1, y = rows - height - 1.
+    let (x, y) = notification_position(40, 100, 3, card)
+    assert x == 92
+    assert y == 36
+    // TopLeft: the margin corner.
+    let (x2, y2) = notification_position(40, 100, 0, card)
+    assert x2 == 1
+    assert y2 == 1
 }

@@ -328,6 +328,23 @@ pub struct SnapshotWorkspace {
 
 // Persistent endpoint session. rx holds partial-frame leftovers between
 // drains; main.blood owns the fd (from_raw/close_quiet linear pattern).
+// P6i item 5: a queued SemanticNotification (wire tag 14, wire.rs:1367).
+// kind: 0 NeedsAttention, 1 Finished, 2 UpdateInstalled, 3 Custom.
+// position: 0 TopLeft, 1 TopRight, 2 BottomLeft, 3 BottomRight (herdr
+// default). ticks: display duration in 33ms ticks (herdr
+// notification_duration: 8/5/3/5 seconds -> 240/150/90/150).
+pub struct Notif {
+    pub kind: u64
+    pub title: str
+    pub body: str
+    pub position: u64
+    pub ticks: u64
+}
+
+pub fn empty_notif() -> Notif {
+    Notif { kind: 0, title: "", body: "", position: 3, ticks: 0 }
+}
+
 pub struct Session {
     pub rx: std.bytes.Bytes
     pub snapshot: Snapshot
@@ -339,6 +356,17 @@ pub struct Session {
     // P7: the latest server-rendered tiled surface (the desktop view's
     // content source — DESIGN-p7). Updated on every PaneSurface push.
     pub surface: SurfaceState
+    // P6i item 5: agent notifications (SemanticNotification, wire tag 14).
+    // notif_current is the visible toast (empty title = none); notif_queue
+    // holds pending notifications (max 8, oldest evicted — herdr
+    // notification_policy.rs MAX_QUEUED_NOTIFICATIONS). toast_delivery is
+    // synced from main.blood's settings_toast each tick; "off" drops a
+    // notification at arrival (herdr's delivery gate).
+    pub notif_current: Notif
+    pub notif_queue: Vec<Notif>
+    pub notif_ticks: u64
+    pub notif_fired: bool
+    pub toast_delivery: str
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -384,7 +412,12 @@ pub fn new_session() -> Session {
         snapshot: empty_snapshot(),
         popup: empty_popup(),
         popup_closed: false,
-        surface: empty_surface()
+        surface: empty_surface(),
+        notif_current: empty_notif(),
+        notif_queue: Vec.new(),
+        notif_ticks: 0,
+        notif_fired: false,
+        toast_delivery: "system"
     }
 }
 
@@ -887,6 +920,38 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
     } else if tag == 13 {
         // PaneSurface — decode up to the popup field.
         decode_pane_surface(mut c, mut s)
+    } else if tag == 14 {
+        // P6i item 5: SemanticNotification { kind, title, body?, sound?,
+        // agent?, workspace_id?, tab_id?, pane_id?, position? } (wire.rs:1367).
+        // "off" delivery drops the notification at arrival (herdr's
+        // notification_policy delivery gate). Option fields are 1-byte tags;
+        // sound/agent/workspace_id/tab_id/pane_id are not rendered by venule's
+        // card (it shows kind/title/body/position only), so they are decoded
+        // and discarded. kind/position enum tags are width-classed ints.
+        let kind: u64 = cur_int(mut c)
+        let title: str = cur_str(mut c)
+        let body: str = if cur_flag(mut c) { cur_str(mut c) } else { "" }
+        if cur_flag(mut c) { let _snd: u64 = cur_int(mut c) }
+        if cur_flag(mut c) { let _ag: str = cur_str(mut c) }
+        if cur_flag(mut c) { let _ws: str = cur_str(mut c) }
+        if cur_flag(mut c) { let _tb: str = cur_str(mut c) }
+        if cur_flag(mut c) { let _pn: str = cur_str(mut c) }
+        let position: u64 = if cur_flag(mut c) { cur_int(mut c) } else { 3 }
+        if s.toast_delivery != "off" {
+            // herdr notification_duration (notification_policy.rs:15-21):
+            // NeedsAttention 8s, Finished 5s, UpdateInstalled 3s, Custom 5s.
+            let dur: u64 = if kind == 0 { 240 } else if kind == 1 { 150 } else if kind == 2 { 90 } else { 150 }
+            let n = Notif { kind, title, body, position, ticks: dur }
+            if s.notif_current.title.is_empty() {
+                s.notif_current = n
+                s.notif_ticks = dur
+                s.notif_fired = false
+            } else {
+                // queue cap 8, oldest evicted (herdr MAX_QUEUED_NOTIFICATIONS).
+                if s.notif_queue.len() == 8 { s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len()) }
+                s.notif_queue.push(n)
+            }
+        }
     }
     // Every other tag (6 WindowTitle, 8 MouseCapture, 12 legacy
     // ClientShellSnapshot, 17 KeyboardReportAll, 19 PaneSurfacePatch, ...)
@@ -928,6 +993,27 @@ pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std
     }
     if i < total {
         s.rx = std.bytes.Bytes.from_vec(move all.slice(i, total))
+    }
+}
+
+// P6i item 5: per-tick notification timing (herdr notification_policy's
+// deadline + promote_queued_notification). Decrements the visible toast's
+// countdown; at zero promotes the next queued notification or clears it.
+pub fn tick_notifications(mut s: Session) {
+    if s.notif_current.title.is_empty() { return }
+    if s.notif_ticks > 0 { s.notif_ticks = s.notif_ticks - 1 }
+    if s.notif_ticks == 0 {
+        if s.notif_queue.len() > 0 {
+            let promoted = s.notif_queue[0].clone()
+            let pticks = promoted.ticks
+            s.notif_current = promoted
+            s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len())
+            s.notif_ticks = pticks
+            s.notif_fired = false
+        } else {
+            s.notif_current = empty_notif()
+            s.notif_ticks = 0
+        }
     }
 }
 
@@ -1544,5 +1630,96 @@ test "snapshot parsing extracts host-summary tokens, branch and git ahead/behind
         assert n.git_behind == 0
         assert n.host_load.is_empty()
         assert n.host_storage.is_empty()
+    }
+}
+
+test "tag 14 parses a SemanticNotification into visible + queue" {
+    provide { std.sys.SystemStdio } {
+        // n1: NeedsAttention with a body -> visible (no current yet).
+        let p: std.bytes.Bytes = std.bytes.Bytes.new()
+        wc_push(mut p, 14) // ServerMessage::SemanticNotification tag
+        wc_push(mut p, 0) // kind NeedsAttention
+        wc_str(mut p, "n1")
+        wc_push(mut p, 1); wc_str(mut p, "b1") // body Some
+        wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0) // sound/agent/ws/tab/pane/pos None
+        let f: std.bytes.Bytes = framed(p)
+        let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+        let payload: Vec<u8> = all.slice(4, all.len())
+        let s: Session = new_session()
+        process_message(move payload, mut s)
+        assert s.notif_current.title == "n1"
+        assert s.notif_current.body == "b1"
+        assert s.notif_current.kind == 0
+        assert s.notif_current.position == 3 // None -> BottomRight default
+        assert s.notif_current.ticks == 240 // NeedsAttention 8s * 30
+        assert s.notif_ticks == 240
+        assert s.notif_queue.len() == 0
+        // n2: Finished, no body -> queued (current visible).
+        let p2: std.bytes.Bytes = std.bytes.Bytes.new()
+        wc_push(mut p2, 14)
+        wc_push(mut p2, 1) // kind Finished
+        wc_str(mut p2, "n2")
+        wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0) // all None
+        let f2: std.bytes.Bytes = framed(p2)
+        let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+        let payload2: Vec<u8> = all2.slice(4, all2.len())
+        process_message(move payload2, mut s)
+        assert s.notif_queue.len() == 1
+        assert s.notif_queue[0].title == "n2"
+        assert s.notif_queue[0].ticks == 150 // Finished 5s * 30
+        assert s.notif_current.title == "n1" // unchanged
+    }
+}
+
+test "notification queue caps at 8 and evicts the oldest" {
+    provide { std.sys.SystemStdio } {
+        let s: Session = new_session()
+        let idx: u64 = 0
+        while idx < 10 {
+            let p: std.bytes.Bytes = std.bytes.Bytes.new()
+            wc_push(mut p, 14)
+            wc_push(mut p, 3) // kind Custom
+            wc_str(mut p, "m${idx}")
+            wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
+            let f: std.bytes.Bytes = framed(p)
+            let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+            let payload: Vec<u8> = all.slice(4, all.len())
+            process_message(move payload, mut s)
+            idx = idx + 1
+        }
+        // m0 visible; m1..m8 queued; m9 evicts m1 (cap 8).
+        assert s.notif_current.title == "m0"
+        assert s.notif_queue.len() == 8
+        assert s.notif_queue[0].title == "m2"
+    }
+}
+
+test "tick_notifications promotes at deadline; off drops at arrival" {
+    provide { std.sys.SystemStdio } {
+        let s: Session = new_session()
+        s.notif_current = Notif { kind: 0, title: "a", body: "", position: 3, ticks: 240 }
+        s.notif_ticks = 1
+        s.notif_queue.push(Notif { kind: 1, title: "b", body: "", position: 3, ticks: 150 })
+        tick_notifications(mut s)
+        assert s.notif_current.title == "b" // a expired -> promote b
+        assert s.notif_ticks == 150
+        assert s.notif_queue.len() == 0
+        s.notif_ticks = 1
+        tick_notifications(mut s)
+        assert s.notif_current.title.is_empty() // b expired, queue empty -> cleared
+        // "off" delivery drops a notification at arrival.
+        let s2: Session = new_session()
+        s2.toast_delivery = "off"
+        let p: std.bytes.Bytes = std.bytes.Bytes.new()
+        wc_push(mut p, 14)
+        wc_push(mut p, 0)
+        wc_str(mut p, "dropped")
+        wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
+        let f: std.bytes.Bytes = framed(p)
+        let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+        let payload: Vec<u8> = all.slice(4, all.len())
+        process_message(move payload, mut s2)
+        assert s2.notif_current.title.is_empty()
+        assert s2.notif_queue.len() == 0
     }
 }

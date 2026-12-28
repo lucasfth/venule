@@ -94,6 +94,7 @@ pub struct LaunchArgs {
     pub pane: str // positional: pane_id or 1-based index ("" = first pane)
     pub sidebar: bool // --sidebar starts in the agent sidebar view
     pub config: str // --config <path> config.toml override ("" = default)
+    pub toast: str // --toast <delivery> initial toast delivery ("" = system)
 }
 
 // Argument parsing: flags first, the first non-flag argument is the pane
@@ -103,6 +104,7 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
     let pane = ""
     let sidebar = false
     let config = ""
+    let toast = ""
     let skip = false
     let i: u64 = 0
     while i < argv.len() {
@@ -113,11 +115,15 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
             if i + 1 < argv.len() { config = argv[i + 1].clone() }
             skip = true
         }
+        else if a == "--toast" {
+            if i + 1 < argv.len() { toast = argv[i + 1].clone() }
+            skip = true
+        }
         else if a.starts_with("--") { } // unknown flag: ignored
         else if pane.is_empty() { pane = a.clone() }
         i = i + 1
     }
-    LaunchArgs { pane, sidebar, config }
+    LaunchArgs { pane, sidebar, config, toast }
 }
 
 // Load config.toml -> (parsed, note, ok). Unreadable/unparsable -> herdr
@@ -238,7 +244,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let settings_theme_sel: u64 = 0
         let settings_indicators = true
         let settings_sound = true
-        let settings_toast = "system"
+        let settings_toast = if args.toast.is_empty() { "system" } else { args.toast.clone() }
         let settings_integrations: Vec<str> = Vec.new()
         let previous_pane_id = ""
 
@@ -398,7 +404,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // the session state simply freezes; command bindings keep
             // their last known manifest and fall back to the built-in
             // picker when a command cannot be resolved (DESIGN-p6g §3.5).
+            // P6i item 5: sync the toast-delivery gate into the session so
+            // tag-14 parsing honours the current settings_toast.
+            ep_session.toast_delivery = settings_toast.clone()
             let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut ep_session)?; Option.None } } catch { e => Option.Some(e) }
+            // P6i item 5: notification timing — decrement the visible toast's
+            // deadline and promote the next queued notification (herdr
+            // notification_policy deadline + promote_queued_notification).
+            client.endpoint.tick_notifications(mut ep_session)
+            // P6i item 5: "system" delivery fires an OS desktop notification
+            // once per notification (herdr ToastDelivery::System ->
+            // platform::show_desktop_notification); "tui" renders the card at
+            // the render site, "off" shows nothing.
+            if settings_toast == "system" && !ep_session.notif_current.title.is_empty() && !ep_session.notif_fired {
+                let nt = ep_session.notif_current.title.clone()
+                let nb = ep_session.notif_current.body.clone()
+                let _ok = client.clipboard.osascript_notify(nt, nb) ?? false
+                ep_session.notif_fired = true
+            }
             // P6i/UG18: the SURFACE LEASE — the real herdr client sends
             // client_shell.surface.set{active:true} from its activation
             // subsystem (endpoint/activation/protocol.rs); the server's
@@ -2460,6 +2483,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     hint
                 }
                 render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
+                // P6i item 5: composite the notification card over the live view
+                // (herdr floats the toast over the buffer). render_once drew the
+                // view; the card is written on top via cursor positioning when
+                // delivery is "tui". "system" fired an OS notification above;
+                // "off" shows nothing.
+                if settings_toast == "tui" && !ep_session.notif_current.title.is_empty() {
+                    let n = ep_session.notif_current.clone()
+                    let card = client.overlays.notification_card(n.title, n.body, n.kind, cols)
+                    let (cx, cy) = client.overlays.notification_position(rows, cols, n.position, card)
+                    let cout = ""
+                    let ci: u64 = 0
+                    while ci < card.lines.len() {
+                        cout.push("\x1b[${cy + ci + 1};${cx + 1}H")
+                        cout.push(card.lines[ci])
+                        ci = ci + 1
+                    }
+                    let _: i64 = client.host.write(cout)
+                }
             }
         }
         return 0

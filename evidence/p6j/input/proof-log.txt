@@ -1,0 +1,44 @@
+=== P6j ITEM 3 MODIFIED-CHORD / KITTY-PROTOCOL INPUT PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p47 server_pid=1716
+  ok   — baseline pane count 8
+
+--- scratch tab ---
+  scratch tab=w9:tNJ pane=w9:pSD
+  ok   — scratch tab created
+
+--- PTY run (harness/pty_harness, staged kitty sequences) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit via prefix+d)
+[  6.001] key 'echo READY\r'
+[  8.000] key 'cat -v\r'
+[  9.502] key '\x1b[97;3u\r'
+[ 11.002] key '\x1b[120:88;6u\r'
+[ 13.002] key '\x02d'
+
+--- check 1: kitty-protocol enable/pop in the raw capture ---
+  '\x1b[>7u' (push) occurrences: 1;  '\x1b[<1u' (pop) occurrences: 1
+  ok   — venule pushed the kitty enhancement flags (\x1b[>7u)
+  ok   — venule popped the flags on exit (\x1b[<1u)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 15
+  ok   — at least 1 frame replayed
+
+--- check 2/3: chord round-trip in the frame (cat -v) ---
+  ok   — zsh ready + executing commands (echo READY rendered)
+  ok   — alt+a kitty sequence rendered (cat -v '^[a')
+  ok   — ctrl+shift+x kitty sequence rendered (cat -v '^X')
+  ok   — the chords decoded + forwarded (no 'no pane input' note)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p47 server_pid=1716 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p47 -> w9:p47)
+  ok   — server never restarted (pid 1716 -> 1716)
+  ok   — zero scratch leaks (no venule-p6j-input label)
+
+RESULT: PASS — item 3 proven: venule pushes the kitty flags, decodes the kitty/modifyOtherKeys/xterm-modified sequences to explicit chords and forwards them (alt+a -> '^[a', ctrl+shift+x -> '^X' in the pane); preservation holds.

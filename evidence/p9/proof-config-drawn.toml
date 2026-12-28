@@ -1,0 +1,27 @@
+# P9 proof scratch config — ui.host_cursor = "drawn" (UG7 cursor-visibility
+# proof: the differential "\x1b[?25h" count vs the idle run proves the
+# config-driven cursor write). Mirrors the P8 proof-config shape.
+onboarding = false
+
+[theme]
+name = "catppuccin"
+
+[ui]
+prompt_new_tab_name = false
+host_cursor = "drawn"
+
+[keys]
+prefix = "ctrl+b"
+goto = []
+next_agent = "prefix+ctrl+j"
+previous_agent = "prefix+ctrl+k"
+focus_agent = "prefix+ctrl+alt+1..9"
+copy_mode = ["prefix+[", "prefix+alt+[", "prefix+alt+8"]
+split_vertical = "prefix+|"
+split_horizontal = "prefix+-"
+reload_config = "prefix+r"
+detach = "prefix+d"
+clear_pane = "prefix+shift+k"
+last_pane = "prefix+shift+o"
+next_workspace = "prefix+]"
+previous_workspace = "prefix+alt+p"

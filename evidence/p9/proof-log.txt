@@ -1,0 +1,64 @@
+=== P9 TERMINAL INTEGRATION + PERSISTENCE PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+host grid: 100x30 · client builds from client/*.blood (blood build)
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p1Q workspaces=2 server_pid=1716
+  ok   — baseline pane count 8
+  ok   — baseline focus captured
+
+--- run 1: nord theme chrome (UG6) ---
+  harness exit=0
+  ok   — nord run exited cleanly (detach)
+  nord tab-bar panel_bg marker hits: 99
+  ok   — nord palette rendered in chrome (UG6)
+  ok   — focus reporting enabled (\x1b[?1004h, 1)
+  ok   — host cursor hidden at init (\x1b[?25l, 1)
+
+--- run 2: idle redraw measurement (redraw model) ---
+  harness exit=0
+  ok   — idle run exited cleanly (detach)
+  \x1b[H frame-write count during a 3.5s idle window: 29 (pre-P9 30Hz would write ~100+)
+  ok   — event-driven redraw gating (writes <= 45, got 29)
+
+--- run 3: settings save / preview / cancel (UG6+UG13) ---
+  harness exit=0
+  ok   — persist run exited cleanly (detach)
+  ok   — settings overlay rendered (5 hits)
+  ok   — save note rendered (6 hits)
+  ok   — catppuccin-latte chrome rendered after save (158 hits)
+  ok   — tokyo-night PREVIEW rendered live (2 hits)
+  ok   — catppuccin chrome rendered before save (162 hits)
+  config diff (before -> after):
+    4c4
+    < name = "catppuccin"
+    ---
+    > name = "catppuccin-latte"
+    5a6
+    > auto_switch = false
+  ok   — theme edit persisted to config.toml (name + auto_switch=false)
+  ok   — cancel did NOT write the previewed theme (esc restores)
+
+--- run 4: ui.host_cursor = drawn (UG7) ---
+  harness exit=0
+  ok   — drawn run exited cleanly (detach)
+  \x1b[?25h counts — idle(auto): 1 · drawn: 2
+  ok   — drawn mode writes the visible cursor beyond the auto baseline
+
+--- run 5: terminal bell + window title (UG7) ---
+  harness exit=0
+  ok   — host-effects run exited cleanly (detach)
+  BEL bytes in raw: 3 · OSC 0 title writes in raw: 2
+  ok   — terminal bell forwarded to the host (\x07)
+  ok   — window title written (OSC 0)
+
+--- post-run inventory + preservation ---
+  panes=8 focus=w9:p1Q workspaces=2 server_pid=1716 venule-labelled-workspaces=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p1Q -> w9:p1Q)
+  ok   — workspace set preserved (2=2)
+  ok   — zero scratch leaks (no venule-labelled workspaces)
+  ok   — server pid unchanged (1716)
+
+RESULT: PASS — theme application, settings persistence/preview/cancel, redraw gating, cursor visibility, bell and window title proven; preservation holds.

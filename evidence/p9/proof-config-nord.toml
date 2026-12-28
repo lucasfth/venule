@@ -1,0 +1,26 @@
+# P9 proof scratch config — nord theme (UG6 live-application proof).
+# Mirrors the P8 proof-config shape (Lucas's live config + the four bindings
+# his config leaves unset). The live config is NOT modified.
+onboarding = false
+
+[theme]
+name = "nord"
+
+[ui]
+prompt_new_tab_name = false
+
+[keys]
+prefix = "ctrl+b"
+goto = []
+next_agent = "prefix+ctrl+j"
+previous_agent = "prefix+ctrl+k"
+focus_agent = "prefix+ctrl+alt+1..9"
+copy_mode = ["prefix+[", "prefix+alt+[", "prefix+alt+8"]
+split_vertical = "prefix+|"
+split_horizontal = "prefix+-"
+reload_config = "prefix+r"
+detach = "prefix+d"
+clear_pane = "prefix+shift+k"
+last_pane = "prefix+shift+o"
+next_workspace = "prefix+]"
+previous_workspace = "prefix+alt+p"

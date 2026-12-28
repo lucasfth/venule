@@ -870,3 +870,63 @@ Deferred gaps (DESIGN §5): mouse drag-resize/drag-split; pane.move --tab /
 --new-workspace destinations; layout.set_split_ratio/export/apply and
 pane.neighbor/edges as venule actions; herdr's navigate-mode direct h/j/k/l
 pane focus; the resize-mode exit via a DIRECT resize_mode binding.
+
+## P6i status — fidelity bundle (parity push): 3/5 items + UG18 implemented and proven, 2026-12-28
+
+Mission: the AUDIT §4 P6i fidelity bundle — five herdr-parity items plus the
+UG18 resize-reflow fix and the UG19 copy/search scope. Grounding read from
+the pinned herdr source `.refs/herdr-src` (rev 2ecf19a9, v0.9.5, protocol
+22) and LIVE-probed against the running server (pid 1672, never restarted;
+scratch-only mutations). Blood-only tooling (no new Python); `blood
+check`/`test`/`lint`/`build` after every step; conventional commits, each
+increment pushed. Full grounding + design + divergences: `DESIGN-p6i.md`.
+
+**IMPLEMENTED + PROVEN** (each committed, pushed, and proven under the
+Blood PTY harness against the live server; preservation 8=8 panes, identical
+pane_id sets, focus preserved, pid 1672 never restarted, zero scratch leaks):
+
+- **Item 1 — CJK/emoji display width** (`e3b711b`): herdr's cell model
+  (UAX #11 + UTS #51) — `render.blood` cell()/vis_width, `ansi.blood`
+  grapheme-cluster fit_width, `desktop.blood` surface_line blit (skip
+  cell_width-1) + cell_width() with the katakana voiced-mark special case,
+  `sidebar.blood`/`overlays.blood` measure in cells. 12 new width tests.
+- **UG18 — resize reflow** (`5810061`): the client-shell SURFACE LEASE
+  (tag 15 `client_shell.surface.set`) — the server's geometry claim runs only
+  from that request, never from the hello's surface_active flag. `endpoint.blood`
+  boot_id + send_surface_set; `main.blood` lease_boot latch. Proof: server-side
+  viewport_rows differential 23 -> 33 across a staged resize (`evidence/p6i/resize`).
+- **Item 3 — host-summary tokens** (`4b550f9`): parse the snapshot's
+  tokens/branch/git_ahead_behind into the sidebar space rows Lucas's config
+  renders (`$host_load`/`$host_storage` above the workspace line, branch +
+  git_status below). Proof: real client --sidebar renders the live tokens
+  (`evidence/p6i/tokens`). 3 new tests.
+- **Item 2 — bracketed paste** (`a15ee18`): DECSET 2004 enable/restore in
+  `host_term.c`; `keymaps.blood` extract_pastes (marker parse + carry);
+  `main.blood` forwards the payload via pane.send_text (herdr's server
+  re-wraps for the pane app). Proof: a staged paste executes in the pane
+  (`evidence/p6i/paste`). 1 new test (8 cases).
+
+**DESIGNED, DEFERRED** (budget; grounded + designed in `DESIGN-p6i.md`):
+
+- **Item 4 — copy-mode word motion + prompt-editor keys**: pane.copy_motion
+  (NextWordStart/PreviousWordStart/NextWordEnd) + the text_editor.rs key
+  table. Venule has copy mode (P6b) but no word motion.
+- **Item 5 — agent notifications**: SemanticNotification is wire tag 14
+  (verified vs the frozen-tag test); venule skips it and has no card render.
+  New UI surface (card + policy + settings wiring); agent state is already
+  visible in the sidebar, so the marginal gap is the transient toast. It is
+  EVENT-DRIVEN, so a live proof cannot trigger one on demand.
+- **UG19 — full-history copy/search**: AT PARITY — herdr itself caps API
+  scrollback at 1000 lines (`api_helpers.rs:117`); venule's 1000 cap equals
+  it. Full history is a server-side bound, not a venule gap.
+
+`blood test` 112/112 client (94 carried -> 106 after item 1 -> 108 after
+UG18 -> 111 after item 3 -> 112 after item 2). `blood check` ok; `blood
+lint` categories identical to baseline (needless_clone advice 15 -> 11, an
+improvement); `blood build` ok. origin/main == main == `161dd61`.
+
+Residual risk (DESIGN §8): UG7 (outer terminal focus integration) deferred
+— venule never sends ClientShellFocus, so it does not proactively re-claim
+tab geometry on focus gain the way herdr's client does (the UG18 lease claim
+is server-gated, so ownership is never stolen, but full activation parity
+awaits UG7).

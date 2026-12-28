@@ -95,6 +95,7 @@ pub struct LaunchArgs {
     pub sidebar: bool // --sidebar starts in the agent sidebar view
     pub config: str // --config <path> config.toml override ("" = default)
     pub toast: str // --toast <delivery> initial toast delivery ("" = system)
+    pub remote: str // --remote <target> ssh bridge target ("" = local)
 }
 
 // Argument parsing: flags first, the first non-flag argument is the pane
@@ -105,6 +106,7 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
     let sidebar = false
     let config = ""
     let toast = ""
+    let remote = ""
     let skip = false
     let i: u64 = 0
     while i < argv.len() {
@@ -119,11 +121,18 @@ priv fn parse_launch_args() -> LaunchArgs needs { std.sys.Env } {
             if i + 1 < argv.len() { toast = argv[i + 1].clone() }
             skip = true
         }
+        // P10/UG12: --remote <target> — the ssh bridge target (herdr's
+        // remote-client-bridge); the endpoint then speaks the same client
+        // protocol over the ssh stdio pipes.
+        else if a == "--remote" {
+            if i + 1 < argv.len() { remote = argv[i + 1].clone() }
+            skip = true
+        }
         else if a.starts_with("--") { } // unknown flag: ignored
         else if pane.is_empty() { pane = a.clone() }
         i = i + 1
     }
-    LaunchArgs { pane, sidebar, config, toast }
+    LaunchArgs { pane, sidebar, config, toast, remote }
 }
 
 // Load config.toml -> (parsed, note, ok). Unreadable/unparsable -> herdr
@@ -220,9 +229,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let workspaces = client.api.workspace_list() ?? Vec.new()
         let groups = client.sidebar.build_groups(panes, workspaces, machine)
 
+        // P10/UG12: the saved-machine catalog (herdr endpoints.json —
+        // catalog.rs:18-26): the sidebar machine sections (endpoints.rs:53-
+        // 100) and the --remote bridge target vocabulary. Load once; the
+        // catalog changes only via herdr's endpoint tooling.
+        let (remote_catalog, remote_cat_note) = client.remotes.load_catalog()
+        let remote_secs = client.remotes.machine_sections(remote_catalog, machine)
+
         // P3b key-table state: prefix mode + transient status notes.
         let prefix_active = false
-        let note = cfg_note
+        let note = if remote_cat_note.len() > 0 { remote_cat_note } else { cfg_note }
         let note_ticks: u64 = if note.is_empty() { 0 } else { 30 }
         // P3b row 11: inline tab-rename prompt state.
         let rename_mode = false
@@ -306,7 +322,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let ep_raw: i32 = -1
         let _ep_err: Option<std.sys.IoError> = try {
             {
-                let raw_fd: i32 = client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                let raw_fd: i32 = if args.remote.len() > 0 {
+                    // P10/UG12: --remote <target> — herdr's remote-client-
+                    // bridge over "ssh -T <target>" (host_term.c dups a
+                    // socketpair into the ssh child; the endpoint then
+                    // speaks the same client protocol over the pipes). -1
+                    // degrades like a failed local connect.
+                    client.host.ssh_bridge_spawn(args.remote.clone())
+                } else {
+                    client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                }
                 ep_raw = raw_fd
                 Option.None
             }
@@ -333,7 +358,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_split_idx: u64 = 0
         let mouse_split_grab: u64 = 0
         if ep_raw < 0 {
-            note = "endpoint unavailable — command bindings degrade"
+            if args.remote.len() > 0 {
+                note = "remote ${args.remote} — ssh bridge failed (check `ssh <target>`, host keys, ssh-agent)"
+            } else {
+                note = "endpoint unavailable — command bindings degrade"
+            }
             note_ticks = 40
         } else {
             // Negotiate the codecs + declare the surface: WITHOUT the hello
@@ -427,7 +456,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_col: u64 = 0
 
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -3132,7 +3161,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 } else {
                     eff_hint0
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
+                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, remote_secs)
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
                 // view; the card is written on top via cursor positioning when
@@ -3208,7 +3237,7 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
 // server-rendered pane surface + mode bar), or — when the endpoint never
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, remote_secs: Vec<client.remotes.MachineSection>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     out.push("\x1b[H")
     if panes.len() == 0 {
@@ -3222,7 +3251,29 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         // before rendering (herdr's [ui.sidebar.spaces] rows: $host_load,
         // $host_storage above the workspace line, branch + git_status below).
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let frame = client.sidebar.sidebar_frame(rows, cols, groups2, sel, panes.len(), pane.pane_id, hint)
+        // P10/UG12: the saved-machine sections (herdr endpoints.rs:53-100 —
+        // Local first, then the catalog). venule does not auto-connect in
+        // P10, so remote sections carry their status (connecting/disabled)
+        // and no workspace rows; --remote <target> attaches explicitly.
+        let groups3 = groups2
+        for rs in 0..remote_secs.len() {
+            let sec = remote_secs[rs].clone()
+            if !sec.is_local {
+                let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                groups3.push(client.sidebar.SidebarGroup {
+                    machine: sec.label,
+                    workspace_id: "",
+                    workspace_label: sec.status,
+                    rows: no_rows,
+                    host_load: "",
+                    host_storage: "",
+                    branch: "",
+                    git_ahead: 0,
+                    git_behind: 0
+                })
+            }
+        }
+        let frame = client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint)
         out.push(frame)
     } else if ep_tiled {
         // P7: the tiled desktop view — all panes of the active workspace at

@@ -16,12 +16,15 @@
 // tcgetattr/cfmakeraw/tcsetattr + restore, SIGWINCH handler, poll loop,
 // size query are kept; posix_openpt/grantpt/fork/exec are not needed.
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -165,4 +168,45 @@ int venule_term_write(const char *data, size_t len) {
         off += (size_t)n;
     }
     return (int)len;
+}
+// P10/UG12: the --remote ssh bridge (herdr remote/attach.rs:3050-3070
+// parity: "ssh -T <target> herdr remote-client-bridge" with piped stdio).
+// venule dups a socketpair into the child's stdin/stdout and returns the
+// parent end as the endpoint fd — a real stream socket, so the endpoint
+// codec (std.sys.Net) works unchanged; no copy thread (venule's loop is
+// single-threaded). Divergences (DESIGN-p10 §3.4): stderr goes to
+// /dev/null (herdr inherits it into its own stderr). Returns -1 on
+// failure; the child exits on stdin EOF when venule closes the socket.
+int venule_term_ssh_bridge(const char *target, size_t len) {
+    char tgt[1024];
+    if (len == 0 || len >= sizeof(tgt)) {
+        return -1;
+    }
+    memcpy(tgt, target, len);
+    tgt[len] = '\0';
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+        return -1;
+    }
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    posix_spawn_file_actions_adddup2(&actions, fds[0], 0);
+    posix_spawn_file_actions_adddup2(&actions, fds[0], 1);
+    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    char *const argv[] = { "ssh", "-T", tgt, "herdr remote-client-bridge", NULL };
+    extern char **environ;
+    pid_t pid;
+    int rc = posix_spawnp(&pid, "ssh", &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (rc != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    close(fds[0]); /* the parent's copy; ssh holds the dup'd ends */
+    return fds[1];
 }

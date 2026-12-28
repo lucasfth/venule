@@ -216,12 +216,13 @@ priv fn scrollable_frame(title: str, body: str, scroll: u64, rows: u64, cols: u6
     bot.push(client.render.border_row("└", "┘", "", box))
     if rem > 0 { bot.push(std.text.repeat(" ", rem)) }
     out.push(bot)
-    let j: u64 = 0
-    if rows > out.len() {
-        while j < rows - out.len() {
-            out.push(client.render.cell("", cols, " "))
-            j = j + 1
-        }
+    // Pad to `rows` — the bound is captured BEFORE the loop (out.len()
+    // grows with j; a live `rows - out.len()` bound would stop at half).
+    let target = rows
+    let j: u64 = out.len()
+    while j < target {
+        out.push(client.render.cell("", cols, " "))
+        j = j + 1
     }
     std.text.join(out, "\r\n")
 }

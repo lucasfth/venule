@@ -478,7 +478,24 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
         commands: Vec.new(),
         agents,
         agent_order: Vec.new(),
-        agent_view_label: ""
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
     }
     let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots")
     // The non-agent pane w6:p1 has NO row (herdr agents-only parity).
@@ -505,7 +522,24 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
         commands: Vec.new(),
         agents: snap.agents.clone(),
         agent_order: Vec.new(),
-        agent_view_label: ""
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
     }
     let g2 = build_sidebar_groups(panes, wss, "mac", snap2, "priority", "symbols")
     assert g2[0].rows[0].pane_id == "w9:p42" // working(2) > idle(1)
@@ -523,7 +557,24 @@ test "build_sidebar_groups lists agents only, grouped, with flat pane indices" {
         commands: Vec.new(),
         agents: Vec.new(),
         agent_order: Vec.new(),
-        agent_view_label: ""
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
     }
     let g3 = build_sidebar_groups(panes, wss, "mac", snap3, "spaces", "dots")
     let n_rows: u64 = 0

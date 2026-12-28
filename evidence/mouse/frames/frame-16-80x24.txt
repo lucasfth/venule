@@ -1,0 +1,24 @@
+┌─ venule · w9:p1Q · [5/9] · π - no i am only interested in ───────────────────┐
+│  [0;1;39;49mP6h (mouse)[0m is still running — I'll verify it at its boundary, then continue│
+│  feature parity. That's what "drop-in replacement for herdr" actually require│
+│  your workflow, say so and I'll rescoping instead. Otherwise: continuing towa│
+│                                                                              │
+│ [0;38;2;157;165;169;49mWorkers · 2 active · /subagents-fleet[0m                                        │
+│ [0;38;2;248;178;135;49m[0m [0;38;2;250;179;135;49m●[0m [0;38;2;222;224;225;49mtask[0;38;2;157;165;169;49m · venule P6h mouse · mimer/Qwen4-35B-A3B-Q6_K.gguf · medium · Tool: [0m│
+│ [0;38;2;137;219;234;49m[0m [0;38;2;137;220;235;49m●[0m [0;38;2;222;224;225;49mtask[0;38;2;157;165;169;49m · venule P6h mouse · mimer/Qwen4-35B-A3B-Q6_K.gguf · medium · activi[0m│
+│ [0;38;2;243;139;168;49m[0m [0;38;2;243;139;168;49m![0m [0;38;2;222;224;225;49mscout[0;38;2;157;165;169;49m · venule drop-in audit · mimer/Qwen4-35B-A3B-Q6_K.gguf · medium · f[0m│
+│ [0;38;2;243;139;168;49m[0m [0;38;2;243;139;168;49m![0m [0;38;2;222;224;225;49mtask[0;38;2;157;165;169;49m · venule P2 runtime (openai) · openai/gpt-6-luna · medium · failed ·[0m│
+│ [0;38;2;126;136;142;49m+3 more · /subagents-fleet[0m                                                   │
+│  Todos                                                                       │
+│  ✓ venule P0: Blood toolchain + Probe A (PTY/raw-mode/render) + Probe B (herd│
+│  ✓ venule P1: repo scaffold (README/ARCHITECTURE/ACCEPTANCE, pinned versions)│
+│  ✓ venule P2: Blood client runtime — terminal I/O, cell renderer, herdr API c│
+│  ✓ venule P3: parity sweep — tabs/sidebar/keymaps/copy-mode/config.toml/plugi│
+│  ✓ venule P4: proof run against live herdr server, published + tagged, report│
+│  ✓ venule P5: port harness Python (368 LOC) to Blood — pty_harness + render_c│
+│  ✓ venule P6a: input forwarding + responsive output (pass-through keystrokes │
+│  ○ venule P6b: feature completeness — copy mode, search, zoom/split, full key│
+│  ✓ venule P6b: copy mode — scrollback navigation + selection + copy (OSC 52/p│
+│  [0;38;2;157;165;169;49m... (widget truncated)[0m                                                      │
+│ [0;38;2;137;220;235;49m╭─ [0;1;38;2;137;220;235;49mNO[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mI[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mAM[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mONLY[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mINTERESTED[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mIN[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mTHE[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mHERDR[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mTUI[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mAND[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mMAYBE[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mREWRITTEN[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mIN[0;38;2;137;220;235;49m [0;1;38;2;137;220;235;49mBLOOD[0;38;2;137;220;235;49m ────[0m│
+└─ created tab w9:tAM (unfocused) · ctrl+b:commands · [5/9] w9:p1Q · 80x24 ────┘

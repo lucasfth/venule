@@ -1,0 +1,29 @@
+PRE panes (8): [{"pane_id": "w6:p1", "focused": false, "label": null}, {"pane_id": "w6:pG", "focused": false, "label": null}, {"pane_id": "w6:pB", "focused": false, "label": null}, {"pane_id": "w6:pE", "focused": false, "label": null}, {"pane_id": "w9:p1Q", "focused": true, "label": "terminal"}, {"pane_id": "w9:p42", "focused": false, "label": null}, {"pane_id": "w9:p43", "focused": false, "label": null}, {"pane_id": "w9:p47", "focused": false, "label": null}]
+PRE focused: ['w9:p1Q']
+PRE w9:p1Q scroll: {"offset_from_bottom": 0, "max_offset_from_bottom": 5840, "viewport_rows": 63}
+PRE server: 1672 48-01:47:50 /Users/lucasfreytorreshanson/.local/libexec/herdr-patched server
+PRE-SCRIPT pane.focus w6:p1 -> {"type": "pane_info", "pane": {"pane_id": "w6:p1", "terminal_id": "term_65fe8ec915183a", "workspace_id": "w6", "tab_id": "w6:t1", "focused": true, "cwd": "/Users/lucasfreytorreshanson/Desktop/work/hom
+PRE-SCRIPT focused: ['w6:p1']
+HARNESS cmd: ["/Users/lucasfreytorreshanson/Desktop/code/venule/harness/pty_harness", "--rows", "24", "--cols", "80", "--timeout", "26", "--log", "/Users/lucasfreytorreshanson/Desktop/code/venule/evidence/mouse/mouse-session.log", "--raw", "/Users/lucasfreytorreshanson/Desktop/code/venule/evidence/mouse/mouse-session.raw", "--at", "0.3:resize:80x24", "--at", "0.6:sigwinch", "--at", "2.0:key:\u001b[<0;11;6M", "--at", "2.2:key:\u001b[<0;11;6m", "--at", "3.0:key:\u001b[<16;21;8M", "--at", "3.2:key:\u001b[<16;21;8m", "--at", "4.0:key:\u001b[<64;10;5M", "--at", "4.4:key:\u001b[<65;10;5M", "--at", "5.0:key:\u0002", "--at", "5.3:key:[", "--at", "6.0:key:\u001b[<0;11;6M", "--at", "6.4:key:\u001b[<32;16;9M", "--at", "6.8:key:\u001b[<32;22;9M", "--at", "7.2:key:\u001b[<0;22;9m", "--at", "8.0:key:\u001b[<64;10;10M", "--at", "9.0:key:q", "--at", "10.0:key:\u0002", "--at", "10.3:key:c", "--at", "11.0:key:\u0002", "--at", "11.3:key:9", "--at", "12.0:key:\u0002", "--at", "12.3:key:|", "--at", "14.0:key:\u001b[<0;1;13M", "--at", "14.4:key:\u001b[<32;6;13M", "--at", "14.8:key:\u001b[<0;6;13m", "--at", "15.6:key:\u001b[<0;80;13M", "--at", "16.0:key:\u001b[<32;75;13M", "--at", "16.4:key:\u001b[<0;75;13m", "--at", "17.5:key:\u0002", "--at", "17.8:key:X", "--at", "18.5:key:\u0002", "--at", "18.8:key:5", "--at", "20.0:key:\u001b[<0;11;6M", "--at", "20.2:key:\u001b[<0;11;6m", "--at", "22.0:key:\u0002", "--at", "22.3:key:d", "--", "sh", "-c", "exec /Users/lucasfreytorreshanson/Desktop/code/venule/client/client --config /Users/lucasfreytorreshanson/Desktop/code/venule/evidence/pane-layout/proof-config.toml w9:p1Q"]
+HARNESS exit=0 after 22.3s
+HARNESS stderr: [  0.000] start ['sh', '-c', 'exec /Users/lucasfreytorreshanson/Desktop/code/venule/client/client --config /Users/lucasfreytorreshanson/Desktop/code/venule/evidence/pane-layout/proof-config.toml w9:p1Q'] at 80x24
+[  0.012] pty<21B> '\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H'
+[  0.013] pty<40B> '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h'
+[  0.117] pty<1024B> '\x1b[H┌─ venule \xb7 w9:p1Q \xb7 [5/8] \xb7 \u03c0 - no i am only interested in ───────────────────┐\r\n│  \x1b[0;1;39;49mP6h (mouse)\x1b[0m is still running — I\'ll verify it at its boundary, then continue│\r\n│  feature parity. That\'s what "drop-in replacement for herdr" actually require│\r\n│  your workflow, say so and I\'ll rescoping instead. Otherwise: continuing towa│\r\n│                                                                              │\r\n│ \x1b[0;38;2;157;165;169;49mWorkers \xb7 2 active \xb7 /subagents-fleet\x1b[0m                                        │\r\n│ \x1b[0;38;2;135;201;214;49m\uedea\x1b[0m \x1b[0;38;2;137;220;235;49m●\x1b[0m \x1b[0;38;2;222;224;225;49mtask\x1b[0;38;2;157;165;169;49m \xb7 venule P6h mouse \xb7 mimer/Qwen4-35B-A3B-Q6_K.gguf \xb7 medium \xb7 activi\x1b[0m│\r\n│ \x1b[0;38;2;135;201;214;49m\uedea\x1b[0m \x1b[0;38;2;137;220;235;49m●\x1b[0m \x1b[0;38;2;222;224;225;49mtask\x1b[0;38;2;157;165;169;49m \xb7 venule P6h mouse \xb7 mimer/Qwen4-35B-A3B-Q6_K.gguf \xb7 medium \xb7 activi\x1b[0m│\r\n│ \x1b[0;3'
+[  0.117] pty<1024B> '8;2;243;139;168;49m\uedea\x1b[0m \x1b[0;38;2;243;139;168;49m!\x1b[0m \x1b[0;38;2;222;224;225;49mscout\x1b[0;38;2;157;165;169;49m \xb7 venule drop-in audit \xb7 mimer/Qwen4-35B-A3B-Q6_K.gguf \xb7 medium \xb7 f\x1b[0m│\r\n│ \x1b[0;38;2;243;139;168;49m\uedea\x1b[0m \x1b[0;38;2;243;139;168;49m!\x1b[0m \x1b[0;38;2;222;224;225;49mtask\x1b[0;38;2;157;165;169;49m \xb7 venule P2 runtime (openai) \xb7 openai/gpt-6-luna \xb7 medium \xb7 failed \xb7\x1b[0m│\r\n│ \x1b[0;38;2;126;136;142;49m+3 more \xb7 /subagents-fleet\x1b[0m                                
+EVIDENCE host mouse DECSET enable (crossterm 1000/1002/1003/1015/1006): ok
+EVIDENCE host mouse teardown (herdr clear set): ok
+EVIDENCE (1) click-to-focus note: ok
+EVIDENCE (1b) ctrl+click link activation note: ok
+EVIDENCE (4) terminal-mode wheel scroll note: ok
+EVIDENCE (2) drag-select grew (characterwise selection status): ok
+EVIDENCE (2) copy_on_select copied on release: ok
+EVIDENCE (2) reverse-video selection highlight (P6f composed '7' attr): ok
+EVIDENCE (3) border drag-resize changed the rect: ok
+FRAMES: render_capture exit=0 frames=33
+POST panes (8): [{"pane_id": "w6:p1", "focused": false, "label": null}, {"pane_id": "w6:pG", "focused": false, "label": null}, {"pane_id": "w6:pB", "focused": false, "label": null}, {"pane_id": "w6:pE", "focused": false, "label": null}, {"pane_id": "w9:p1Q", "focused": true, "label": "terminal"}, {"pane_id": "w9:p42", "focused": false, "label": null}, {"pane_id": "w9:p43", "focused": false, "label": null}, {"pane_id": "w9:p47", "focused": false, "label": null}]
+POST focused: ['w9:p1Q']
+POST w9:p1Q scroll: {"offset_from_bottom": 0, "max_offset_from_bottom": 5840, "viewport_rows": 63}
+POST server: 1672 48-01:48:13 /Users/lucasfreytorreshanson/.local/libexec/herdr-patched server
+POST leaked venule: []
+RESULT: PASS

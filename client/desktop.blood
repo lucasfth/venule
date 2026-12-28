@@ -62,6 +62,7 @@ pub struct DesktopInput {
     pub sel_idx: u64
     pub total: u64
     pub sel_pane_id: str
+    pub palette: client.theme.Palette // P9 (UG6): the active theme palette for chrome
 }
 
 // The focused workspace's tabs as rendered segments: " label " each (herdr's
@@ -98,27 +99,36 @@ pub fn fit_visible(line: str, cols: u64) -> str {
     if vis < cols { out.push(std.text.repeat(" ", cols - vis)) }
     out
 }
-// The tab-bar row: segments joined, the focused tab reverse-videoed (venule
-// chrome uses basic SGR — the theme system is P9/UG6), padded to cols visible.
-pub fn tab_bar_row(segs: Vec<TabSeg>, cols: u64) -> str {
+// The tab-bar row: herdr tabs.rs:18,100-115 — the whole bar on panel_bg,
+// the focused tab panel_contrast_fg on accent, unfocused overlay0 on
+// surface0. Padding carries the row base style so the background covers
+// exactly cols visible cells (the P2 invariant; escapes invisible).
+pub fn tab_bar_row(segs: Vec<TabSeg>, cols: u64, p: client.theme.Palette) -> str {
+    let base = client.theme.style_span(p.overlay0, p.panel_bg, 0)
     let line = ""
     for i in 0..segs.len() {
         let s = segs[i]
         if s.focused {
-            line.push("\x1b[7m")
+            line.push(client.theme.style_span(client.theme.panel_contrast_fg(p), p.accent, 0))
             line.push(s.label)
-            line.push("\x1b[27m")
         } else {
+            line.push(client.theme.style_span(p.overlay0, p.surface0, 0))
             line.push(s.label)
         }
     }
-    if line.is_empty() {
-        // P6i: cell-truncated to cols — fit_visible only pads, so an
-        // over-long placeholder would overflow narrow frames (pre-existing
-        // P7 shape; the CJK width test caught it).
+    if segs.len() == 0 {
+        // P6i: cell-truncated to cols — an over-long placeholder would
+        // overflow narrow frames (pre-existing P7 shape; the CJK width
+        // test caught it).
+        line.push(base)
         line.push(client.render.cell("(waiting for workspace snapshot)", cols, " "))
     }
-    fit_visible(line, cols)
+    let vis = client.render.vis_width_rev(line)
+    if vis < cols {
+        line.push(base)
+        line.push(std.text.repeat(" ", cols - vis))
+    }
+    line
 }
 
 // One surface row blitted to exactly `cols` CELLS. P6i (herdr parity):
@@ -228,25 +238,32 @@ priv fn surface_line_old(surface: client.endpoint.SurfaceState, row: u64, cols: 
     client.ansi.emit_styled_row(chars, styles, hls)
 }
 
-// The mode-bar row: "[MODE] hint" when a mode is active, else the hint
-// (herdr's mode segments, render.rs:31-100 — venule keeps them basic-SGR).
-// The mode segment is reverse-videoed; the hint is cell-truncated to the
-// remaining VISIBLE width so the row is exactly cols visible cells.
-pub fn mode_bar_row(mode_label: str, hint: str, cols: u64) -> str {
+// The mode-bar row: herdr render.rs:40-68 — the whole bar overlay0 on
+// panel_bg; the mode segment contrast-on-accent (mauve in Resize), bold;
+// the hint base-styled. Padding carries the row base style (herdr fills
+// spaces — venule's P7 "─" filler is replaced; documented in DESIGN-p9).
+pub fn mode_bar_row(mode_label: str, hint: str, cols: u64, p: client.theme.Palette) -> str {
+    let base = client.theme.style_span(p.overlay0, p.panel_bg, 0)
+    let out = base.clone()
     let seg = ""
     if !mode_label.is_empty() { seg.push("${mode_label} ") }
     let seg_vis = client.render.vis_width(seg)
-    let out = ""
     if seg_vis > 0 && seg_vis < cols {
-        out.push("\x1b[7m")
+        let seg_bg = if mode_label == "RESIZE" { p.mauve } else { p.accent }
+        out.push(client.theme.style_span(client.theme.panel_contrast_fg(p), seg_bg, client.ansi.MOD_BOLD))
         out.push(seg)
-        out.push("\x1b[27m")
+        out.push(base)
     }
     // Fit the hint (plain — no escapes, so cell() counts visible cells)
     // to the remaining width; a too-narrow row drops the segment entirely.
     let remaining = if cols > seg_vis && !(seg_vis > 0 && seg_vis >= cols) { cols - seg_vis } else { cols }
-    out.push(client.render.cell(hint, remaining, "─"))
-    fit_visible(out, cols)
+    out.push(client.render.cell(hint, remaining, " "))
+    let vis = client.render.vis_width_rev(out)
+    if vis < cols {
+        out.push(base)
+        out.push(std.text.repeat(" ", cols - vis))
+    }
+    out
 }
 
 // The full desktop frame: tab bar + surface area + mode bar (rows x cols).
@@ -258,10 +275,10 @@ pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
     }
     let segs = tab_segments(input.tabs, input.focused_workspace_id, cols)
     let body: Vec<str> = Vec.new()
-    body.push(tab_bar_row(segs, cols))
+    body.push(tab_bar_row(segs, cols, input.palette))
     if rows == 2 {
         // No surface area: tab bar + mode bar.
-        body.push(mode_bar_row(input.mode_label, input.hint, cols))
+        body.push(mode_bar_row(input.mode_label, input.hint, cols, input.palette))
         return std.text.join(body, "\r\n")
     }
     // Surface area: rows 1..=rows-1 (rows-1 rows — the declared surface
@@ -284,7 +301,7 @@ pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
         }
         i = i + 1
     }
-    body.push(mode_bar_row(input.mode_label, input.hint, cols))
+    body.push(mode_bar_row(input.mode_label, input.hint, cols, input.palette))
     std.text.join(body, "\r\n")
 }
 
@@ -366,7 +383,7 @@ test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w6:t1", workspace_id: "w6", number: 1, label: "EcoRay", custom_label: false, zoomed: false, focused: false, agent_status: "idle" })
-    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q" }
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin() }
     let f = desktop_frame(8, 40, input)
     let lines = f.split("\r\n")
     assert lines.len() == 8
@@ -377,10 +394,11 @@ test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
         if n != 40 { ok = false }
     }
     assert ok
-    // Row 0: the tab bar — the focused workspace's tab only, reverse-videoed.
+    // Row 0: the tab bar — the focused workspace's tab only, on the theme
+    // accent (herdr tabs.rs:100-115: focused = contrast-on-accent).
     assert lines[0].contains("Personal")
     assert !lines[0].contains("EcoRay")
-    assert lines[0].contains("\x1b[7m")
+    assert lines[0].contains("48;2;137;180;250")
     // Rows 1..6: the surface blit (row 1 = surface row 0 = "A"/"B"...).
     assert lines[1].contains("A")
     assert lines[1].contains("B")
@@ -393,7 +411,7 @@ test "desktop_frame renders the zoom suffix, mode segment and the placeholder" {
     let surf = client.endpoint.SurfaceState { has: false, boot_id: "", projection_revision: 0, surface_revision: 0, width: 0, height: 0, cells: Vec.new(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: true, focused: true, agent_status: "working" })
-    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q" }
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin() }
     let f = desktop_frame(6, 40, input)
     let lines = f.split("\r\n")
     assert lines.len() == 6
@@ -511,7 +529,7 @@ test "desktop_frame keeps CJK surface rows exactly cols cells wide" {
         cells.push(client.endpoint.PopupCell { symbol: syms[k].clone(), fg: 0, bg: 0, modifier: 0, skip: false })
     }
     let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 20, height: 2, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0 }
-    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q" }
+    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin() }
     let f = desktop_frame(5, 20, input)
     let lines = f.split("\r\n")
     assert lines.len() == 5

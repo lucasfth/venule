@@ -110,27 +110,50 @@ pub fn navigate_frame(rows: u64, cols: u64, input: NavigateInput) -> str {
 
 // --- Help overlay (minimal: scrollable keybind list) ---------------------------
 
-pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, scroll: u64, hint: str) -> str {
+// P9 (UG6): a styled content line — the style prefix + the cell-padded text.
+priv fn styled_line(st: str, text: str, inner: u64) -> str {
+    let line = ""
+    line.push(st)
+    line.push(client.render.cell(text, inner, " "))
+    line
+}
+
+pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, scroll: u64, hint: str, p: client.theme.Palette) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 { return client.render.cell(hint, cols, " ") }
+    // P9 (UG6): herdr's overlay panel (overlays.rs:116, 221-237) — accent
+    // border on panel_bg; the list text on panel_bg.
+    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let text_st = client.theme.style_span(p.text, p.panel_bg, 0)
     let body: Vec<str> = Vec.new()
-    body.push(client.render.border_row("┌", "┐", "venule · help", cols))
+    let top = ""
+    top.push(border_st)
+    top.push(client.render.border_row("┌", "┐", "venule · help", cols))
+    body.push(top)
     if rows >= 3 {
         let inner = if cols >= 4 { cols - 3 } else { 0 }
         let item_rows = rows - 2
         for i in 0..item_rows {
             let row = ""
+            row.push(border_st)
             if cols >= 4 { row.push("│ ") }
+            row.push(text_st)
             let idx = scroll + i
             if idx < entries.len() { row.push(client.render.cell(entries[idx], inner, " ")) }
             else { row.push(std.text.repeat(" ", inner)) }
-            if cols >= 4 { row.push("│") }
+            if cols >= 4 {
+                row.push(border_st)
+                row.push("│")
+            }
             body.push(row)
         }
     }
     let total = entries.len()
     let counter = "[${scroll + 1}/${total}] j/k scroll · esc close"
-    body.push(client.render.border_row("└", "┘", client.render.cell(counter, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    let bot = ""
+    bot.push(border_st)
+    bot.push(client.render.border_row("└", "┘", client.render.cell(counter, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    body.push(bot)
     std.text.join(body, "\r\n")
 }
 
@@ -141,11 +164,12 @@ pub struct SettingsInput {
     pub themes: Vec<str>                // herdr's built-in theme names (config/theme.rs THEME_NAMES)
     pub theme_sel: u64                  // the selection cursor
     pub current_theme: str              // the active theme (✓ mark)
-    pub indicators: bool                // agent status indicators on/off
+    pub indicator_style: str            // P9 (UG6): herdr StatusIndicatorStyle — dots | symbols
     pub sound: bool                     // done/blocked sounds on/off
     pub toast: str                      // toast delivery: system | tui | off
     pub integrations: Vec<str>          // pre-rendered "name vX.Y.Z (enabled/disabled)" lines
     pub hint: str
+    pub palette: client.theme.Palette   // P9 (UG6): the active theme palette
 }
 
 // herdr's ClientSettingsSection::ALL (state.rs:365-390).
@@ -162,77 +186,111 @@ pub fn settings_sections() -> Vec<str> {
 pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 { return client.render.cell(input.hint, cols, " ") }
+    let p = input.palette
+    // P9 (UG6): herdr's settings overlay (settings_overlay.rs draw_choice +
+    // overlays.rs:116-141) — accent border on panel_bg; the selected choice
+    // is contrast-on-accent bold; the rest text on panel_bg.
+    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let text_st = client.theme.style_span(p.text, p.panel_bg, 0)
+    let sel_st = client.theme.style_span(client.theme.panel_contrast_fg(p), p.accent, client.ansi.MOD_BOLD)
+    let tab_st = client.theme.style_span(p.overlay0, p.panel_bg, 0)
     let body: Vec<str> = Vec.new()
-    // The section tab row (herdr's settings tab bar — venule basic SGR). It
-    // carries escapes, so it is padded by VISIBLE width (the P2 invariant;
-    // client.render.cell counts raw codepoints).
+    // The section tab row: the selected tab is contrast-on-accent bold (herdr's
+    // selected-choice style); the rest overlay0 on panel_bg. It carries
+    // escapes, so it is padded by VISIBLE width (the P2 invariant).
     let sections = settings_sections()
     let tabs = ""
     for s in 0..sections.len() {
         let label = " ${sections[s]} "
         if s == input.section {
-            tabs.push("\x1b[7m")
+            tabs.push(sel_st)
             tabs.push(label)
-            tabs.push("\x1b[27m")
         } else {
+            tabs.push(tab_st)
             tabs.push(label)
         }
-        if s < sections.len() - 1 { tabs.push(" ") }
+        if s < sections.len() - 1 { tabs.push(tab_st) }
     }
-    body.push(client.render.border_row("┌", "┐", "venule · settings", cols))
+    let top = ""
+    top.push(border_st)
+    top.push(client.render.border_row("┌", "┐", "venule · settings", cols))
+    body.push(top)
     if rows >= 4 {
         let inner = if cols >= 4 { cols - 3 } else { 0 }
         let tabs_vis = client.render.vis_width_rev(tabs)
-        let tab_row = "│ "
+        let tab_row = ""
+        tab_row.push(border_st)
+        if cols >= 4 { tab_row.push("│ ") }
         tab_row.push(tabs)
-        if tabs_vis < inner { tab_row.push(std.text.repeat(" ", inner - tabs_vis)) }
-        tab_row.push("│")
+        if tabs_vis < inner {
+            tab_row.push(border_st)
+            tab_row.push(std.text.repeat(" ", inner - tabs_vis))
+        }
+        if cols >= 4 {
+            tab_row.push(border_st)
+            tab_row.push("│")
+        }
         body.push(tab_row)
     }
     if rows >= 4 {
         let inner = if cols >= 4 { cols - 3 } else { 0 }
         let lines: Vec<str> = Vec.new()
         if input.section == 0 {
-            // Theme picker: herdr's built-in themes with the selection cursor
-            // and the current theme marked (full theming is P9/UG6 — selecting
-            // a theme here records it; venule's chrome renders basic SGR).
+            // Theme picker: herdr's built-in themes; the selection cursor
+            // "▸" and the "✓" mark follow the previewed theme (herdr's
+            // preview_selected_theme mutates config.theme_name —
+            // settings.rs:141-152 — so ✓ rides the selection). P9: the
+            // selection is live-applied (the chrome re-renders in the
+            // previewed palette); the selected row is contrast-on-accent.
             for t in 0..input.themes.len() {
                 let mark = if t == input.theme_sel { "▸" } else { " " }
                 let cur = if input.themes[t] == input.current_theme { " ✓" } else { "" }
-                lines.push(client.render.cell("${mark} ${input.themes[t]}${cur}", inner, " "))
+                let st = if t == input.theme_sel { sel_st } else { text_st }
+                lines.push(styled_line(st, "${mark} ${input.themes[t]}${cur}", inner))
             }
         } else if input.section == 1 {
-            let state = if input.indicators { "ON" } else { "OFF" }
-            lines.push(client.render.cell("agent status indicators: ${state}", inner, " "))
-            lines.push(client.render.cell("(space/enter toggles)", inner, " "))
+            // P9 (UG6): herdr's indicators section is a Dots/Symbols choice
+            // (model.rs:113-117) — no Off; the cycle hint matches.
+            lines.push(styled_line(text_st, "agent status indicators: ${input.indicator_style}", inner))
+            lines.push(styled_line(text_st, "(space cycles dots → symbols)", inner))
         } else if input.section == 2 {
             let state = if input.sound { "ON" } else { "OFF" }
-            lines.push(client.render.cell("sounds (done/blocked): ${state}", inner, " "))
-            lines.push(client.render.cell("(space/enter toggles)", inner, " "))
+            lines.push(styled_line(text_st, "sounds (done/blocked): ${state}", inner))
+            lines.push(styled_line(text_st, "(space/enter toggles)", inner))
         } else if input.section == 3 {
-            lines.push(client.render.cell("toast delivery: ${input.toast}", inner, " "))
-            lines.push(client.render.cell("(space cycles system → tui → off)", inner, " "))
+            lines.push(styled_line(text_st, "toast delivery: ${input.toast}", inner))
+            lines.push(styled_line(text_st, "(space cycles system → tui → off)", inner))
         } else {
             // Integrations: the installed plugins (herdr's settings integrations
             // section lists installed plugins/integrations).
             if input.integrations.len() == 0 {
-                lines.push(client.render.cell("(no integrations reported)", inner, " "))
+                lines.push(styled_line(text_st, "(no integrations reported)", inner))
             }
             for i in 0..input.integrations.len() {
-                lines.push(client.render.cell("  ${input.integrations[i]}", inner, " "))
+                lines.push(styled_line(text_st, "  ${input.integrations[i]}", inner))
             }
         }
         let item_rows = rows - 3
         for i in 0..item_rows {
             let row = ""
+            row.push(border_st)
             if cols >= 4 { row.push("│ ") }
             if i < lines.len() { row.push(lines[i]) }
-            else { row.push(std.text.repeat(" ", inner)) }
-            if cols >= 4 { row.push("│") }
+            else {
+                row.push(border_st)
+                row.push(std.text.repeat(" ", inner))
+            }
+            if cols >= 4 {
+                row.push(border_st)
+                row.push("│")
+            }
             body.push(row)
         }
     }
-    body.push(client.render.border_row("└", "┘", client.render.cell(input.hint, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    let bot = ""
+    bot.push(border_st)
+    bot.push(client.render.border_row("└", "┘", client.render.cell(input.hint, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
+    body.push(bot)
     std.text.join(body, "\r\n")
 }
 
@@ -241,9 +299,13 @@ pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
 // A centered confirmation box: the message + the y/n affordance. herdr's
 // ConfirmClose overlay is a popup; venule renders a small bordered box
 // (documented divergence — the dialog CONTENT parity is what matters).
-pub fn confirm_frame(rows: u64, cols: u64, message: str, hint: str) -> str {
+// P9 (UG6): herdr's popup styling (overlays.rs:221-237) — accent border on
+// panel_bg, message text on panel_bg.
+pub fn confirm_frame(rows: u64, cols: u64, message: str, hint: str, p: client.theme.Palette) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 { return client.render.cell(hint, cols, " ") }
+    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let text_st = client.theme.style_span(p.text, p.panel_bg, 0)
     let body: Vec<str> = Vec.new()
     // Box geometry: 58 columns max, centered; 3 rows tall (border, message,
     // border). Every row is padded to exactly `cols` visible codepoints.
@@ -257,19 +319,38 @@ pub fn confirm_frame(rows: u64, cols: u64, message: str, hint: str) -> str {
         i = i + 1
     }
     let inner_w = if box >= 4 { box - 2 } else { 0 }
-    let top_line = client.render.cell("", left, " ")
+    let top_line = ""
+    top_line.push(text_st)
+    top_line.push(client.render.cell("", left, " "))
+    top_line.push(border_st)
     top_line.push(client.render.border_row("┌", "┐", "confirm close", box))
-    if rem > 0 { top_line.push(std.text.repeat(" ", rem)) }
+    if rem > 0 {
+        top_line.push(text_st)
+        top_line.push(client.render.cell("", rem, " "))
+    }
     body.push(top_line)
-    let mid = client.render.cell("", left, " ")
+    let mid = ""
+    mid.push(text_st)
+    mid.push(client.render.cell("", left, " "))
+    mid.push(border_st)
     mid.push("│")
     mid.push(client.render.cell(message, inner_w, " "))
+    mid.push(border_st)
     mid.push("│")
-    if rem > 0 { mid.push(std.text.repeat(" ", rem)) }
+    if rem > 0 {
+        mid.push(text_st)
+        mid.push(client.render.cell("", rem, " "))
+    }
     body.push(mid)
-    let bot = client.render.cell("", left, " ")
+    let bot = ""
+    bot.push(text_st)
+    bot.push(client.render.cell("", left, " "))
+    bot.push(border_st)
     bot.push(client.render.border_row("└", "┘", client.render.cell(hint, inner_w, " "), box))
-    if rem > 0 { bot.push(std.text.repeat(" ", rem)) }
+    if rem > 0 {
+        bot.push(text_st)
+        bot.push(client.render.cell("", rem, " "))
+    }
     body.push(bot)
     let j: u64 = 0
     while j < rows - top - 3 {
@@ -290,31 +371,61 @@ pub struct NotifCard {
 // A bordered toast card: "● title" (dot colored per kind, title bold) plus an
 // optional body line (2-space indent). herdr geometry (notifications.rs:
 // 107-176): width = max(title_w, body_w) + 6 (clamped to cols), height 3 (no
-// body) / 4 (body). herdr's palette is approximated with basic SGR (documented;
-// matches copy_frame's approach): border/body dim, dot red (NeedsAttention) /
-// blue (Finished) / cyan (UpdateInstalled, Custom), title bold.
-pub fn notification_card(title: str, body: str, kind: u64, cols: u64) -> NotifCard {
+// body) / 4 (body). P9 (UG6) replaces the P6i basic-SGR approximation with
+// herdr's palette styling (notifications.rs:107-180): border overlay0 on
+// panel_bg, dot the kind's status color, title text bold, body overlay0.
+pub fn notification_card(title: str, body: str, kind: u64, cols: u64, p: client.theme.Palette) -> NotifCard {
     let tw = client.render.vis_width(title)
     let bw = client.render.vis_width(body)
     let base = if tw > bw { tw } else { bw }
     let width = if base + 6 < cols { base + 6 } else { cols }
     let inner = if width >= 2 { width - 2 } else { 0 }
     let height = if body.is_empty() { 3 } else { 4 }
-    let dot = if kind == 0 { "\x1b[31m" } else if kind == 1 { "\x1b[34m" } else { "\x1b[36m" }
+    let border_st = client.theme.style_span(p.overlay0, p.panel_bg, 0)
+    let dot_st = client.theme.style_span(client.theme.notif_dot_color(kind, p), p.panel_bg, 0)
+    let title_st = client.theme.style_span(p.text, p.panel_bg, client.ansi.MOD_BOLD)
+    let body_st = client.theme.style_span(p.overlay0, p.panel_bg, 0)
     let dash = if inner >= 1 { std.text.repeat("─", inner) } else { "" }
     let lines: Vec<str> = Vec.new()
-    lines.push("\x1b[2m┌${dash}┐\x1b[0m")
+    let top = ""
+    top.push(border_st)
+    top.push("┌${dash}┐")
+    lines.push(top)
     let tvis = 2 + tw
     let tpad = if inner > tvis { inner - tvis } else { 0 }
     let tpad_str = std.text.repeat(" ", tpad)
-    lines.push("\x1b[2m│\x1b[0m${dot}●\x1b[0m \x1b[1m${title}\x1b[0m${tpad_str}\x1b[2m│\x1b[0m")
+    let mid = ""
+    mid.push(border_st)
+    mid.push("│")
+    mid.push(dot_st)
+    mid.push("●")
+    mid.push(title_st)
+    mid.push(" ")
+    mid.push(title)
+    mid.push(title_st)
+    mid.push(tpad_str)
+    mid.push(border_st)
+    mid.push("│")
+    lines.push(mid)
     if !body.is_empty() {
         let bvis = 2 + bw
         let bpad = if inner > bvis { inner - bvis } else { 0 }
         let bpad_str = std.text.repeat(" ", bpad)
-        lines.push("\x1b[2m│\x1b[0m  \x1b[2m${body}\x1b[0m${bpad_str}\x1b[2m│\x1b[0m")
+        let bl = ""
+        bl.push(border_st)
+        bl.push("│")
+        bl.push(body_st)
+        bl.push("  ${body}")
+        bl.push(body_st)
+        bl.push(bpad_str)
+        bl.push(border_st)
+        bl.push("│")
+        lines.push(bl)
     }
-    lines.push("\x1b[2m└${dash}┘\x1b[0m")
+    let bot = ""
+    bot.push(border_st)
+    bot.push("└${dash}┘")
+    lines.push(bot)
     NotifCard { lines, width, height }
 }
 
@@ -372,7 +483,7 @@ test "help_frame scrolls and counts" {
     entries.push("ctrl+b n — next_tab")
     entries.push("ctrl+b p — previous_tab")
     entries.push("ctrl+b w — workspace_picker")
-    let f = help_frame(6, 40, entries, 1, "")
+    let f = help_frame(6, 40, entries, 1, "", client.theme.catppuccin())
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true
@@ -391,7 +502,7 @@ test "settings_frame renders sections + the confirm dialog" {
     let themes: Vec<str> = Vec.new()
     themes.push("catppuccin")
     themes.push("nord")
-    let input = SettingsInput { section: 0, themes, theme_sel: 0, current_theme: "catppuccin", indicators: true, sound: true, toast: "system", integrations: Vec.new(), hint: "1-5 sections · esc close" }
+    let input = SettingsInput { section: 0, themes, theme_sel: 0, current_theme: "catppuccin", indicator_style: "dots", sound: true, toast: "system", integrations: Vec.new(), hint: "1-5 sections · esc close", palette: client.theme.catppuccin() }
     let f = settings_frame(8, 60, input)
     let lines = f.split("\r\n")
     assert lines.len() == 8
@@ -405,11 +516,11 @@ test "settings_frame renders sections + the confirm dialog" {
     assert f.contains("✓")
     assert f.contains("theme")
     // Section 2 (sound) renders the toggle.
-    let input2 = SettingsInput { section: 2, themes: input.themes.clone(), theme_sel: 0, current_theme: "catppuccin", indicators: true, sound: false, toast: "system", integrations: Vec.new(), hint: "" }
+    let input2 = SettingsInput { section: 2, themes: input.themes.clone(), theme_sel: 0, current_theme: "catppuccin", indicator_style: "dots", sound: false, toast: "system", integrations: Vec.new(), hint: "", palette: client.theme.catppuccin() }
     let f2 = settings_frame(8, 60, input2)
     assert f2.contains("OFF")
     // The confirm dialog: a bordered box with the message.
-    let cf = confirm_frame(10, 60, "close workspace [2] personal?", "y close · n cancel")
+    let cf = confirm_frame(10, 60, "close workspace [2] personal?", "y close · n cancel", client.theme.catppuccin())
     let cl = cf.split("\r\n")
     assert cl.len() == 10
     let ok2 = true
@@ -425,7 +536,7 @@ test "settings_frame renders sections + the confirm dialog" {
 
 test "notification_card renders a bordered card with title and body" {
     // herdr geometry: width = max(title_w, body_w) + 6; height 4 with a body.
-    let card = notification_card("Alert", "Something happened", 0, 80)
+    let card = notification_card("Alert", "Something happened", 0, 80, client.theme.catppuccin())
     assert card.width == 24 // max(5, 18) + 6
     assert card.height == 4
     assert card.lines.len() == 4
@@ -437,7 +548,7 @@ test "notification_card renders a bordered card with title and body" {
 }
 
 test "notification_card without a body is 3 rows" {
-    let card = notification_card("Done", "", 1, 80)
+    let card = notification_card("Done", "", 1, 80, client.theme.catppuccin())
     assert card.width == 10 // max(4, 0) + 6
     assert card.height == 3
     assert card.lines.len() == 3
@@ -446,12 +557,12 @@ test "notification_card without a body is 3 rows" {
 
 test "notification_card clamps width to cols" {
     // a title wider than cols clamps the card to cols.
-    let card = notification_card("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", "", 3, 20)
+    let card = notification_card("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", "", 3, 20, client.theme.catppuccin())
     assert card.width == 20
 }
 
 test "notification_position anchors the card with a 1-cell margin" {
-    let card = notification_card("T", "", 3, 80) // width 7, height 3
+    let card = notification_card("T", "", 3, 80, client.theme.catppuccin()) // width 7, height 3
     assert card.width == 7
     // BottomRight (default): x = cols - width - 1, y = rows - height - 1.
     let (x, y) = notification_position(40, 100, 3, card)

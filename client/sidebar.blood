@@ -230,15 +230,10 @@ priv fn visible(s: str) -> str {
     out
 }
 
-// README status colors as ANSI SGR: working blue, blocked/input amber,
-// done green, idle/unknown/stale muted (overlay0 -> bright black).
-fn status_sgr(label: str) -> str {
-    if label == "working" { return "\x1b[34m" }
-    if label == "blocked" { return "\x1b[33m" }
-    if label == "input" { return "\x1b[33m" }
-    if label == "done" { return "\x1b[32m" }
-    "\x1b[90m"
-}
+// P9 (UG6): the P3a README basic-SGR status table (working blue, blocked/
+// input amber, done green, muted) is replaced by herdr's palette mapping
+// (shell.rs:225-238) via client.theme.status_color — working yellow,
+// blocked/input red, done teal, idle green, unknown/stale overlay0.
 
 priv fn span(text: str, sgr: str, dim: bool, bold: bool) -> str {
     if text.is_empty() { return "" }
@@ -270,11 +265,17 @@ fn header_line(indent: str, title: str, width: u64) -> str {
 }
 
 // Compact agent row (client.patch render_product_row geometry):
-//   "   " indent + selection marker + " " + icon + " " + title
+//   "   " indent + selection marker + " "+ icon + " " + title
 //        + padding + right-aligned status label
 // The marker column holds ">" when selected, " " otherwise — a
 // text-capture stand-in for herdr's background highlight.
-fn agent_row_line(row: SidebarRow, selected: bool, width: u64) -> str {
+// P9 (UG6) row styling (herdr sidebar.rs:140-170): the selected (focused)
+// row is text on active_row_bg, unselected rows overlay0 on sidebar_bg;
+// icon + status label take status_color; the title: working → text,
+// done → overlay0, blocked/input → red bold (the P3a baseline keeps the
+// bold), else the status color. The P3a dim ATTRIBUTE is replaced by
+// herdr's color-only muting (overlay0).
+fn agent_row_line(row: SidebarRow, selected: bool, width: u64, p: client.theme.Palette) -> str {
     if width < 12 { return client.render.cell("", width, " ") }
     let marker = if selected { ">" } else { " " }
     let prefix = ""
@@ -301,27 +302,32 @@ fn agent_row_line(row: SidebarRow, selected: bool, width: u64) -> str {
     } else {
         if avail > title_cp { avail - title_cp } else { 0 }
     }
-    let sgr = status_sgr(label)
-    let dim = label == "unknown"
-    if label == "stale" { dim = true }
-    let bold_title = label == "blocked"
-    if label == "input" { bold_title = true }
-    // README: working -> bright title; done -> quieter title; others take
-    // the status color; blocked/input additionally bold (above).
-    let title_sgr = ""
-    if label != "working" {
-        title_sgr = sgr
-        if label == "done" { title_sgr = "\x1b[90m" }
-    }
+    let row_bg = if selected { p.active_row_bg } else { p.sidebar_bg }
+    let base = client.theme.style_span(if selected { p.text } else { p.overlay0 }, row_bg, 0)
+    let status_c = client.theme.status_color(label, p)
+    let title_c: u64 = 0
+    if label == "working" { title_c = p.text }
+    else if label == "done" { title_c = p.overlay0 }
+    else if label == "blocked" || label == "input" { title_c = p.red }
+    else { title_c = status_c }
+    let title_mods = if label == "blocked" || label == "input" { client.ansi.MOD_BOLD } else { 0 }
     // Visible width is exactly `width`: prefix(5) + icon(1) + space(1)
     // + title + pad + label = 7 + avail = width. SGR adds zero columns.
     let line = ""
+    line.push(base)
     line.push(prefix)
-    line.push(span(row.icon, sgr, dim, false))
+    line.push(client.theme.style_span(status_c, row_bg, 0))
+    line.push(row.icon)
+    line.push(base)
     line.push(" ")
-    line.push(span(title, title_sgr, dim, bold_title))
+    line.push(client.theme.style_span(title_c, row_bg, title_mods))
+    line.push(title)
+    line.push(base)
     if pad > 0 { line.push(std.text.repeat(" ", pad)) }
-    if show_status { line.push(span(label, sgr, dim, false)) }
+    if show_status {
+        line.push(client.theme.style_span(status_c, row_bg, 0))
+        line.push(label)
+    }
     line
 }
 
@@ -332,16 +338,17 @@ fn agent_row_line(row: SidebarRow, selected: bool, width: u64) -> str {
 // sidebar.rs:246-265); venule's text capture renders them muted with the
 // arrow glyphs (content parity; the color divergence is DESIGN-p6i). Empty
 // text -> empty string (the caller skips the push).
-fn token_row(text: str, width: u64) -> str {
+fn token_row(text: str, width: u64, p: client.theme.Palette) -> str {
     if text.is_empty() { return "" }
-    if width < 4 { return span(client.render.cell("", width, " "), "\x1b[90m", false, false) }
+    let muted = client.theme.style_span(p.overlay0, p.sidebar_bg, 0)
+    if width < 4 { return span(client.render.cell("", width, " "), muted, false, false) }
     let indent = "   "
     let max_t = if width > cp_len(indent) { width - cp_len(indent) } else { 0 }
     let t = client.render.cell(text, max_t, "")
     let line = ""
     line.push(indent)
     line.push(t)
-    span(client.render.cell(line, width, " "), "\x1b[90m", false, false)
+    span(client.render.cell(line, width, " "), muted, false, false)
 }
 
 // P6i item 3: the branch + git_status line text (herdr's ["branch",
@@ -368,7 +375,7 @@ fn branch_git_text(branch: str, ahead: i64, behind: i64) -> str {
 // client.render.frame (rows joined with CRLF; every row exactly cols
 // codepoints wide) so \x1b[H + overwrite leaves no artifacts. The hint
 // (P3b row 9) rides the status line: prefix indicator / transient notes.
-pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str) -> str {
+pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette) -> str {
     if rows == 0 || cols == 0 { return "" }
     let idx = sel + 1
     let hint_short = client.render.cell(hint, 40, "")
@@ -391,29 +398,29 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     for g in 0..groups.len() {
         let group = groups[g]
         if g == 0 {
-            lines.push(span(header_line(" ", group.machine, content_w), "\x1b[90m", false, false))
+            lines.push(span(header_line(" ", group.machine, content_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
             prev_machine = group.machine.clone()
         } else {
             if group.machine != prev_machine {
-                lines.push(span(header_line(" ", group.machine, content_w), "\x1b[90m", false, false))
+                lines.push(span(header_line(" ", group.machine, content_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
                 prev_machine = group.machine.clone()
             }
         }
         // P6i item 3: host-summary tokens above the workspace line (herdr's
         // ["$host_load"], ["$host_storage"] space rows; only the first
         // workspace on a machine carries them).
-        let hl = token_row(group.host_load, content_w)
+        let hl = token_row(group.host_load, content_w, p)
         if !hl.is_empty() { lines.push(hl) }
-        let hs = token_row(group.host_storage, content_w)
+        let hs = token_row(group.host_storage, content_w, p)
         if !hs.is_empty() { lines.push(hs) }
-        lines.push(span(header_line("   ", group.workspace_label, content_w), "\x1b[90m", false, false))
+        lines.push(span(header_line("   ", group.workspace_label, content_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
         // P6i item 3: branch + git_status below the workspace line.
         let bg = branch_git_text(group.branch, group.git_ahead, group.git_behind)
-        let bgline = token_row(bg, content_w)
+        let bgline = token_row(bg, content_w, p)
         if !bgline.is_empty() { lines.push(bgline) }
         for r in 0..group.rows.len() {
             let row = group.rows[r]
-            lines.push(agent_row_line(row, row.pane_index == sel, content_w))
+            lines.push(agent_row_line(row, row.pane_index == sel, content_w, p))
         }
     }
     // Overflow: herdr scrolls; venule P3a truncates and notes the rest.
@@ -427,20 +434,34 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     }
 
     let body: Vec<str> = Vec.new()
-    body.push(client.render.border_row("┌", "┐", title_label, cols))
+    // P9 (UG6): the box chrome — borders surface_dim (herdr's separator
+    // color, sidebar.rs:120), the status line overlay0 (herdr's hint color,
+    // render.rs:51). Every line carries its base style first so the
+    // sidebar background covers exactly cols visible cells.
+    let border_st = client.theme.style_span(p.surface_dim, p.sidebar_bg, 0)
+    let status_st = client.theme.style_span(p.overlay0, p.sidebar_bg, 0)
+    let top_border = ""
+    top_border.push(border_st)
+    top_border.push(client.render.border_row("┌", "┐", title_label, cols))
+    body.push(top_border)
     for i in 0..content_rows {
         let row = ""
+        row.push(border_st)
         if cols >= 4 { row.push("│ ") }
         if i < lines.len() {
             // Already exactly content_w visible codepoints (SGR is zero-width).
             row.push(lines[i].clone())
+            row.push(border_st)
         } else {
             row.push(std.text.repeat(" ", content_w))
         }
         if cols >= 4 { row.push("│") }
         body.push(row)
     }
-    body.push(client.render.border_row("└", "┘", status, cols))
+    let bottom_border = ""
+    bottom_border.push(status_st)
+    bottom_border.push(client.render.border_row("└", "┘", status, cols))
+    body.push(bottom_border)
     std.text.join(body, "\r\n")
 }
 
@@ -566,7 +587,7 @@ test "build_groups groups panes by workspace under the machine" {
 
 test "sidebar frame is a rows x cols panel with headers and selection" {
     let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
-    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "")
+    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "", client.theme.catppuccin())
     let lines = f.split("\r\n")
     assert lines.len() == 14
     let ok = true
@@ -574,9 +595,9 @@ test "sidebar frame is a rows x cols panel with headers and selection" {
         if cp_len(visible(l)) != 72 { ok = false }
     }
     assert ok
-    assert lines[0].starts_with("┌")
+    assert lines[0].contains("┌")
     assert lines[0].ends_with("┐")
-    assert lines[13].starts_with("└")
+    assert lines[13].contains("└")
     assert lines[13].ends_with("┘")
     assert lines[13].contains("[2/3]")
     assert lines[13].contains("72x14")
@@ -609,7 +630,7 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     // cells wide (the rows x cols invariant, herdr's display_width model).
     let row = SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "终端标题", status_label: "working", focused: false }
     // "终端标题" = 8 cells; the row geometry reserves icon+space+status.
-    let line = agent_row_line(row, false, 40)
+    let line = agent_row_line(row, false, 40, client.theme.catppuccin())
     assert cp_len(visible(line)) == 40
     // The CJK title survives (truncated to its cell budget, not dropped).
     assert visible(line).contains("终端")
@@ -622,7 +643,7 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     let rows: Vec<SidebarRow> = Vec.new()
     rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true })
     groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows, host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "")
+    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "", client.theme.catppuccin())
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true
@@ -673,7 +694,7 @@ test "the sidebar frame renders host-summary token rows and keeps the width" {
     snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "" })
     let attached = attach_tokens(groups, snap)
     // Tall enough for both blocks' token rows (+ machine header, borders).
-    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "")
+    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "", client.theme.catppuccin())
     let lines = f.split("\r\n")
     assert lines.len() == 16
     let ok = true

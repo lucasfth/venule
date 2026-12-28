@@ -242,10 +242,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let settings_active = false
         let settings_section: u64 = 0
         let settings_theme_sel: u64 = 0
-        let settings_indicators = true
-        let settings_sound = true
-        let settings_toast = if args.toast.is_empty() { "system" } else { args.toast.clone() }
+        // P9 (UG6/UG13): settings state initialises FROM the config (herdr's
+        // settings overlay opens from the live config; the toggles persist).
+        let settings_indicator_style = client.config.ui_status_indicators(cfg)
+        let settings_sound = client.config.ui_sound_enabled(cfg)
+        let settings_toast = if args.toast.is_empty() { client.config.toast_delivery_venule(client.config.ui_toast_delivery(cfg)) } else { args.toast.clone() }
         let settings_integrations: Vec<str> = Vec.new()
+        // P9 (UG6): the theme runtime + the active palette, resolved from
+        // the config (theme.name/custom/auto_switch + legacy ui.accent; herdr
+        // app/mod.rs:264-289). Host appearance is unknown until a host
+        // report arrives; auto_switch treats unknown as Dark (herdr
+        // app/mod.rs:324-326). settings_open_palette is the esc-cancel
+        // restore point (herdr cancel_settings_overlay, settings.rs:154-160).
+        let theme_runtime_state = client.config.theme_runtime(cfg)
+        let host_appearance: i64 = client.theme.AP_NONE
+        let active_palette = client.theme.resolve_effective(theme_runtime_state, host_appearance)
+        let settings_open_palette = active_palette
         let previous_pane_id = ""
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
@@ -377,7 +389,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_col: u64 = 0
 
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -1100,6 +1112,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if settings_active {
                         if label == "esc" || label == "q" {
                             settings_active = false
+                            // P9 (UG6): cancel restores the palette the
+                            // overlay opened with (herdr
+                            // cancel_settings_overlay, settings.rs:154-160).
+                            active_palette = settings_open_palette
                             note = ""
                             note_ticks = 0
                             need_clear = true
@@ -1124,21 +1140,55 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 } else {
                                     if settings_theme_sel > 0 { settings_theme_sel = settings_theme_sel - 1 }
                                 }
+                                // P9 (UG6): live preview — herdr's
+                                // preview_selected_theme (settings.rs:141-152)
+                                // re-resolves the palette on every selection
+                                // move; the chrome re-renders in it at once.
+                                if settings_theme_sel < tn.len() {
+                                    active_palette = client.theme.resolve_for_name(tn[settings_theme_sel], client.config.theme_name(cfg), theme_runtime_state, client.theme.empty_mode())
+                                }
                             }
                         } else if label == " " || label == "enter" {
                             if settings_section == 0 {
                                 let tn = client.config.theme_names()
                                 if settings_theme_sel < tn.len() {
-                                    note = "theme: ${tn[settings_theme_sel]} selected (full theming is P9)"
+                                    // P9 (UG6): save — herdr apply_settings_choice
+                                    // (settings.rs:188-199) writes the theme edit
+                                    // (write.rs:22-27) and closes the overlay on
+                                    // success; on failure the overlay stays open.
+                                    let cur_text = std.sys.Fs.read_text(cfg_path) ?? ""
+                                    let new_text = client.config.apply_theme_edit(cur_text, tn[settings_theme_sel])
+                                    if client.config.save_text(cfg_path, new_text) ?? false {
+                                        // herdr reload_client_config after the
+                                        // write (settings.rs:176-186) — re-parse
+                                        // so the runtime reflects the saved file.
+                                        let (cfg_re, _, _) = load_cfg(cfg_path)
+                                        cfg = cfg_re
+                                        theme_runtime_state = client.config.theme_runtime(cfg)
+                                        active_palette = client.theme.resolve_effective(theme_runtime_state, host_appearance)
+                                        settings_open_palette = active_palette
+                                        settings_active = false
+                                        note = "theme: ${tn[settings_theme_sel]} saved"
+                                    } else {
+                                        note = "theme: save failed (${cfg_path})"
+                                    }
                                     note_ticks = 40
                                 }
                             } else if settings_section == 1 {
-                                settings_indicators = !settings_indicators
-                                let st = if settings_indicators { "on" } else { "off" }
-                                note = "indicators: ${st}"
+                                // P9 (UG6): herdr's indicators section is a
+                                // Dots/Symbols choice (model.rs:113-117) — no
+                                // Off. Cycle + persist (write.rs:28-33).
+                                settings_indicator_style = if settings_indicator_style == "dots" { "symbols" } else { "dots" }
+                                let cur_text = std.sys.Fs.read_text(cfg_path) ?? ""
+                                let _: bool = client.config.save_text(cfg_path, client.config.apply_indicators_edit(cur_text, settings_indicator_style == "symbols")) ?? false
+                                note = "indicators: ${settings_indicator_style}"
                                 note_ticks = 20
                             } else if settings_section == 2 {
                                 settings_sound = !settings_sound
+                                // P9 (UG6): persist immediately (herdr
+                                // apply_settings_choice -> write_edit).
+                                let cur_text = std.sys.Fs.read_text(cfg_path) ?? ""
+                                let _: bool = client.config.save_text(cfg_path, client.config.apply_sound_edit(cur_text, settings_sound)) ?? false
                                 let st = if settings_sound { "on" } else { "off" }
                                 note = "sound: ${st}"
                                 note_ticks = 20
@@ -1146,6 +1196,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 if settings_toast == "system" { settings_toast = "tui" }
                                 else if settings_toast == "tui" { settings_toast = "off" }
                                 else { settings_toast = "system" }
+                                // P9 (UG6): persist — venule "tui" maps to
+                                // herdr's in-app "herdr" delivery (the
+                                // read-side mapping is config.blood's
+                                // toast_delivery_venule; write.rs:37-46).
+                                let hd = if settings_toast == "tui" { "herdr" } else { settings_toast }
+                                let cur_text = std.sys.Fs.read_text(cfg_path) ?? ""
+                                let _: bool = client.config.save_text(cfg_path, client.config.apply_toast_edit(cur_text, hd)) ?? false
                                 note = "toast delivery: ${settings_toast}"
                                 note_ticks = 20
                             }
@@ -2298,6 +2355,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     for i in 0..tn.len() {
                                         if tn[i] == cur_theme { settings_theme_sel = i }
                                     }
+                                    // P9 (UG6): the cancel-restore point — the
+                                    // palette the overlay opens with (herdr
+                                    // open_settings_overlay records
+                                    // original_theme_name/original_palette).
+                                    settings_open_palette = active_palette
                                     // Integrations: the installed plugins
                                     // (herdr's settings integrations section).
                                     let plugs = client.api.plugin_list() ?? Vec.new()
@@ -2497,7 +2559,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
                 let out = ""
                 out.push("\x1b[H")
-                out.push(client.render.picker_frame(picker_filter, items, rows, cols))
+                out.push(client.render.picker_frame(picker_filter, items, rows, cols, active_palette))
                 let _: i64 = client.host.write(out)
             } else if confirm_active {
                 // P8 (UG9): the confirm-close dialog (herdr's ConfirmClose
@@ -2507,7 +2569,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 msg.push("?")
                 let out = ""
                 out.push("\x1b[H")
-                out.push(client.overlays.confirm_frame(rows, cols, msg, "y close · n/esc cancel"))
+                out.push(client.overlays.confirm_frame(rows, cols, msg, "y close · n/esc cancel", active_palette))
                 let _: i64 = client.host.write(out)
             } else if navigate_active {
                 // P8 (UG3): Navigate mode — the workspace/pane preview
@@ -2538,12 +2600,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P8 (UG5): the help overlay (minimal keybind list).
                 let out = ""
                 out.push("\x1b[H")
-                out.push(client.overlays.help_frame(rows, cols, help_entries.clone(), help_scroll, "j/k scroll · esc close"))
+                out.push(client.overlays.help_frame(rows, cols, help_entries.clone(), help_scroll, "j/k scroll · esc close", active_palette))
                 let _: i64 = client.host.write(out)
             } else if settings_active {
                 // P8 (UG5): the settings overlay (minimal).
                 let cur_theme = client.config.theme_name(cfg)
-                let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicators: settings_indicators, sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close" }
+                let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicator_style: settings_indicator_style.clone(), sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close", palette: active_palette.clone() }
                 let out = ""
                 out.push("\x1b[H")
                 out.push(client.overlays.settings_frame(rows, cols, sin))
@@ -2572,7 +2634,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 } else {
                     hint
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
+                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette)
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
                 // view; the card is written on top via cursor positioning when
@@ -2580,7 +2642,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // "off" shows nothing.
                 if settings_toast == "tui" && !ep_session.notif_current.title.is_empty() {
                     let n = ep_session.notif_current.clone()
-                    let card = client.overlays.notification_card(n.title, n.body, n.kind, cols)
+                    let card = client.overlays.notification_card(n.title, n.body, n.kind, cols, active_palette)
                     let (cx, cy) = client.overlays.notification_position(rows, cols, n.position, card)
                     let cout = ""
                     let ci: u64 = 0
@@ -2648,7 +2710,7 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
 // server-rendered pane surface + mode bar), or — when the endpoint never
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     out.push("\x1b[H")
     if panes.len() == 0 {
@@ -2662,7 +2724,7 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         // before rendering (herdr's [ui.sidebar.spaces] rows: $host_load,
         // $host_storage above the workspace line, branch + git_status below).
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let frame = client.sidebar.sidebar_frame(rows, cols, groups2, sel, panes.len(), pane.pane_id, hint)
+        let frame = client.sidebar.sidebar_frame(rows, cols, groups2, sel, panes.len(), pane.pane_id, hint, palette)
         out.push(frame)
     } else if ep_tiled {
         // P7: the tiled desktop view — all panes of the active workspace at
@@ -2676,14 +2738,15 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
             hint: hint.clone(),
             sel_idx: sel,
             total: panes.len(),
-            sel_pane_id: pane.pane_id.clone()
+            sel_pane_id: pane.pane_id.clone(),
+            palette: palette.clone()
         }
         let frame = client.desktop.desktop_frame(rows, cols, din)
         out.push(frame)
     } else {
         // Endpoint degraded: the pre-P7 single-pane frame (pane.read).
         let screen = client.api.pane_read_ansi(pane.pane_id, rows) ?? ""
-        let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: hint.clone() }
+        let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: hint.clone(), palette: palette.clone() }
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)
         out.push(frame)
     }

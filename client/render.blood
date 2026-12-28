@@ -65,10 +65,12 @@ pub struct FrameInput {
     pub title: str
     pub screen: str
     pub note: str
+    pub palette: client.theme.Palette // P9 (UG6): the active theme palette
 }
 
 pub fn frame(rows: u64, cols: u64, sel: u64, total: u64, input: FrameInput) -> str {
     if rows == 0 || cols == 0 { return "" }
+    let p = input.palette
     let idx = sel + 1
     let note_short = cell(input.note, 40, "")
     let status = if note_short.is_empty() {
@@ -83,10 +85,18 @@ pub fn frame(rows: u64, cols: u64, sel: u64, total: u64, input: FrameInput) -> s
     let inner_w = if cols >= 4 { cols - 2 } else { cols }
     let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
     let lines = input.screen.lines()
+    // P9 (UG6): themed chrome — accent border on panel_bg, the status line
+    // overlay0 (herdr's hint color). The pane content keeps its own SGR.
+    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let status_st = client.theme.style_span(p.overlay0, p.panel_bg, 0)
     let body: Vec<str> = Vec.new()
-    body.push(border_row("┌", "┐", title_label, cols))
+    let top = ""
+    top.push(border_st)
+    top.push(border_row("┌", "┐", title_label, cols))
+    body.push(top)
     for i in 0..content_rows {
         let row = ""
+        row.push(border_st)
         if cols >= 4 { row.push("│ ") }
         if i < lines.len() {
             // P6f: the screen may carry herdr format=ansi SGR content —
@@ -97,34 +107,39 @@ pub fn frame(rows: u64, cols: u64, sel: u64, total: u64, input: FrameInput) -> s
             let (fc, fs) = client.ansi.fit_width(pl, st, content_w)
             let fhls: Vec<u64> = Vec.new()
             row.push(client.ansi.emit_styled_row(fc, fs, fhls))
+            row.push(border_st)
         } else {
             row.push(std.text.repeat(" ", content_w))
         }
         if cols >= 4 { row.push("│") }
         body.push(row)
     }
-    body.push(border_row("└", "┘", status, cols))
+    let bot = ""
+    bot.push(status_st)
+    bot.push(border_row("└", "┘", status, cols))
+    body.push(bot)
     std.text.join(body, "\r\n")
 }
 
 test "frame is a rows x cols bordered grid" {
-    let f = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "" })
+    let f = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true
     for l in lines {
-        let n: u64 = 0
-        for _ in l.chars() { n = n + 1 }
+        // P9 (UG6): the chrome carries SGR — the invariant is the VISIBLE
+        // width (escapes invisible), the P2 contract.
+        let n = codepoint_count(strip_rev(l))
         if n != 60 { ok = false }
     }
     assert ok
-    assert lines[0].starts_with("┌")
+    assert lines[0].contains("┌")
     assert lines[0].ends_with("┐")
-    assert lines[5].starts_with("└")
+    assert lines[5].contains("└")
     assert lines[5].ends_with("┘")
     assert lines[5].contains("[2/4]")
     assert lines[5].contains("60x6")
-    assert lines[1].starts_with("│")
+    assert lines[1].contains("│")
     assert lines[1].ends_with("│")
     assert lines[1].contains("alpha")
     assert lines[2].contains("beta")
@@ -984,30 +999,50 @@ test "copy_frame renders an empty snapshot without crashing" {
 // bottom. Same rows x cols invariant as frame().
 // ---------------------------------------------------------------------------
 
-pub fn picker_frame(filter: str, items: Vec<str>, rows: u64, cols: u64) -> str {
+pub fn picker_frame(filter: str, items: Vec<str>, rows: u64, cols: u64, p: client.theme.Palette) -> str {
     if rows == 0 || cols == 0 { return "" }
     let prompt = "> ${filter}_"
     if rows == 1 { return cell(prompt, cols, " ") }
+    // P9 (UG6): herdr's overlay panel (overlays.rs:116, 221-237) — accent
+    // border on panel_bg; prompt and items text on panel_bg.
+    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let text_st = client.theme.style_span(p.text, p.panel_bg, 0)
     let body: Vec<str> = Vec.new()
-    body.push(border_row("┌", "┐", "venule · omni", cols))
+    let top = ""
+    top.push(border_st)
+    top.push(border_row("┌", "┐", "venule · omni", cols))
+    body.push(top)
     if rows >= 3 {
         let inner = if cols >= 4 { cols - 3 } else { 0 }
         let prow = ""
+        prow.push(border_st)
         if cols >= 4 { prow.push("│ ") }
+        prow.push(text_st)
         prow.push(cell(prompt, inner, " "))
-        if cols >= 4 { prow.push("│") }
+        if cols >= 4 {
+            prow.push(border_st)
+            prow.push("│")
+        }
         body.push(prow)
         let item_rows = rows - 3
         for i in 0..item_rows {
             let row = ""
+            row.push(border_st)
             if cols >= 4 { row.push("│ ") }
+            row.push(text_st)
             if i < items.len() { row.push(cell(items[i], inner, " ")) }
             else { row.push(std.text.repeat(" ", inner)) }
-            if cols >= 4 { row.push("│") }
+            if cols >= 4 {
+                row.push(border_st)
+                row.push("│")
+            }
             body.push(row)
         }
     }
-    body.push(border_row("└", "┘", "type to filter · enter select · esc cancel", cols))
+    let bot = ""
+    bot.push(border_st)
+    bot.push(border_row("└", "┘", "type to filter · enter select · esc cancel", cols))
+    body.push(bot)
     std.text.join(body, "\r\n")
 }
 
@@ -1111,27 +1146,27 @@ test "picker frame is a rows x cols panel with prompt and items" {
     let items: Vec<str> = Vec.new()
     items.push("▸ [1/2] w9:p42 · w9:t1 · bash")
     items.push("  [2/2] w9:p43 · w9:t1 · zsh")
-    let f = picker_frame("p4", items, 6, 60)
+    let f = picker_frame("p4", items, 6, 60, client.theme.catppuccin())
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true
     for l in lines {
-        let n: u64 = 0
-        for _ in l.chars() { n = n + 1 }
+        // P9 (UG6): visible width (escapes invisible), the P2 contract.
+        let n = codepoint_count(strip_rev(l))
         if n != 60 { ok = false }
     }
     assert ok
-    assert lines[0].starts_with("┌")
+    assert lines[0].contains("┌")
     assert lines[0].contains("omni")
-    assert lines[1].starts_with("│")
+    assert lines[1].contains("│")
     assert lines[1].contains("> p4_")
     assert lines[2].contains("w9:p42")
     assert lines[3].contains("w9:p43")
-    assert lines[5].starts_with("└")
+    assert lines[5].contains("└")
     assert lines[5].contains("esc cancel")
     // Empty filter + no items still yields the exact rows x cols shape.
     let empty: Vec<str> = Vec.new()
-    let f2 = picker_frame("", empty, 6, 60)
+    let f2 = picker_frame("", empty, 6, 60, client.theme.catppuccin())
     assert f2.split("\r\n").len() == 6
     assert f2.split("\r\n")[1].contains("> _")
 }
@@ -1139,9 +1174,9 @@ test "picker frame is a rows x cols panel with prompt and items" {
 test "picker frame degrades on tiny sizes" {
     let items: Vec<str> = Vec.new()
     items.push("x")
-    assert picker_frame("a", items, 1, 20) == cell("> a_", 20, " ")
-    assert picker_frame("a", items, 2, 20).split("\r\n").len() == 2
-    assert picker_frame("a", items, 0, 20) == ""
+    assert picker_frame("a", items, 1, 20, client.theme.catppuccin()) == cell("> a_", 20, " ")
+    assert picker_frame("a", items, 2, 20, client.theme.catppuccin()).split("\r\n").len() == 2
+    assert picker_frame("a", items, 0, 20, client.theme.catppuccin()) == ""
 }
 // ---------------------------------------------------------------------------
 // P6f tests — ANSI color rendering (DESIGN-p6f-color.md §2-§3)
@@ -1150,7 +1185,7 @@ test "picker frame degrades on tiny sizes" {
 test "frame renders P6f ANSI screen content as herdr runs" {
     // The exact wire shape from evidence/color/probe/probe2-ansi-visible.txt.
     let screen = "\x1b[0m\x1b[38;5;1mRED\x1b[0m plain\nsecond line"
-    let f = frame(4, 40, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen, note: "" })
+    let f = frame(4, 40, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen, note: "", palette: client.theme.catppuccin() })
     let lines_out = f.split("\r\n")
     assert lines_out.len() == 4
     // The rows x cols invariant holds with escapes invisible.
@@ -1167,17 +1202,21 @@ test "frame renders P6f ANSI screen content as herdr runs" {
     // The plain content line renders unstyled.
     assert lines_out[2].contains("second line")
     assert !lines_out[2].contains("\x1b[38;5;1")
-    // Borders stay uncolored.
-    assert lines_out[0].starts_with("┌")
-    assert lines_out[3].starts_with("└")
+    // P9 (UG6): the borders carry the theme accent — the border glyphs are
+    // present, prefixed by their SGR.
+    assert lines_out[0].contains("┌")
+    assert lines_out[3].contains("└")
 }
 
-test "frame with plain screen is byte-identical to the P6e cell path" {
-    // Regression guard: uncolored screens emit no SGR at all.
-    let f = frame(4, 40, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "" })
-    assert !f.contains("\x1b[38;5;")
-    assert !f.contains("\x1b[0;")
+test "frame with plain screen emits no content SGR (P6e path under P9 chrome)" {
+    // Regression guard: uncolored screen content emits no SGR. The themed
+    // chrome (P9/UG6) carries RGB SGR on borders/status — the content stays
+    // byte-identical to the P6e cell() path.
+    let f = frame(4, 40, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
     let lines_out = f.split("\r\n")
+    // Content lines carry no 256-color SGR (the chrome palette is RGB).
+    assert !lines_out[1].contains("\x1b[38;5;")
+    assert !lines_out[2].contains("\x1b[38;5;")
     assert lines_out[1].contains("alpha")
     assert lines_out[2].contains("beta")
 }

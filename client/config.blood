@@ -1135,6 +1135,22 @@ pub fn ui_status_indicators(cfg: ParsedConfig) -> str {
     get_str(cfg, "ui.status_indicators", "dots")
 }
 
+// P10/UG17: ui.agent_panel_sort — "spaces" (default; herdr serde alias
+// "workspaces", config/model.rs:97-105) | "priority" (model.rs:995,1226).
+// herdr renames lowercase; venule normalizes the alias here.
+pub fn ui_agent_panel_sort(cfg: ParsedConfig) -> str {
+    let v = get_str(cfg, "ui.agent_panel_sort", "spaces")
+    if v == "workspaces" { "spaces" } else { v }
+}
+
+// P10/UG15: ui.mobile_width_threshold — the terminal width at or below
+// which herdr uses the mobile single-column layout (config/model.rs:948-950;
+// default 64).
+pub fn ui_mobile_width_threshold(cfg: ParsedConfig) -> u64 {
+    let v = get_int(cfg, "ui.mobile_width_threshold", 64)
+    if v > 0 { v.to_u64() } else { 64u64 }
+}
+
 // ui.sound.enabled — default true (herdr config/sound.rs:154-164).
 pub fn ui_sound_enabled(cfg: ParsedConfig) -> bool {
     get_bool(cfg, "ui.sound.enabled", true)
@@ -1455,5 +1471,29 @@ test "save_text round trips and truncates on rewrite (MemFs)" {
         assert ok2
         let back2 = std.sys.Fs.read_text("/venule-p9-config.toml")?
         assert back2 == "[theme]\nname = \"nord-2\"\n"
+    }
+}
+
+test "P10 config reads: agent_panel_sort normalizes the alias; mobile threshold defaults" {
+    provide { std.sys.SystemStdio } {
+        let empty = client.config.ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+        assert client.config.ui_agent_panel_sort(empty) == "spaces"
+        assert client.config.ui_mobile_width_threshold(empty) == 64
+        let src = "[ui]\nagent_panel_sort = \"priority\"\nmobile_width_threshold = 96\n"
+        match client.config.parse(src) {
+            .Ok(c) => {
+                assert client.config.ui_agent_panel_sort(c) == "priority"
+                assert client.config.ui_mobile_width_threshold(c) == 96
+            }
+            .Err(_) => assert false
+        }
+        let src2 = "[ui]\nagent_panel_sort = \"workspaces\"\n"
+        match client.config.parse(src2) {
+            .Ok(c2) => {
+                // herdr's serde alias workspaces -> Spaces.
+                assert client.config.ui_agent_panel_sort(c2) == "spaces"
+            }
+            .Err(_) => assert false
+        }
     }
 }

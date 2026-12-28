@@ -187,6 +187,27 @@ pub struct ManifestEntry {
 // P7 extends the consumed projection: the snapshot's workspaces/tabs arrays
 // feed the tiled desktop's tab bar (DESIGN-p7 — herdr renders the tab bar
 // client-side from the same snapshot, tabs.rs/render_tab_bar).
+// P10/UG17: one agent projection entry (ClientShellAgent, wire.rs:1070-1086).
+// The Option<String> identity fields (name/display_agent/agent/title/
+// terminal_title/terminal_title_stripped) degrade to "" (str_or); the
+// herdr label chain (agent_sidebar.rs:262-266) consumes them in order.
+pub struct SnapshotAgent {
+    pub pane_id: str
+    pub workspace_id: str
+    pub tab_id: str
+    pub name: str
+    pub display_agent: str
+    pub agent: str
+    pub title: str
+    pub terminal_title: str
+    pub terminal_title_stripped: str
+    pub agent_status: str // "idle" | "working" | "blocked" | "done" (wire deserializer; else unknown)
+    pub state_change_seq: u64
+    pub state_labels: Vec<(str, str)> // per-status label overrides (wire.rs:1083)
+    pub tokens: Vec<(str, str)> // agent metadata tokens (wire.rs:1084)
+    pub focused: bool
+}
+
 pub struct Snapshot {
     pub boot_id: str // P6i/UG18: the server boot id — the surface-lease request carries it
     pub focused_workspace_id: str
@@ -195,7 +216,16 @@ pub struct Snapshot {
     pub workspaces: Vec<SnapshotWorkspace>
     pub tabs: Vec<SnapshotTab>
     pub commands: Vec<ManifestEntry>
+    // P10/UG17 (DESIGN-p10 §1): the agent projection — herdr's agent panel
+    // rows come from THIS array (agents only; the server projection carries
+    // just is_agent_terminal panes, app/agents.rs:377-381), not from the full
+    // pane list. agent_order/agent_view_label drive the server-side agent
+    // view filter (agent_sidebar.rs:20-33).
+    pub agents: Vec<SnapshotAgent>
+    pub agent_order: Vec<str>
+    pub agent_view_label: str // "" = no agent view filter active
 }
+
 
 // One popup cell (CellData, wire.rs:697-709). fg/bg/modifier use the SAME
 // packing venule's P6f client.ansi.CellStyle already models (DESIGN §1.4),
@@ -402,7 +432,10 @@ pub fn empty_snapshot() -> Snapshot {
         focused_pane_id: "",
         workspaces: Vec.new(),
         tabs: Vec.new(),
-        commands: Vec.new()
+        commands: Vec.new(),
+        agents: Vec.new(),
+        agent_order: Vec.new(),
+        agent_view_label: ""
     }
 }
 
@@ -572,6 +605,38 @@ priv fn collect_labels(e: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
     }
     out
 }
+// P10/UG17: collect a Vec<(String,String)> wire field (state_labels /
+// tokens, wire.rs:1083-1084) into owned pairs. A missing field degrades
+// to empty; a short/malformed pair degrades to ("", "") rather than
+// failing the whole snapshot parse (the P6i git_ahead_behind guard idiom).
+priv fn collect_pairs(c: std.json.Cursor, key: str) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = Vec.new()
+    match c.get_field(key)? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..32 {
+                match arr.next_elem()? {
+                    .Some(pair_c) => {
+                        let p: std.json.Cursor = pair_c
+                        let k = match p.next_elem()? {
+                            .Some(k_c) => { k_c.as_str()? }
+                            .None => { "" }
+                        }
+                        let v = match p.next_elem()? {
+                            .Some(v_c) => { v_c.as_str()? }
+                            .None => { "" }
+                        }
+                        out.push((k, v))
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    out
+}
+
 
 // Parse the ClientShellSnapshot JSON (the `data` of a shell.snapshot.v1
 // EndpointControl). Replaces the session snapshot wholesale — the manifest
@@ -714,6 +779,59 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         }
         .None => { }
     }
+    // P10/UG17: the agent projection (ClientShellAgent, wire.rs:1070-1086)
+    // — herdr's agent panel rows come from THIS array (agents only). The
+    // Option<String> identity fields degrade to "" via str_or; the herdr
+    // label chain (agent_sidebar.rs:262-266) consumes them in order.
+    let agents_out: Vec<SnapshotAgent> = Vec.new()
+    match cur0.get_field("agents")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..64 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        agents_out.push(SnapshotAgent {
+                            pane_id: x.str_or("pane_id", "")?,
+                            workspace_id: x.str_or("workspace_id", "")?,
+                            tab_id: x.str_or("tab_id", "")?,
+                            name: x.str_or("name", "")?,
+                            display_agent: x.str_or("display_agent", "")?,
+                            agent: x.str_or("agent", "")?,
+                            title: x.str_or("title", "")?,
+                            terminal_title: x.str_or("terminal_title", "")?,
+                            terminal_title_stripped: x.str_or("terminal_title_stripped", "")?,
+                            agent_status: x.str_or("agent_status", "")?,
+                            state_change_seq: x.i64_or("state_change_seq", 0)?.to_u64(),
+                            state_labels: collect_pairs(x, "state_labels")?,
+                            tokens: collect_pairs(x, "tokens")?,
+                            focused: x.bool_or("focused", false)?
+                        })
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    // agent_order: the server-pushed sequence for an active agent view
+    // (agent_sidebar.rs:20-33); agent_view_label: the view's header label.
+    let order_out: Vec<str> = Vec.new()
+    match cur0.get_field("agent_order")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..64 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        let s: str = x.as_str()?
+                        order_out.push(s)
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    let view_label = cur0.str_or("agent_view_label", "")?
     s.snapshot = Snapshot {
         boot_id: cur0.str_or("boot_id", "")?,
         focused_workspace_id: cur0.str_or("focused_workspace_id", "")?,
@@ -721,7 +839,10 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         focused_pane_id: cur0.str_or("focused_pane_id", "")?,
         workspaces: ws_out,
         tabs: tabs_out,
-        commands: cmds
+        commands: cmds,
+        agents: agents_out,
+        agent_order: order_out,
+        agent_view_label: view_label
     }
 }
 
@@ -1929,6 +2050,40 @@ test "snapshot parsing extracts workspaces and tabs for the tab bar" {
         assert r2 is .None
         assert s2.snapshot.tabs.len() == 0
         assert s2.snapshot.workspaces.len() == 0
+    }
+}
+
+test "snapshot parsing extracts the agent projection (P10/UG17)" {
+    provide { std.sys.SystemStdio } {
+        // ClientShellAgent wire shape (wire.rs:1070-1086): Option identity
+        // fields null, state_labels/tokens pair arrays, agent_status string.
+        let data: str = "{\"focused_pane_id\":\"w9:p1Q\",\"agent_view_label\":\"My view\",\"agent_order\":[\"w9:pX\",\"w9:p1Q\"],\"agents\":[{\"pane_id\":\"w9:p1Q\",\"workspace_id\":\"w9\",\"tab_id\":\"w9:t1\",\"name\":null,\"display_agent\":\"huginn\",\"agent\":\"pi\",\"title\":\"Herdr Blood\",\"terminal_title\":\"pi - Herdr Blood\",\"terminal_title_stripped\":\"Herdr Blood\",\"agent_status\":\"idle\",\"state_change_seq\":32,\"state_labels\":[[\"idle\",\"2 subagents\"],[\"done\",\"x\"]],\"tokens\":[[\"agent_profile\",\"huginn\"]],\"focused\":true}]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.agents.len() == 1
+        let a = s.snapshot.agents[0]
+        assert a.pane_id == "w9:p1Q"
+        assert a.display_agent == "huginn"
+        assert a.name == "" // null degrades to ""
+        assert a.agent_status == "idle"
+        assert a.state_change_seq == 32
+        assert a.state_labels.len() == 2
+        assert a.state_labels[0].0 == "idle"
+        assert a.state_labels[0].1 == "2 subagents"
+        assert a.tokens.len() == 1
+        assert a.tokens[0].0 == "agent_profile"
+        assert a.tokens[0].1 == "huginn"
+        assert a.focused
+        assert s.snapshot.agent_order.len() == 2
+        assert s.snapshot.agent_view_label == "My view"
+        // Missing arrays degrade to empty (the sidebar keeps the P3a model).
+        let s2: Session = new_session()
+        let r2: Option<std.json.Bad> = try { { parse_snapshot("{\"focused_pane_id\":\"w1:p1\"}", mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        assert s2.snapshot.agents.len() == 0
+        assert s2.snapshot.agent_order.len() == 0
+        assert s2.snapshot.agent_view_label == ""
     }
 }
 

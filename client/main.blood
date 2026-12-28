@@ -152,6 +152,28 @@ priv fn load_cfg(path: str) -> (client.config.ParsedConfig, str, bool) needs { s
     }
 }
 
+// P10/UG17: build the sidebar groups through the agent-panel model —
+// agents-only rows when the endpoint snapshot carries the agent
+// projection (herdr parity, DESIGN-p10 §1 UG17); the P3a all-panes model
+// otherwise (degraded endpoint). sort/indicators read from the config
+// (ui.agent_panel_sort / ui.status_indicators).
+priv fn sidebar_groups(
+    panes: Vec<client.api.PaneRef>,
+    workspaces: Vec<client.api.WorkspaceRef>,
+    machine: str,
+    snap: client.endpoint.Snapshot,
+    cfg: client.config.ParsedConfig
+) -> Vec<client.sidebar.SidebarGroup> {
+    client.agentpanel.build_sidebar_groups(
+        panes,
+        workspaces,
+        machine,
+        snap,
+        client.config.ui_agent_panel_sort(cfg),
+        client.config.ui_status_indicators(cfg)
+    )
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio } {
     provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
         let rc = client.host.HostTerm.term_init()
@@ -247,6 +269,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let settings_toast = if args.toast.is_empty() { "system" } else { args.toast.clone() }
         let settings_integrations: Vec<str> = Vec.new()
         let previous_pane_id = ""
+        // P10/UG17: the agent-panel content fingerprint (per-agent
+        // pane_id:status:seq:focused) — the per-tick sidebar rebuild fires
+        // only when it changes (DESIGN-p10 §2).
+        let agent_sync_key = ""
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
         // the command manifest, popup surface and popup input live there
@@ -452,10 +478,26 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if rp.len() > 0 {
                     panes = rp
                     workspaces = client.api.workspace_list() ?? Vec.new()
-                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                     total = panes.len()
                     if total > 0 && sel >= total { sel = total - 1 }
                 }
+            }
+
+            // P10/UG17 (DESIGN-p10 §1): the sidebar lists AGENTS ONLY when
+            // the endpoint snapshot carries the agent projection — herdr's
+            // agent panel rows come from snapshot.agents (agent_sidebar.rs),
+            // not the full pane list. Rebuild only when the panel content
+            // changes; no agents (degraded endpoint) keeps the P3a model.
+            let agent_fp = ""
+            for ai in 0..ep_session.snapshot.agents.len() {
+                let ag = ep_session.snapshot.agents[ai]
+                let fstr = if ag.focused { "1" } else { "0" }
+                agent_fp = "${agent_fp}${ag.pane_id}:${ag.agent_status}:${ag.state_change_seq}:${fstr};"
+            }
+            if agent_fp != agent_sync_key {
+                agent_sync_key = agent_fp.clone()
+                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
             }
             // P7: the SERVER focus is authoritative for the tiled view — the
             // surface highlights the focused pane, so the selection follows it
@@ -876,7 +918,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 if renamed {
                                     note = "renamed workspace ${ws_id} -> ${rename_label}"
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                 } else {
                                     note = "ERR workspace.rename failed"
                                 }
@@ -926,7 +968,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = "closed workspace ${confirm_id}"
                                     panes = client.api.pane_list() ?? Vec.new()
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                     total = panes.len()
                                     if total == 0 { quit = true }
                                     else {
@@ -942,7 +984,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = "closed ${confirm_id}"
                                     panes = client.api.pane_list() ?? Vec.new()
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                     total = panes.len()
                                     if total == 0 { quit = true }
                                     else if sel >= total { sel = total - 1 }
@@ -954,7 +996,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = "closed ${confirm_id}"
                                     panes = client.api.pane_list() ?? Vec.new()
                                     workspaces = client.api.workspace_list() ?? Vec.new()
-                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                     total = panes.len()
                                     if total == 0 { quit = true }
                                     else {
@@ -1652,6 +1694,81 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         note_ticks = 20
                                     }
                                 }
+                                // P10/UG17 (herdr actions.rs:893-925): the
+                                // agent-scoped navigation over the ordered
+                                // agent panel — replaces the flat pane-cycle
+                                // (next/previous_agent) and digit-select
+                                // (focus_agent) approximations.
+                                .NextAgent => {
+                                    let target = client.agentpanel.agent_cycle(
+                                        ep_session.snapshot.agents.clone(),
+                                        ep_session.snapshot.agent_order.clone(),
+                                        ep_session.snapshot.agent_view_label.clone(),
+                                        client.config.ui_agent_panel_sort(cfg),
+                                        ep_session.snapshot.focused_pane_id.clone(),
+                                        true
+                                    )
+                                    if target.is_empty() {
+                                        note = "no agents to cycle"
+                                        note_ticks = 20
+                                    } else {
+                                        let tidx: u64 = 0
+                                        for i in 0..total {
+                                            if panes[i].pane_id == target { tidx = i }
+                                        }
+                                        let fok = client.api.pane_focus(target.clone()) ?? false
+                                        if fok { sel = tidx; note = "focus ${target} (next agent)"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    }
+                                }
+                                .PrevAgent => {
+                                    let target = client.agentpanel.agent_cycle(
+                                        ep_session.snapshot.agents.clone(),
+                                        ep_session.snapshot.agent_order.clone(),
+                                        ep_session.snapshot.agent_view_label.clone(),
+                                        client.config.ui_agent_panel_sort(cfg),
+                                        ep_session.snapshot.focused_pane_id.clone(),
+                                        false
+                                    )
+                                    if target.is_empty() {
+                                        note = "no agents to cycle"
+                                        note_ticks = 20
+                                    } else {
+                                        let tidx: u64 = 0
+                                        for i in 0..total {
+                                            if panes[i].pane_id == target { tidx = i }
+                                        }
+                                        let fok = client.api.pane_focus(target.clone()) ?? false
+                                        if fok { sel = tidx; note = "focus ${target} (prev agent)"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    }
+                                }
+                                .FocusAgent(d) => {
+                                    // herdr FocusAgent(digit-1) -> agents[index]
+                                    // (actions.rs:893-901; matched_index is
+                                    // digit-1, keybinds.rs:311-323); venule
+                                    // keeps the digit and indexes d-1 — same
+                                    // target.
+                                    let target = client.agentpanel.agent_at(
+                                        ep_session.snapshot.agents.clone(),
+                                        ep_session.snapshot.agent_order.clone(),
+                                        ep_session.snapshot.agent_view_label.clone(),
+                                        client.config.ui_agent_panel_sort(cfg),
+                                        if d >= 1 { d - 1 } else { 0 }
+                                    )
+                                    if target.is_empty() {
+                                        note = "no agent ${d}"
+                                        note_ticks = 20
+                                    } else {
+                                        let tidx: u64 = 0
+                                        for i in 0..total {
+                                            if panes[i].pane_id == target { tidx = i }
+                                        }
+                                        let fok = client.api.pane_focus(target.clone()) ?? false
+                                        if fok { sel = tidx; note = "focus ${target} (agent ${d})"; note_ticks = 20 }
+                                        else { note = "ERR pane.focus"; note_ticks = 20 }
+                                    }
+                                }
                                 .Select(d) => {
                                     // P7b/UG2 (herdr parity): switch_tab digits
                                     // select TABS of the focused workspace
@@ -1816,7 +1933,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         // new pane is selectable.
                                         panes = client.api.pane_list() ?? Vec.new()
                                         workspaces = client.api.workspace_list() ?? Vec.new()
-                                        groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                         total = panes.len()
                                         if total > 0 && sel >= total { sel = total - 1 }
                                     }
@@ -1852,7 +1969,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                                 note = "closed ${tab_id}"
                                                 panes = client.api.pane_list() ?? Vec.new()
                                                 workspaces = client.api.workspace_list() ?? Vec.new()
-                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                                 total = panes.len()
                                                 if total == 0 { quit = true }
                                                 else if sel >= total { sel = total - 1 }
@@ -1885,7 +2002,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         } else {
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             let new_sel = sel
                                             let in_tab: u64 = 0
@@ -1915,7 +2032,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         } else {
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             let new_sel = sel
                                             let in_tab: u64 = 0
@@ -2042,7 +2159,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                                 note = "closed ${pid}"
                                                 panes = client.api.pane_list() ?? Vec.new()
                                                 workspaces = client.api.workspace_list() ?? Vec.new()
-                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                                 total = panes.len()
                                                 if total == 0 { quit = true }
                                                 else {
@@ -2072,7 +2189,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         if mo.changed {
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             // Selection stays on the moved pane.
                                             for i in 0..panes.len() {
@@ -2109,7 +2226,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
                                         panes = client.api.pane_list() ?? Vec.new()
                                         workspaces = client.api.workspace_list() ?? Vec.new()
-                                        groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                         total = panes.len()
                                         if total > 0 && sel >= total { sel = total - 1 }
                                         need_clear = true
@@ -2139,7 +2256,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             note = "closed workspace ${fws}"
                                             panes = client.api.pane_list() ?? Vec.new()
                                             workspaces = client.api.workspace_list() ?? Vec.new()
-                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                             total = panes.len()
                                             if total == 0 { quit = true }
                                             else {

@@ -194,6 +194,22 @@ pub fn attach_tokens(groups: Vec<SidebarGroup>, snap_ws: Vec<client.endpoint.Sna
     out
 }
 
+// Typed selectable row identity: workspace navigation is distinct from pane focus.
+pub enum SelectableRow {
+    Workspace { workspace_id: str },
+    Pane { pane_id: str, pane_index: u64 },
+}
+
+fn list_window(source: Vec<str>, offset: u64, height: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start = if offset + height > source.len() { if source.len() > height { source.len() - height } else { 0 } } else { offset }
+    for i in start..source.len() {
+        if out.len() >= height { break }
+        out.push(source[i].clone())
+    }
+    out
+}
+
 // --- Frame rendering ---
 
 // Display width in cells (P6i: herdr's display_width model — UAX #11 +
@@ -486,15 +502,12 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
             if row.rendered_rows.len() > 0 { for ar in 0..row.rendered_rows.len() { lines.push(client.render.cell(row.rendered_rows[ar], content_w, " ")) } } else { lines.push(agent_row_line(row, row.pane_index == sel, content_w, p)) }
         }
     }
-    // Overflow: herdr scrolls; venule P3a truncates and notes the rest.
-    if lines.len() > content_rows {
-        let keep = if content_rows >= 1 { content_rows - 1 } else { 0 }
-        let dropped = lines.len() - keep
-        let trimmed: Vec<str> = Vec.new()
-        for i in 0..keep { trimmed.push(lines[i].clone()) }
-        trimmed.push(client.render.cell("   … +${dropped} more", content_w, " "))
-        lines = trimmed
-    }
+    // S4: render a clipped window rather than replacing the tail with a count.
+    // Keep the selected pane visible; the offset is a row offset within the
+    // assembled workspace/agent list, matching the variable-height list model.
+    let max_offset = if lines.len() > content_rows { lines.len() - content_rows } else { 0 }
+    let scroll_offset = if sel < max_offset { sel } else { max_offset }
+    lines = list_window(lines, scroll_offset, content_rows)
 
     let body: Vec<str> = Vec.new()
     // P9 (UG6): the box chrome — borders surface_dim (herdr's separator
@@ -561,6 +574,15 @@ priv fn fixture_workspaces() -> Vec<client.api.WorkspaceRef> {
     ws
 }
 
+
+test "overflow list viewport advances and changes visible window" {
+    let source: Vec<str> = Vec.new()
+    for i in 0..8 { source.push("row-${i}") }
+    let window = list_window(source, 3, 3)
+    assert window.len() == 3
+    assert window[0] == "row-3"
+    assert window[2] == "row-5"
+}
 
 test "status labels map per the README table" {
     assert status_label("working", false, false) == "working"

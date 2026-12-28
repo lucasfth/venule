@@ -16,3 +16,6 @@ evidence/command-bindings/probe_api
 evidence/command-bindings/probe_endpoint
 evidence/command-bindings/proof
 evidence/mouse/proof
+# P6j item-3 proof: stdout.txt is byte-identical to session.log (the
+# harness mirrors its log to stdout) — redundant 1.4MB duplicate.
+evidence/p6j/input/stdout.txt

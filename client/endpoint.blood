@@ -746,23 +746,13 @@ priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u6
     (w, h)
 }
 
-// PaneSurfaceFrame (wire.rs:1268-1281): boot_id, projection_revision,
-// surface_revision, frame, panes, splits, popup, graphics. P7 decodes and
-// KEEPS everything up to `popup` (the tiled surface cells, the per-pane
-// rects and the split handles — the desktop view's content + hit-test
-// data) and ignores `graphics` (the message is length-delimited, so the
-// tail needs no parse).
-pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
-    let boot: str = cur_str(mut c)
-    let proj_rev: u64 = cur_int(mut c)
-    let surf_rev: u64 = cur_int(mut c)
-    // Main frame: KEEP — the server-rendered tiled surface of the active
-    // tab (AUDIT UG1: the P6g decoder walked and discarded this frame).
-    let cells_out: Vec<PopupCell> = Vec.new()
-    let (fw, fh) = decode_framedata(mut c, true, mut cells_out)
-    // panes: Vec<PaneSurfacePane> (wire.rs:1090-1111) — decode fully: the
-    // rects drive pane-grid hit-testing (P6h-deferred layout clicks) and
-    // the focused flag tracks the server focus.
+
+// Decode a Vec<PaneSurfacePane> (wire.rs:1090-1111): the rects drive
+// pane-grid hit-testing (P6h-deferred layout clicks) and the focused flag
+// tracks the server focus. Shared by the full-frame decoder (tag 13) and
+// the retained-surface patch decoder (tag 19) — both carry the same wire
+// encoding for their pane lists.
+priv fn decode_surface_panes(mut c: Cur) -> Vec<SurfacePane> {
     let np: u64 = cur_int(mut c)
     let panes_out: Vec<SurfacePane> = Vec.new()
     let pi: u64 = 0
@@ -818,6 +808,25 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
         })
         pi = pi + 1
     }
+    panes_out
+}
+// PaneSurfaceFrame (wire.rs:1268-1281): boot_id, projection_revision,
+// surface_revision, frame, panes, splits, popup, graphics. P7 decodes and
+// KEEPS everything up to `popup` (the tiled surface cells, the per-pane
+// rects and the split handles — the desktop view's content + hit-test
+// data) and ignores `graphics` (the message is length-delimited, so the
+// tail needs no parse).
+pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
+    let boot: str = cur_str(mut c)
+    let proj_rev: u64 = cur_int(mut c)
+    let surf_rev: u64 = cur_int(mut c)
+    // Main frame: KEEP — the server-rendered tiled surface of the active
+    // tab (AUDIT UG1: the P6g decoder walked and discarded this frame).
+    let cells_out: Vec<PopupCell> = Vec.new()
+    let (fw, fh) = decode_framedata(mut c, true, mut cells_out)
+    // panes: Vec<PaneSurfacePane> — decode fully via the shared helper
+    // (the same wire encoding rides in a PaneSurfacePatch's pane list).
+    let panes_out: Vec<SurfacePane> = decode_surface_panes(mut c)
     // splits: Vec<PaneSurfaceSplit> (wire.rs:1124-1132) — decode fully: the
     // hit_rects drive split-divider drag (layout.set_split_ratio, herdr
     // mouse.rs:2205-2218 + pane_split_ratio 441-451).
@@ -899,6 +908,246 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
     }
 }
 
+
+// P6j: PaneSurfacePatch (tag 19, wire.rs:1299-1310) — the retained-surface
+// live update: incremental cell-row patches against the last committed
+// full surface. The server's retained path (headless/retained_surface.rs
+// :227+) sends these for PTY-only content changes (pane output without a
+// projection change); before P6j venule SKIPPED the tag and the tiled view
+// advanced only on full frames — the surface froze during output-only
+// bursts (DESIGN-p6j §2). The client-side application mirrors herdr's
+// client/shell/surface_patch.rs:106-167: validate the baseline (boot +
+// projection revisions, base == current rev, next == +1), reject while a
+// popup shows, require every updated pane to exist with matching geometry,
+// require every row to be non-empty, frame-fitting and contained in one
+// updated pane's inner_rect (or its scrollbar column), then apply
+// all-or-nothing: rows overwrite cells, pane metadata replaces, the
+// revision advances. The cursor field is dropped (venule retains no cursor
+// — the full-frame path drops it too). A rejected patch is DROPPED: the
+// surface stands stale until the next full render, exactly as herdr's
+// client behaves on Rejected (it recomposes from its stale surface).
+pub fn decode_pane_surface_patch(mut c: Cur, mut s: Session) {
+    let boot: str = cur_str(mut c)
+    let proj_rev: u64 = cur_int(mut c)
+    let base_rev: u64 = cur_int(mut c)
+    let rev: u64 = cur_int(mut c)
+    // Baseline validation (surface_patch.rs:113-126).
+    if !s.surface.has { return }
+    if boot != s.surface.boot_id { return }
+    if proj_rev != s.surface.projection_revision { return }
+    if base_rev != s.surface.surface_revision { return }
+    if rev != s.surface.surface_revision + 1 { return }
+    // The popup surface rejects patches (surface_patch.rs:122).
+    if s.popup.active { return }
+    // rows: Vec<PaneSurfacePatchRow { x u16, y u16, cells Vec<CellData> }>
+    let nrows: u64 = cur_int(mut c)
+    let row_x: Vec<u64> = Vec.new()
+    let row_y: Vec<u64> = Vec.new()
+    let row_cells: Vec<Vec<PopupCell>> = Vec.new()
+    let ri: u64 = 0
+    while ri < nrows {
+        let x: u64 = cur_int(mut c)
+        let y: u64 = cur_int(mut c)
+        let ncell: u64 = cur_int(mut c)
+        let cells: Vec<PopupCell> = Vec.new()
+        let ci: u64 = 0
+        while ci < ncell {
+            let cell: PopupCell = decode_cell(mut c)
+            cells.push(cell)
+            ci = ci + 1
+        }
+        row_x.push(x)
+        row_y.push(y)
+        row_cells.push(cells)
+        ri = ri + 1
+    }
+    // panes: updated metadata — the same wire encoding as the full frame.
+    let panes_upd: Vec<SurfacePane> = decode_surface_panes(mut c)
+    // cursor: Option<CursorState{x u16, y u16, visible bool, shape u8}> —
+    // dropped (venule retains no cursor; the full-frame path drops it too).
+    if cur_flag(mut c) {
+        let _cx: u64 = cur_int(mut c)
+        let _cy: u64 = cur_int(mut c)
+        let _cv: bool = cur_flag(mut c)
+        let _cs: u64 = cur_int(mut c)
+    }
+    // Every updated pane must exist with matching geometry
+    // (surface_patch.rs:128-138 pane_geometry_matches).
+    let ui: u64 = 0
+    while ui < panes_upd.len() {
+        let upd: SurfacePane = panes_upd[ui]
+        let hit: u64 = 0
+        let found: bool = false
+        while hit < s.surface.panes.len() {
+            if s.surface.panes[hit].pane_id == upd.pane_id {
+                found = true
+                let ex: SurfacePane = s.surface.panes[hit]
+                if ex.rect.x != upd.rect.x || ex.rect.y != upd.rect.y || ex.rect.width != upd.rect.width || ex.rect.height != upd.rect.height { return }
+                if ex.inner_rect.x != upd.inner_rect.x || ex.inner_rect.y != upd.inner_rect.y || ex.inner_rect.width != upd.inner_rect.width || ex.inner_rect.height != upd.inner_rect.height { return }
+                if ex.focused != upd.focused { return }
+                if ex.pixel_width != upd.pixel_width || ex.pixel_height != upd.pixel_height { return }
+            }
+            hit = hit + 1
+        }
+        if !found { return }
+        ui = ui + 1
+    }
+    // Row validation (surface_patch.rs:139-167): non-empty, frame-fitting,
+    // and contained in one updated pane's inner_rect or scrollbar column.
+    let rj: u64 = 0
+    while rj < row_cells.len() {
+        let x: u64 = row_x[rj]
+        let y: u64 = row_y[rj]
+        let len: u64 = row_cells[rj].len()
+        if len == 0 { return }
+        if x + len > s.surface.width { return }
+        if y >= s.surface.height { return }
+        if y * s.surface.width + x + len > s.surface.cells.len() { return }
+        let ok: bool = false
+        let pj: u64 = 0
+        while pj < panes_upd.len() {
+            let pane: SurfacePane = panes_upd[pj]
+            let term: bool = x >= pane.inner_rect.x && y >= pane.inner_rect.y && y < pane.inner_rect.y + pane.inner_rect.height && x + len <= pane.inner_rect.x + pane.inner_rect.width
+            // scrollbar_rect: the updated pane's when present, else the
+            // existing pane's (surface_patch.rs:150-156 or_else fallback).
+            let sb: SurfaceRect = pane.scrollbar_rect
+            if !pane.has_scrollbar {
+                let ej: u64 = 0
+                while ej < s.surface.panes.len() {
+                    if s.surface.panes[ej].pane_id == pane.pane_id && s.surface.panes[ej].has_scrollbar { sb = s.surface.panes[ej].scrollbar_rect }
+                    ej = ej + 1
+                }
+            }
+            let sb_ok: bool = pane.has_scrollbar && x == sb.x && y >= sb.y && y < sb.y + sb.height && len == sb.width
+            if term || sb_ok { ok = true }
+            pj = pj + 1
+        }
+        if !ok { return }
+        rj = rj + 1
+    }
+    // Apply — all-or-nothing: every validation above passed.
+    let ak: u64 = 0
+    while ak < row_cells.len() {
+        let start: u64 = row_y[ak] * s.surface.width + row_x[ak]
+        let bj: u64 = 0
+        while bj < row_cells[ak].len() {
+            s.surface.cells[start + bj] = row_cells[ak][bj].clone()
+            bj = bj + 1
+        }
+        ak = ak + 1
+    }
+    // Pane metadata replacement (herdr: *existing = updated.clone()).
+    let uk: u64 = 0
+    while uk < panes_upd.len() {
+        let upd: SurfacePane = panes_upd[uk].clone()
+        let vk: u64 = 0
+        while vk < s.surface.panes.len() {
+            let same: bool = s.surface.panes[vk].pane_id == upd.pane_id
+            if same { s.surface.panes[vk] = upd.clone() }
+            vk = vk + 1
+        }
+        uk = uk + 1
+    }
+    s.surface.surface_revision = rev
+}
+
+// Encode one synthetic PaneSurfacePatch payload for the tests (the wire
+// order: boot_id, proj_rev, base_rev, rev, rows, panes, cursor).
+priv fn test_patch_payload(boot: str, proj: u64, base: u64, rev: u64, rows_x: Vec<u64>, rows_y: Vec<u64>, row_syms: Vec<str>, pane_ids: Vec<str>, with_panes: bool) -> std.bytes.Bytes {
+    let p: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p, 19) // ServerMessage::PaneSurfacePatch tag
+    wc_str(mut p, boot)
+    wc_push(mut p, proj)
+    wc_push(mut p, base)
+    wc_push(mut p, rev)
+    wc_push(mut p, rows_x.len())
+    let ri: u64 = 0
+    while ri < rows_x.len() {
+        wc_push(mut p, rows_x[ri])
+        wc_push(mut p, rows_y[ri])
+        let syms: str = row_syms[ri]
+        wc_push(mut p, syms.len()) // one byte per symbol keeps the test simple
+        let ci: u64 = 0
+        while ci < syms.len() {
+            let sym: str = syms[ci..ci + 1]
+            wc_str(mut p, sym)
+            wc_push(mut p, 0) // fg
+            wc_push(mut p, 0) // bg
+            wc_push(mut p, 0) // modifier
+            wc_push(mut p, 0) // skip: false
+            wc_push(mut p, 0) // hyperlink: None
+            ci = ci + 1
+        }
+        ri = ri + 1
+    }
+    if with_panes {
+        wc_push(mut p, pane_ids.len())
+        let pi: u64 = 0
+        while pi < pane_ids.len() {
+            wc_str(mut p, pane_ids[pi])
+            wc_push(mut p, 7) // content_revision
+            wc_push(mut p, 10); wc_push(mut p, 20); wc_push(mut p, 30); wc_push(mut p, 5) // rect
+            wc_push(mut p, 11); wc_push(mut p, 21); wc_push(mut p, 28); wc_push(mut p, 3) // inner_rect
+            wc_push(mut p, 0) // scrollbar_rect: None
+            wc_push(mut p, 0) // scroll: None
+            wc_push(mut p, 1) // focused
+            wc_push(mut p, 0) // mouse_reporting
+            wc_push(mut p, 0) // sgr_pixel_mouse
+            wc_push(mut p, 0) // alternate_screen_active
+            wc_push(mut p, 224); wc_push(mut p, 48) // pixel_width/height
+            pi = pi + 1
+        }
+    } else {
+        wc_push(mut p, 0)
+    }
+    wc_push(mut p, 0) // cursor: None
+    p
+}
+
+// Encode one synthetic full PaneSurface frame for the tests: 40x25 surface,
+// one pane w9:pX at inner_rect (11,21,28,3), all cells the given symbol.
+priv fn test_surface_frame_payload(boot: str, proj: u64, rev: u64, sym: str) -> std.bytes.Bytes {
+    let p: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p, 13) // ServerMessage::PaneSurface tag
+    wc_str(mut p, boot)
+    wc_push(mut p, proj)
+    wc_push(mut p, rev)
+    // main FrameData: 1000 cells (40x25), width 40, height 25, no cursor/hyperlinks/graphics
+    wc_push(mut p, 1000)
+    let ci: u64 = 0
+    while ci < 1000 {
+        wc_str(mut p, sym)
+        wc_push(mut p, 0)
+        wc_push(mut p, 0)
+        wc_push(mut p, 0)
+        wc_push(mut p, 0)
+        wc_push(mut p, 0)
+        ci = ci + 1
+    }
+    wc_push(mut p, 40)
+    wc_push(mut p, 25)
+    wc_push(mut p, 0) // cursor None
+    wc_push(mut p, 0) // hyperlinks len
+    wc_push(mut p, 0) // graphics len
+    // panes: one (w9:pX) matching the test_patch_payload pane geometry
+    wc_push(mut p, 1)
+    wc_str(mut p, "w9:pX")
+    wc_push(mut p, 3) // content_revision
+    wc_push(mut p, 10); wc_push(mut p, 20); wc_push(mut p, 30); wc_push(mut p, 5) // rect
+    wc_push(mut p, 11); wc_push(mut p, 21); wc_push(mut p, 28); wc_push(mut p, 3) // inner_rect
+    wc_push(mut p, 0) // scrollbar_rect None
+    wc_push(mut p, 0) // scroll None
+    wc_push(mut p, 1) // focused
+    wc_push(mut p, 0)
+    wc_push(mut p, 0)
+    wc_push(mut p, 0)
+    wc_push(mut p, 224); wc_push(mut p, 48)
+    // splits: none; popup: None
+    wc_push(mut p, 0)
+    wc_push(mut p, 0)
+    p
+}
+
 // --- server message dispatch --------------------------------------------------
 
 // One length-delimited ServerMessage payload (frame header already stripped).
@@ -952,9 +1201,16 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
                 s.notif_queue.push(n)
             }
         }
+    } else if tag == 19 {
+        // P6j: PaneSurfacePatch — the retained-surface live update for
+        // PTY-only content changes. Applied to the last full surface with
+        // herdr's client-side validation (client/shell/surface_patch.rs);
+        // a failed validation drops the patch (the next full render
+        // re-syncs).
+        decode_pane_surface_patch(mut c, mut s)
     }
     // Every other tag (6 WindowTitle, 8 MouseCapture, 12 legacy
-    // ClientShellSnapshot, 17 KeyboardReportAll, 19 PaneSurfacePatch, ...)
+    // ClientShellSnapshot, 17 KeyboardReportAll, 18 ResponseChunk, ...)
     // is skipped by frame length — observed live, DESIGN §1.4.
 }
 
@@ -1722,4 +1978,146 @@ test "tick_notifications promotes at deadline; off drops at arrival" {
         assert s2.notif_current.title.is_empty()
         assert s2.notif_queue.len() == 0
     }
+}
+
+test "a synthetic PaneSurfacePatch applies rows and pane metadata to the retained surface" {
+    // P6j: the retained-surface live update. Baseline: a 40x25 full surface
+    // (rev 5, one pane w9:pX). The patch (base 5 -> rev 6) replaces the row
+    // segment at (12,22) inside the pane's inner_rect and updates the pane's
+    // metadata (content_revision 3 -> 7).
+    let s: Session = new_session()
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
+    process_message(move payload, mut s)
+    assert s.surface.has
+    assert s.surface.surface_revision == 5
+    assert s.surface.cells[0].symbol == "x"
+    let rx: Vec<u64> = Vec.new()
+    rx.push(12)
+    let ry: Vec<u64> = Vec.new()
+    ry.push(22)
+    let rs: Vec<str> = Vec.new()
+    rs.push("ab")
+    let pid: Vec<str> = Vec.new()
+    pid.push("w9:pX")
+    let patch: std.bytes.Bytes = test_patch_payload("boot-1", 1, 5, 6, rx, ry, rs, pid, true)
+    let payload2: Vec<u8> = std.bytes.Bytes.into_vec(move patch)
+    process_message(move payload2, mut s)
+    assert s.surface.surface_revision == 6
+    // the row segment was overwritten in place
+    assert s.surface.cells[22 * 40 + 12].symbol == "a"
+    assert s.surface.cells[22 * 40 + 13].symbol == "b"
+    // untouched cells stand
+    assert s.surface.cells[0].symbol == "x"
+    assert s.surface.cells[22 * 40 + 11].symbol == "x"
+    // the pane metadata was replaced (content_revision 3 -> 7)
+    let p0: client.endpoint.SurfacePane = s.surface.panes[0]
+    assert p0.pane_id == "w9:pX"
+    assert p0.content_revision == 7
+}
+
+test "a stale-base, rev-gap or popup patch is dropped" {
+    let s: Session = new_session()
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
+    process_message(move payload, mut s)
+    let rx: Vec<u64> = Vec.new()
+    rx.push(12)
+    let ry: Vec<u64> = Vec.new()
+    ry.push(22)
+    let rs: Vec<str> = Vec.new()
+    rs.push("ab")
+    let pid: Vec<str> = Vec.new()
+    pid.push("w9:pX")
+    // stale base (4 != current 5)
+    let p1: std.bytes.Bytes = test_patch_payload("boot-1", 1, 4, 5, rx.clone(), ry.clone(), rs.clone(), pid.clone(), true)
+    let pl1: Vec<u8> = std.bytes.Bytes.into_vec(move p1)
+    process_message(move pl1, mut s)
+    assert s.surface.surface_revision == 5
+    assert s.surface.cells[22 * 40 + 12].symbol == "x"
+    // rev gap (base 5, rev 7 != 6)
+    let p2: std.bytes.Bytes = test_patch_payload("boot-1", 1, 5, 7, rx.clone(), ry.clone(), rs.clone(), pid.clone(), true)
+    let pl2: Vec<u8> = std.bytes.Bytes.into_vec(move p2)
+    process_message(move pl2, mut s)
+    assert s.surface.surface_revision == 5
+    // boot mismatch
+    let p3: std.bytes.Bytes = test_patch_payload("boot-2", 1, 5, 6, rx.clone(), ry.clone(), rs.clone(), pid.clone(), true)
+    let pl3: Vec<u8> = std.bytes.Bytes.into_vec(move p3)
+    process_message(move pl3, mut s)
+    assert s.surface.surface_revision == 5
+    // projection mismatch
+    let p4: std.bytes.Bytes = test_patch_payload("boot-1", 2, 5, 6, rx.clone(), ry.clone(), rs.clone(), pid.clone(), true)
+    let pl4: Vec<u8> = std.bytes.Bytes.into_vec(move p4)
+    process_message(move pl4, mut s)
+    assert s.surface.surface_revision == 5
+}
+
+test "a patch row outside every updated pane's inner_rect is dropped" {
+    let s: Session = new_session()
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
+    process_message(move payload, mut s)
+    // (2,2) fits the 40x25 frame but sits outside inner_rect (11,21,28,3)
+    let rx: Vec<u64> = Vec.new()
+    rx.push(2)
+    let ry: Vec<u64> = Vec.new()
+    ry.push(2)
+    let rs: Vec<str> = Vec.new()
+    rs.push("zz")
+    let pid: Vec<str> = Vec.new()
+    pid.push("w9:pX")
+    let patch: std.bytes.Bytes = test_patch_payload("boot-1", 1, 5, 6, rx, ry, rs, pid, true)
+    let payload2: Vec<u8> = std.bytes.Bytes.into_vec(move patch)
+    process_message(move payload2, mut s)
+    assert s.surface.surface_revision == 5
+    assert s.surface.cells[2 * 40 + 2].symbol == "x"
+}
+
+test "a patch with an unknown or geometry-drifted pane is dropped" {
+    let s: Session = new_session()
+    let full: std.bytes.Bytes = test_surface_frame_payload("boot-1", 1, 5, "x")
+    let payload: Vec<u8> = std.bytes.Bytes.into_vec(move full)
+    process_message(move payload, mut s)
+    let rx: Vec<u64> = Vec.new()
+    rx.push(12)
+    let ry: Vec<u64> = Vec.new()
+    ry.push(22)
+    let rs: Vec<str> = Vec.new()
+    rs.push("ab")
+    // unknown pane id
+    let pid: Vec<str> = Vec.new()
+    pid.push("w9:pZZ")
+    let p1: std.bytes.Bytes = test_patch_payload("boot-1", 1, 5, 6, rx.clone(), ry.clone(), rs.clone(), pid.clone(), true)
+    let pl1: Vec<u8> = std.bytes.Bytes.into_vec(move p1)
+    process_message(move pl1, mut s)
+    assert s.surface.surface_revision == 5
+    // geometry drift: same id, shifted rect (the helper writes rect 10,20,30,5;
+    // build a drift variant inline by re-encoding with a shifted inner_rect)
+    let p2: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p2, 19)
+    wc_str(mut p2, "boot-1")
+    wc_push(mut p2, 1)
+    wc_push(mut p2, 5)
+    wc_push(mut p2, 6)
+    wc_push(mut p2, 1) // one row
+    wc_push(mut p2, 12)
+    wc_push(mut p2, 22)
+    wc_push(mut p2, 1) // one cell
+    wc_str(mut p2, "a")
+    wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0)
+    wc_push(mut p2, 1) // one pane
+    wc_str(mut p2, "w9:pX")
+    wc_push(mut p2, 7)
+    wc_push(mut p2, 10); wc_push(mut p2, 20); wc_push(mut p2, 30); wc_push(mut p2, 5) // rect (matches)
+    wc_push(mut p2, 12); wc_push(mut p2, 21); wc_push(mut p2, 28); wc_push(mut p2, 3) // inner_rect x DRIFTED (12 != 11)
+    wc_push(mut p2, 0)
+    wc_push(mut p2, 0)
+    wc_push(mut p2, 1)
+    wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0)
+    wc_push(mut p2, 224); wc_push(mut p2, 48)
+    wc_push(mut p2, 0) // cursor None
+    let pl2: Vec<u8> = std.bytes.Bytes.into_vec(move p2)
+    process_message(move pl2, mut s)
+    assert s.surface.surface_revision == 5
+    assert s.surface.cells[22 * 40 + 12].symbol == "x"
 }

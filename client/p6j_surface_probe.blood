@@ -1,0 +1,161 @@
+namespace client.p6j_surface_probe
+
+// ---------------------------------------------------------------------------
+// client.p6j_surface_probe — P6j diagnostic: endpoint surface-push latency.
+//
+// The P6j item-3 proof failed its chord-render checks even though the client
+// decoded + forwarded every chord (P6JDBG ok=true) — the tiled surface froze
+// mid-run. This probe isolates WHY: it connects the endpoint (herdr-client
+// .sock), declares a surface, drains with venule's REAL decode path, and
+// logs EVERY surface-frame arrival (timestamp + revisions + content markers)
+// while IT drives pane-content changes over the herdr.sock API:
+//
+//   t+3s  pane.send_text "cat -v\r"     (start cat -v in the scratch pane)
+//   t+5s  pane.send_keys ["alt+a"]      (cat -v must echo ^[a)
+//   t+7s  pane.send_keys ["ctrl+shift+x"] (cat -v must echo ^X)
+//   t+9s  pane.send_text "echo DONE\r"  (zsh output after cat -v exits? no —
+//         goes to cat -v; a second marker: plain text into cat -v)
+//   observe until t+13s, then report.
+//
+// Ground truth: a final pane.read of the scratch pane shows what the pane
+// ACTUALLY contains, independent of the surface path.
+//
+// Read-mostly against the server: one scratch tab (focus:true, closed after)
+// + focus restore. Blood-only tooling (no Python).
+// Usage: cd client && blood run client.p6j_surface_probe
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        // --- remember the current focus for restore -------------------------
+        let before = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        let bi: u64 = 0
+        while bi < before.len() {
+            if before[bi].focused { focus_before = before[bi].pane_id.clone() }
+            bi = bi + 1
+        }
+        std.sys.Stdio.eprintln("PROBE focus_before=${focus_before}")
+
+        // --- scratch tab (focused, like the proof) ---------------------------
+        let created = client.api.tab_create("venule-p6j-sprobe", true) ?? ("", "")
+        let tab_id = created.0
+        let pane_id = created.1
+        if tab_id.is_empty() {
+            std.sys.Stdio.eprintln("PROBE tab create FAILED")
+            return 2
+        }
+        std.sys.Stdio.eprintln("PROBE tab=${tab_id} pane=${pane_id}")
+
+        // --- endpoint connection + hello -------------------------------------
+        let path = client.endpoint.client_socket_path()
+        let raw: i32 = -1
+        let _conn_err: Option<std.sys.IoError> = try {
+            {
+                let fd: i32 = client.endpoint.connect_raw(path)?
+                raw = fd
+                Option.None
+            }
+        } catch { e => Option.Some(e) }
+        if raw < 0 {
+            std.sys.Stdio.eprintln("PROBE connect failed")
+            return 2
+        }
+        let ep_fd: std.os.Fd = std.os.from_raw(raw)
+        defer std.sys.Net.close_quiet(move ep_fd)
+        let session: client.endpoint.Session = client.endpoint.new_session()
+        let hello_ok = client.endpoint.send_hello(ep_fd, 23, 80) ?? false
+        std.sys.Stdio.eprintln("PROBE hello=${hello_ok} (surface 80x23)")
+
+        // --- the timed observation loop --------------------------------------
+        let timer = std.time.Timer.start()
+        let ev1 = false
+        let ev2 = false
+        let ev3 = false
+        let ev4 = false
+        let last_surf_rev: u64 = 0
+        let last_proj_rev: u64 = 0
+        let frames: u64 = 0
+        let marker_alt = false
+        let marker_ctrl = false
+        let marker_cat = false
+        let deadline: u64 = 13_000_000_000
+        loop {
+            let now: u64 = timer.elapsed_ns()
+            if now > deadline { break }
+            let ms: u64 = now / 1_000_000
+            if !ev1 && now > 3_000_000_000 {
+                ev1 = true
+                let ok = client.api.pane_send_text(pane_id, "cat -v\r") ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send_text 'cat -v\\r' ok=${ok}")
+            }
+            if !ev2 && now > 5_000_000_000 {
+                ev2 = true
+                let ks: Vec<str> = Vec.new()
+                ks.push("alt+a")
+                let ok = client.api.pane_send_keys(pane_id, ks) ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send_keys alt+a ok=${ok}")
+            }
+            if !ev3 && now > 7_000_000_000 {
+                ev3 = true
+                let ks: Vec<str> = Vec.new()
+                ks.push("ctrl+shift+x")
+                let ok = client.api.pane_send_keys(pane_id, ks) ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send_keys ctrl+shift+x ok=${ok}")
+            }
+            if !ev4 && now > 9_000_000_000 {
+                ev4 = true
+                let ok = client.api.pane_send_text(pane_id, "MARK\r") ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send_text 'MARK\\r' ok=${ok}")
+            }
+            let derr: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+            if derr.is_some() {
+                std.sys.Stdio.eprintln("DRAIN-ERR ${ms} ${derr}")
+            }
+            if session.surface.surface_revision != last_surf_rev || session.surface.projection_revision != last_proj_rev {
+                last_surf_rev = session.surface.surface_revision
+                last_proj_rev = session.surface.projection_revision
+                frames = frames + 1
+                // content markers from the decoded cells (inlined: the entry
+                // module carries exactly one top-level declaration)
+                let marks = ""
+                let sr: u64 = 0
+                while sr < session.surface.height {
+                    let line = ""
+                    let sc: u64 = 0
+                    while sc < session.surface.width {
+                        let sidx: u64 = sr * session.surface.width + sc
+                        if sidx < session.surface.cells.len() {
+                            let ssym: str = session.surface.cells[sidx].symbol.clone()
+                            line.push(ssym)
+                        }
+                        sc = sc + 1
+                    }
+                    if line.contains("cat -v") { marks.push("cat ") }
+                    if line.contains("^[a") { marks.push("altmark ") }
+                    if line.contains("^X") { marks.push("ctrlmark ") }
+                    if line.contains("MARK") { marks.push("mark ") }
+                    sr = sr + 1
+                }
+                if marks.contains("cat") { marker_cat = true }
+                if marks.contains("altmark") { marker_alt = true }
+                if marks.contains("ctrlmark") { marker_ctrl = true }
+                std.sys.Stdio.eprintln("SURF ${ms} proj=${session.surface.projection_revision} surf=${session.surface.surface_revision} has=${session.surface.has} cells=${session.surface.cells.len()} ${marks}")
+            }
+        }
+
+        // --- ground truth: what does the pane ACTUALLY contain? --------------
+        let truth = client.api.pane_read_ansi(pane_id, 30) ?? ""
+        std.sys.Stdio.eprintln("TRUTH pane.read: ${truth}")
+        std.sys.Stdio.eprintln("SUMMARY frames=${frames} cat=${marker_cat} alt=${marker_alt} ctrl=${marker_ctrl}")
+
+        // --- cleanup: close the tab, restore focus ---------------------------
+        if !focus_before.is_empty() {
+            let fok = client.api.pane_focus(focus_before) ?? false
+            std.sys.Stdio.eprintln("PROBE focus restore ${focus_before}: ${fok}")
+        }
+        let closed = client.api.tab_close(tab_id) ?? false
+        std.sys.Stdio.eprintln("PROBE tab close ${tab_id}: ${closed}")
+        return 0
+    }
+}

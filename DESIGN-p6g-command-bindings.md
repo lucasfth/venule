@@ -218,6 +218,10 @@ channel that exposes popup CONTENT and accepts popup INPUT is the endpoint
 
 ### 1.8 Live verification (evidence/command-bindings/)
 
+(The probes are Blood now — `probe_api` / `probe_endpoint` binaries in
+that directory; the `.py` originals named below were deleted in the
+python-free cleanup. The committed `.log` evidence is unchanged.)
+
 `probe_api.py` / `probe_api.log` (plain API): baseline 8 panes, focus
 w9:p1Q; `command.invoke(bogus)` → command_not_found; `herdr plugin pane
 open` → ok; popup invisible in pane.list/session.snapshot; `popup.close`

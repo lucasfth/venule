@@ -1,0 +1,4 @@
+Package {
+    name: "command_bindings"
+    entry: "command_bindings.proof"
+}

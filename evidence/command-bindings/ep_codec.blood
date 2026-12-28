@@ -1,0 +1,639 @@
+namespace command_bindings.ep_codec
+
+// ---------------------------------------------------------------------------
+// command_bindings.ep_codec — the herdr CLIENT-SHELL ENDPOINT protocol
+// codec (port of the wire layer of evidence/command-bindings/probe_endpoint.py,
+// verified against the live 0.9.5 server).
+//
+// Wire format (grounded in herdr-src + bincode 2.0.1 empirical encoding):
+//   frame = [u32LE len][bincode payload]
+//   bincode 2.0.1 standard config — width-classed integers:
+//     v <= 250        -> [v]
+//     v <= 65535      -> [0xfb][u16LE]
+//     v <= 2^32-1     -> [0xfc][u32LE]
+//     else            -> [0xfd][u64LE]
+//   (applies to u8/u16/u32/u64 fields, String/Vec lengths, enum variant tags)
+//   bool = 1 byte; Option<T> = 1-byte tag (0/1) + T.
+//   ClientMessage::EndpointControl = tag 20 {kind, data}
+//   ClientMessage::ClientShellPopupInput = tag 14 {terminal_id, events}
+//   ClientPaneInputEvent::TextCommit = tag 1
+//   ServerMessage::EndpointControl = tag 20 {kind, data: JSON}
+//   ServerMessage::PaneSurface = tag 13 (struct; popup = 7th field)
+//
+// The encode side mirrors client/endpoint.blood's wc_push/wc_str/framed
+// (the same bincode width classes). The decode side mirrors the Python
+// Reader class; an end-of-buffer read raises Eof (CPython's IndexError).
+//
+// read_frame_timeout replaces CPython's sock.settimeout with the
+// readable()(FIONREAD) + sleep gate client/endpoint.blood's drain uses:
+// a closed connection is observed as a zero-length recv while data was
+// pending, or as the deadline expiring (the Python distinguished EOF
+// immediately; with the server holding the connection open during the
+// proof drains the two are equivalent — documented simplification).
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Eof { }
+
+// --- bincode width-classed encoding ------------------------------------------
+
+pub fn wc_push(mut out: std.bytes.Bytes, v: u64) {
+    if v <= 250 {
+        out.push_byte(v.to_u8())
+        return
+    }
+    if v <= 65535 {
+        out.push_byte(0xfb)
+        out.push_byte((v & 255).to_u8())
+        out.push_byte(((v >> 8) & 255).to_u8())
+        return
+    }
+    if v <= 4294967295 {
+        out.push_byte(0xfc)
+        out.push_byte((v & 255).to_u8())
+        out.push_byte(((v >> 8) & 255).to_u8())
+        out.push_byte(((v >> 16) & 255).to_u8())
+        out.push_byte(((v >> 24) & 255).to_u8())
+        return
+    }
+    out.push_byte(0xfd)
+    let sh: u64 = 0
+    while sh < 64 {
+        out.push_byte(((v >> sh) & 255).to_u8())
+        sh = sh + 8
+    }
+}
+
+pub fn wc_str(mut out: std.bytes.Bytes, s: str) {
+    let b: Vec<u8> = std.bytes.of_str(s)
+    wc_push(mut out, b.len())
+    out.push_bytes(b.view_of())
+}
+
+// A complete frame: [u32LE length][payload].
+pub fn framed(payload: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = payload.len()
+    out.push_byte((n & 255).to_u8())
+    out.push_byte(((n >> 8) & 255).to_u8())
+    out.push_byte(((n >> 16) & 255).to_u8())
+    out.push_byte(((n >> 24) & 255).to_u8())
+    out.push_bytes(payload.view_of())
+    out
+}
+
+// ClientMessage::EndpointControl = tag 20 {kind, data}.
+pub fn endpoint_control(kind: str, data: str) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 20)
+    wc_str(mut body, kind)
+    wc_str(mut body, data)
+    framed(body)
+}
+
+// ClientMessage::ClientShellPopupInput{terminal_id, events:[TextCommit(text)]}
+// = tag 14 + wc_str(terminal_id) + Vec len 1 + event tag 1 + wc_str(text).
+pub fn popup_input_text(terminal_id: str, text: str) -> std.bytes.Bytes {
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    events.push_byte(1) // ClientPaneInputEvent::TextCommit tag 1
+    wc_str(mut events, text)
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    body.push_byte(14)
+    wc_str(mut body, terminal_id)
+    wc_push(mut body, 1) // Vec len 1
+    body.push_bytes(events.view_of())
+    framed(body)
+}
+
+// --- bincode width-classed reader (the Python Reader class) -------------------
+
+pub struct Reader {
+    pub buf: Vec<u8>,
+    pub i: u64
+}
+
+pub fn reader_new(move buf: Vec<u8>) -> Reader {
+    Reader { buf, i: 0 }
+}
+
+priv fn take(mut r: Reader, n: u64) -> Vec<u8> fails { Eof } {
+    if r.i + n > r.buf.len() {
+        fail Eof {}
+    }
+    let out: Vec<u8> = r.buf.slice(r.i, r.i + n)
+    r.i = r.i + n
+    out
+}
+
+// The width-classed integer read (u8/u16/u32/u64 all share it).
+pub fn r_int(mut r: Reader) -> u64 fails { Eof } {
+    if r.i >= r.buf.len() {
+        fail Eof {}
+    }
+    let first: u64 = r.buf[r.i].to_u64()
+    if first < 0xFB {
+        r.i = r.i + 1
+        return first
+    }
+    if first == 0xFB {
+        if r.i + 3 > r.buf.len() {
+            fail Eof {}
+        }
+        let v: u64 = r.buf[r.i + 1].to_u64() | (r.buf[r.i + 2].to_u64() << 8)
+        r.i = r.i + 3
+        return v
+    }
+    if first == 0xFC {
+        if r.i + 5 > r.buf.len() {
+            fail Eof {}
+        }
+        let v: u64 = r.buf[r.i + 1].to_u64() | (r.buf[r.i + 2].to_u64() << 8)
+            | (r.buf[r.i + 3].to_u64() << 16) | (r.buf[r.i + 4].to_u64() << 24)
+        r.i = r.i + 5
+        return v
+    }
+    if r.i + 9 > r.buf.len() {
+        fail Eof {}
+    }
+    let v: u64 = r.buf[r.i + 1].to_u64() | (r.buf[r.i + 2].to_u64() << 8)
+        | (r.buf[r.i + 3].to_u64() << 16) | (r.buf[r.i + 4].to_u64() << 24)
+        | (r.buf[r.i + 5].to_u64() << 32) | (r.buf[r.i + 6].to_u64() << 40)
+        | (r.buf[r.i + 7].to_u64() << 48) | (r.buf[r.i + 8].to_u64() << 56)
+    r.i = r.i + 9
+    v
+}
+
+pub fn r_u8(mut r: Reader) -> u64 fails { Eof } { r_int(mut r)? }
+pub fn r_u16(mut r: Reader) -> u64 fails { Eof } { r_int(mut r)? }
+pub fn r_u32(mut r: Reader) -> u64 fails { Eof } { r_int(mut r)? }
+pub fn r_u64(mut r: Reader) -> u64 fails { Eof } { r_int(mut r)? }
+
+pub fn r_boolean(mut r: Reader) -> bool fails { Eof } {
+    let b: Vec<u8> = take(mut r, 1)?
+    b[0] != 0
+}
+
+pub fn r_opt_tag(mut r: Reader) -> bool fails { Eof } {
+    r_boolean(mut r)?
+}
+
+// A length-prefixed UTF-8 string (lossy decode — CPython's "replace").
+pub fn r_string(mut r: Reader) -> str fails { Eof } {
+    let n: u64 = r_int(mut r)?
+    let b: Vec<u8> = take(mut r, n)?
+    std.text.from_utf8_lossy(b)
+}
+
+// --- PaneSurface decode (up to the popup; graphics consumed) ------------------
+
+pub struct FrameData {
+    pub width: u64,
+    pub height: u64,
+    pub cells: Vec<str> // row-major cell symbols (the render input)
+}
+
+pub struct Popup {
+    pub terminal_id: str,
+    pub title: str,
+    pub width: Option<(str, u64)>,  // ("cells", n) | ("percent", n) | None
+    pub height: Option<(str, u64)>,
+    pub frame: FrameData,
+    pub mouse_reporting: bool,
+    pub sgr_pixel_mouse: bool,
+    pub pixel_width: u64,
+    pub pixel_height: u64
+}
+
+pub struct Surface {
+    pub boot_id: str,
+    pub projection_revision: u64,
+    pub surface_revision: u64,
+    pub frame: FrameData,
+    pub popup: Option<Popup>
+}
+
+pub fn decode_framedata(mut r: Reader) -> FrameData fails { Eof } {
+    let ncell: u64 = r_int(mut r)?
+    let cells: Vec<str> = Vec.new()
+    for _ in 0..ncell {
+        let symbol: str = r_string(mut r)?
+        let _: u64 = r_u32(mut r)? // fg
+        let _: u64 = r_u32(mut r)? // bg
+        let _: u64 = r_u16(mut r)? // modifier
+        let _: bool = r_boolean(mut r)? // skip
+        if r_opt_tag(mut r)? {
+            let _: u64 = r_u32(mut r)? // hyperlink
+        }
+        cells.push(symbol)
+    }
+    let width: u64 = r_u16(mut r)?
+    let height: u64 = r_u16(mut r)?
+    if r_opt_tag(mut r)? {
+        let _: u64 = r_u16(mut r)? // cursor x
+        let _: u64 = r_u16(mut r)? // cursor y
+        let _: bool = r_boolean(mut r)? // cursor hidden
+        let _: u64 = r_u8(mut r)? // cursor kind
+    }
+    let nhl: u64 = r_int(mut r)?
+    for _ in 0..nhl {
+        let _: str = r_string(mut r)? // hyperlink targets (consumed)
+    }
+    let gfx_n: u64 = r_int(mut r)?
+    let _: Vec<u8> = take(mut r, gfx_n)? // graphics blob (consumed; the Python stored it unused)
+    FrameData { width, height, cells }
+}
+
+pub fn decode_rect(mut r: Reader) -> (u64, u64, u64, u64) fails { Eof } {
+    (r_u16(mut r)?, r_u16(mut r)?, r_u16(mut r)?, r_u16(mut r)?)
+}
+
+pub fn decode_popup(mut r: Reader) -> Popup fails { Eof } {
+    let terminal_id: str = r_string(mut r)?
+    let title: str = r_string(mut r)?
+    let width: Option<(str, u64)> = Option.None
+    let height: Option<(str, u64)> = Option.None
+    if r_opt_tag(mut r)? {
+        let tag: u64 = r_u8(mut r)?
+        width = if tag == 0 { Option.Some(("cells", r_u16(mut r)?)) } else { Option.Some(("percent", r_u8(mut r)?)) }
+    }
+    if r_opt_tag(mut r)? {
+        let tag: u64 = r_u8(mut r)?
+        height = if tag == 0 { Option.Some(("cells", r_u16(mut r)?)) } else { Option.Some(("percent", r_u8(mut r)?)) }
+    }
+    let frame: FrameData = decode_framedata(mut r)?
+    let mouse_reporting: bool = r_boolean(mut r)?
+    let sgr_pixel_mouse: bool = r_boolean(mut r)?
+    let pixel_width: u64 = r_u32(mut r)?
+    let pixel_height: u64 = r_u32(mut r)?
+    Popup { terminal_id, title, width, height, frame, mouse_reporting, sgr_pixel_mouse, pixel_width, pixel_height }
+}
+
+pub fn decode_pane_surface(mut r: Reader) -> Surface fails { Eof } {
+    let boot_id: str = r_string(mut r)?
+    let projection_revision: u64 = r_u64(mut r)?
+    let surface_revision: u64 = r_u64(mut r)?
+    let frame: FrameData = decode_framedata(mut r)?
+    let npanes: u64 = r_int(mut r)?
+    for _ in 0..npanes {
+        let _: str = r_string(mut r)? // pane_id
+        let _: u64 = r_u64(mut r)? // content_revision
+        let _: (u64, u64, u64, u64) = decode_rect(mut r)?
+        let _: (u64, u64, u64, u64) = decode_rect(mut r)?
+        if r_opt_tag(mut r)? {
+            let _: (u64, u64, u64, u64) = decode_rect(mut r)?
+        }
+        if r_opt_tag(mut r)? {
+            let _: u64 = r_u64(mut r)?
+            let _: u64 = r_u64(mut r)?
+            let _: u64 = r_u64(mut r)?
+        }
+        let _: bool = r_boolean(mut r)?
+        let _: bool = r_boolean(mut r)?
+        let _: bool = r_boolean(mut r)?
+        let _: bool = r_boolean(mut r)?
+        let _: u64 = r_u32(mut r)?
+        let _: u64 = r_u32(mut r)?
+    }
+    let nsplits: u64 = r_int(mut r)?
+    for _ in 0..nsplits {
+        let _: u64 = r_u8(mut r)? // direction tag
+        let _: u64 = r_u16(mut r)? // pos
+        let _: (u64, u64, u64, u64) = decode_rect(mut r)?
+        let _: (u64, u64, u64, u64) = decode_rect(mut r)?
+        let nflags: u64 = r_int(mut r)?
+        for _ in 0..nflags {
+            let _: bool = r_boolean(mut r)?
+        }
+    }
+    let popup: Option<Popup> = if r_opt_tag(mut r)? { Option.Some(decode_popup(mut r)?) } else { Option.None }
+    Surface { boot_id, projection_revision, surface_revision, frame, popup }
+}
+
+// --- rendering -----------------------------------------------------------------
+
+// Python str.rstrip(): trailing whitespace off.
+pub fn rstrip_ws(s: str) -> str {
+    let ws: str = " \t\n\r\x0b\x0c"
+    let end: u64 = s.len()
+    let back: u64 = end
+    let back_done: bool = false
+    while back > 0 && !back_done {
+        let b_at: u64 = s.floor_char_boundary(back - 1u64)
+        let d = std.text.decode_char(s, b_at)
+        let c: u32 = d.c
+        let in_ws: bool = false
+        for x in ws.chars() {
+            if x == c {
+                in_ws = true
+            }
+        }
+        if in_ws {
+            back = b_at
+        } else {
+            back_done = true
+        }
+    }
+    s[0..back].clone()
+}
+
+// The Python render_rows(): up to max_rows rows of joined, rstripped cells.
+pub fn render_rows(f: FrameData, max_rows: u64) -> str {
+    let lines: Vec<str> = Vec.new()
+    let limit: u64 = if f.height < max_rows { f.height } else { max_rows }
+    for row in 0..limit {
+        let start: u64 = row * f.width
+        let end: u64 = start + f.width
+        let joined: str = ""
+        let i: u64 = start
+        while i < end && i < f.cells.len() {
+            joined.push(f.cells[i])
+            i = i + 1u64
+        }
+        lines.push(rstrip_ws(joined))
+    }
+    std.text.join(lines, "\n")
+}
+
+// The Python f"size={pop['width']}/{pop['height']}" formatting: a tuple
+// prints as ('cells', 72), None as None.
+pub fn width_desc_str(d: Option<(str, u64)>) -> str {
+    match d {
+        .Some(pair) => {
+            let out: str = "("
+            out.push(command_bindings.support.py_repr_str(pair.0))
+            out.push(", ")
+            out.push(std.text.show(pair.1))
+            out.push(")")
+            out
+        }
+        .None => "None"
+    }
+}
+
+// --- timed frame reading -------------------------------------------------------
+
+// Read one [u32LE len][payload] frame within the deadline. `rx` carries
+// leftover bytes across calls (as client.endpoint's drain does). Returns
+// None on EOF or deadline expiry.
+pub fn read_frame_timeout(mut fd: std.os.Fd, mut rx: std.bytes.Bytes, deadline_ns: u64, timer: std.time.Timer) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let rd: u64 = std.sys.Net.readable(fd)?
+        if rd > 0 {
+            let buf = std.bytes.Bytes.new()
+            let n: u64 = std.sys.Net.recv_upto(fd, mut buf, 65536)?
+            if n == 0 {
+                return Option.None // EOF
+            }
+            rx.push_bytes(buf.view_of())
+            continue
+        }
+        if rx.len() >= 4u64 {
+            let all: Vec<u8> = std.bytes.Bytes.into_vec(move rx)
+            let flen: u64 = all[0].to_u64() | (all[1].to_u64() << 8) | (all[2].to_u64() << 16) | (all[3].to_u64() << 24)
+            if flen > 16777216 {
+                // Oversized guard (client.endpoint's 16MB bound; the Python
+                // would block until n bytes or EOF).
+                rx = std.bytes.Bytes.from_vec(Vec.new())
+                return Option.None
+            }
+            if all.len() >= 4u64 + flen {
+                let payload: Vec<u8> = all.slice(4, 4 + flen)
+                let rest: Vec<u8> = all.slice(4 + flen, all.len())
+                rx = std.bytes.Bytes.from_vec(rest)
+                return Option.Some(payload)
+            }
+            rx = std.bytes.Bytes.from_vec(all) // incomplete frame — keep
+        }
+        if timer.elapsed_ns() >= deadline_ns {
+            return Option.None // timeout
+        }
+        std.time.sleep(std.time.millis(25))
+    }
+}
+
+// --- the endpoint drain loop (the Python probe's drain closure) --------------
+
+pub struct DrainState {
+    pub snapshot_json: str, // the shell.snapshot.v1 data, when seen
+    pub have_snapshot: bool
+}
+
+// One drain phase: read frames until the deadline (or a popup with
+// stop_on_popup), printing the Python's "[label] ..." lines into `out`.
+// Returns the popup (when found) and the updated snapshot state. The
+// Python's immediate EOF detection ("connection closed") is approximated:
+// a closed connection is observed as a zero-length recv while data was
+// pending, or as the deadline expiring — identical behaviour while the
+// server holds the connection (the committed probe_endpoint.log shows no
+// "connection closed" line). The Python's unused first_surface variable is
+// dropped.
+pub fn drain_frames(mut fd: std.os.Fd, mut rx: std.bytes.Bytes, label: str, seconds: u64, stop_on_popup: bool, timer: std.time.Timer, base_pane_count: u64, mut out: str, move state: DrainState) -> (Option<Popup>, DrainState) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, Eof } {
+    let deadline_ns: u64 = timer.elapsed_ns() + seconds * 1_000_000_000
+    let popup_found: Option<Popup> = Option.None
+    loop {
+        if timer.elapsed_ns() >= deadline_ns {
+            break
+        }
+        let payload: Option<Vec<u8>> = read_frame_timeout(mut fd, mut rx, deadline_ns, timer)?
+        match payload {
+            .None => {
+                // EOF (observed before the deadline) or timeout — the drain
+                // ends either way; the Python only printed on true EOF.
+                if timer.elapsed_ns() < deadline_ns {
+                    out.push("[${label}] connection closed\n")
+                }
+                break
+            }
+            .Some(p) => {
+                let plen: u64 = p.len()
+                let head: Vec<u8> = p.slice(0, if plen < 24u64 { plen } else { 24u64 })
+                let r = reader_new(p)
+                let tag: u64 = r_int(mut r)?
+                if tag == 20 {
+                    let kind: str = r_string(mut r)?
+                    let data: str = r_string(mut r)?
+                    if kind == "endpoint.welcome.v1" {
+                        let raw: Vec<u8> = std.bytes.of_str(data)
+                        let w = std.json.Cursor.new(raw)
+                        let sv: str = match w.get_field("server_version")? {
+                            .Some(v) => {
+                                let v2: std.json.Cursor = v
+                                command_bindings.support.py_str_of(mut v2)?
+                            }
+                            .None => "None"
+                        }
+                        let err_json: str = match w.get_field("error")? {
+                            .Some(v) => {
+                                let v2: std.json.Cursor = v
+                                command_bindings.support.json_value(mut v2)?
+                            }
+                            .None => "null"
+                        }
+                        let nmethods: u64 = 0
+                        match w.get_field("methods")? {
+                            .Some(arr) => {
+                                let ac: std.json.Cursor = arr
+                                for _i in 0..4096 {
+                                    match ac.next_elem()? {
+                                        .Some(_) => { nmethods = nmethods + 1u64 }
+                                        .None => break
+                                    }
+                                }
+                            }
+                            .None => { }
+                        }
+                        out.push("[${label}] WELCOME v${sv} error=${err_json} methods=${nmethods}\n")
+                    } else if kind == "shell.snapshot.v1" {
+                        state.snapshot_json = data.clone()
+                        state.have_snapshot = true
+                        let raw: Vec<u8> = std.bytes.of_str(data)
+                        let snap = std.json.Cursor.new(raw)
+                        let rev: str = match snap.get_field("revision")? {
+                            .Some(v) => {
+                                let v2: std.json.Cursor = v
+                                command_bindings.support.py_str_of(mut v2)?
+                            }
+                            .None => "None"
+                        }
+                        let cmds_json: str = match snap.get_field("commands")? {
+                            .Some(arr) => {
+                                let ac: std.json.Cursor = arr
+                                let out_j: str = "["
+                                let sep: str = ""
+                                for _i in 0..4096 {
+                                    match ac.next_elem()? {
+                                        .Some(x) => {
+                                            out_j.push(sep)
+                                            sep = ", "
+                                            let xv: std.json.Cursor = x
+                                            out_j.push(command_bindings.support.json_value(mut xv)?)
+                                        }
+                                        .None => break
+                                    }
+                                }
+                                out_j.push("]")
+                                out_j
+                            }
+                            .None => "[]"
+                        }
+                        out.push("[${label}] SNAPSHOT rev=${rev} commands=${command_bindings.support.first_chars(cmds_json, 400u64)}\n")
+                    } else {
+                        out.push("[${label}] EndpointControl kind=${kind} data[:120]=${command_bindings.support.first_chars(data, 120u64)}\n")
+                    }
+                } else if tag == 13 {
+                    let s: Surface = decode_pane_surface(mut r)?
+                    let pop_s: str = if s.popup.is_some() { "YES" } else { "no" }
+                    out.push("[${label}] PaneSurface rev=${s.surface_revision} frame=${s.frame.width}x${s.frame.height} panes=${base_pane_count} popup=${pop_s}\n")
+                    match s.popup {
+                        .Some(p) => {
+                            popup_found = Option.Some(p)
+                            if stop_on_popup {
+                                return (popup_found, state)
+                            }
+                        }
+                        .None => { }
+                    }
+                } else if tag == 12 {
+                    out.push("[${label}] ClientShellSnapshot(bincode) — legacy variant\n")
+                } else {
+                    out.push("[${label}] ServerMessage tag=${tag} len=${plen} head=${command_bindings.support.hex_bytes(head)}\n")
+                }
+            }
+        }
+    }
+    (popup_found, state)
+}
+// --- tests (hermetic: no server, no sockets) ---------------------------------
+
+test "wc_push matches the bincode 2.0.1 width classes" {
+    let out = std.bytes.Bytes.new()
+    wc_push(mut out, 250)
+    assert out.len() == 1u64 && out.view_of()[0] == 250u8
+    out.clear()
+    wc_push(mut out, 251)
+    assert out.len() == 3u64 && out.view_of()[0] == 0xfb && out.view_of()[1] == 0xfb && out.view_of()[2] == 0x00
+    out.clear()
+    wc_push(mut out, 65535)
+    assert out.len() == 3u64 && out.view_of()[0] == 0xfb && out.view_of()[1] == 0xff && out.view_of()[2] == 0xff
+    out.clear()
+    wc_push(mut out, 65536)
+    assert out.len() == 5u64 && out.view_of()[0] == 0xfc && out.view_of()[1] == 0x00 && out.view_of()[3] == 0x01
+    out.clear()
+    wc_push(mut out, 4294967296)
+    assert out.len() == 9u64 && out.view_of()[0] == 0xfd && out.view_of()[5] == 0x01
+}
+
+test "the width-classed reader round-trips every class" {
+    for v in [0u64, 1, 250, 251, 65535, 65536, 4294967295, 4294967296, 18446744073709551615] {
+        let out = std.bytes.Bytes.new()
+        wc_push(mut out, v)
+        let r = reader_new(std.bytes.Bytes.into_vec(move out))
+        let got: u64 = r_int(mut r)?
+        assert got == v
+    }
+}
+
+test "framed prefixes the u32LE length" {
+    let f = framed(std.bytes.Bytes.from_vec(std.bytes.of_str("abc")))
+    let fb: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    assert fb.len() == 7u64 && fb[0] == 3u8 && fb[1] == 0 && fb[2] == 0 && fb[3] == 0
+    assert (std.text.from_utf8_slice(fb.slice(4, 7)) ?? "") == "abc"
+}
+
+test "endpoint_control and popup_input_text carry the documented tags" {
+    // tag 20 {kind, data}
+    let ec = endpoint_control("endpoint.hello.v1", "{}")
+    let eb: Vec<u8> = std.bytes.Bytes.into_vec(move ec)
+    // [4-byte len][20][len("endpoint.hello.v1")][the string]["{}" as len 2 + bytes]
+    assert eb[4] == 20u8
+    assert eb[5] == 17u8 // len of "endpoint.hello.v1"
+    // tag 14 {terminal_id, events:[TextCommit]}
+    let pi = popup_input_text("t1", "p4")
+    let pb: Vec<u8> = std.bytes.Bytes.into_vec(move pi)
+    assert pb[4] == 14u8
+    assert pb[5] == 2u8 // len of "t1"
+    // events Vec len 1, then TextCommit tag 1, then the string
+    let tail: Vec<u8> = pb.slice(pb.len() - 5, pb.len())
+    assert tail[0] == 1u8 && tail[1] == 1u8 && tail[2] == 2u8 && tail[3] == 112u8 && tail[4] == 52u8 // "p4"
+}
+
+test "r_string / r_boolean / r_opt_tag decode and fail Eof when truncated" {
+    let r = reader_new(std.bytes.of_str("\x02hi\x01\x00\x01"))
+    let s: str = r_string(mut r)?
+    assert s == "hi"
+    assert r_boolean(mut r)? == true
+    assert r_boolean(mut r)? == false
+    assert r_opt_tag(mut r)? == true
+    // truncated string length -> Eof
+    let r2 = reader_new(std.bytes.of_str("\x05ab"))
+    let raised: bool = try {
+        let _: str = r_string(mut r2)?
+        true
+    } catch {
+        Eof {} => false
+    }
+    assert !raised
+}
+
+test "render_rows joins and rstrips; the max_rows cap applies" {
+    let f = FrameData { width: 3, height: 2, cells: ["a", " ", "b", "c", "d", " "] }
+    assert render_rows(f, 5) == "a b\ncd"
+    assert render_rows(f, 1) == "a b"
+    assert rstrip_ws("abc  \t") == "abc"
+    assert rstrip_ws("abc") == "abc"
+}
+
+test "json_value renders nested documents in document order" {
+    let raw = std.bytes.of_str("{\"b\": 1, \"a\": [true, null], \"c\": {\"z\": \"x\"}}")
+    let c = std.json.Cursor.new(raw)
+    let s = command_bindings.support.json_value(mut c)?
+    assert s == "{\"b\": 1, \"a\": [true, null], \"c\": {\"z\": \"x\"}}"
+}
+
+test "bytes_contains finds ASCII patterns and rejects misses" {
+    let hay = std.bytes.of_str("\x1b[?1000hmouse on\x1b[?1006l")
+    assert command_bindings.support.bytes_contains(hay, "mouse on")
+    assert command_bindings.support.bytes_contains(hay, "\x1b[?1006l")
+    assert !command_bindings.support.bytes_contains(hay, "mouse off")
+    assert command_bindings.support.bytes_contains(hay, "") // Python: b"" in hay is True
+}

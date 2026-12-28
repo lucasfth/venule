@@ -4,7 +4,10 @@ Mission: venule P6g — make venule EXECUTE shell-type `[[keys.command]]`
 bindings instead of substituting its built-in substring picker. Design +
 grounding: `DESIGN-p6g-command-bindings.md` (repo root, incl. the live-server
 probes under `evidence/command-bindings/` — `probe_api.py/.log`,
-`probe_endpoint.py/.log`). Live server herdr 0.9.5, **pid 1672** — verified
+`probe_endpoint.py/.log`. (The probe/proof tooling is Blood now — the
+`probe_api`, `probe_endpoint` and `proof` binaries in this directory;
+the `.py` originals were deleted in the python-free cleanup.) Live server
+herdr 0.9.5, **pid 1672** — verified
 with `lsof -U` to own BOTH `herdr.sock` and `herdr-client.sock` (the plain
 API and the client-shell endpoint); up 48-01:14:21 → 48-01:17:08 across the
 work (`server-state.txt` / `server-state-post.txt`); NEVER restarted.
@@ -88,8 +91,10 @@ config is the P6e-era proof config = Lucas's live config verbatim minus the
 `reload_config` override; the `[[keys.command]]` prefix+g binding is the
 live one verbatim. Timeline: cycle 1 = prefix+g → filter "p4" → esc cancel;
 cycle 2 = prefix+g → filter "p4" → enter (0 matches, ignored) → esc cancel;
-then prefix+d detaches. `proof.py` wraps the whole sequence (inventories →
-harness → focus restore → assertions) and writes this directory's artifacts.
+then prefix+d detaches. `proof.py` (now the Blood `proof` binary) wraps the
+whole sequence (inventories → harness → focus restore → assertions) and
+writes this directory's artifacts. Re-run: `./proof [--evidence DIR]
+[--repo DIR]` (defaults: the binary's own directory and its grandparent).
 
 ## 4. Frame map (87 distinct frames, 80x24)
 

@@ -1,0 +1,185 @@
+namespace command_bindings.probe_api
+
+// ---------------------------------------------------------------------------
+// command_bindings.probe_api — P6g grounding probe (port of
+// evidence/command-bindings/probe_api.py): how the live herdr 0.9.5 server
+// exposes shell command bindings to a plain-JSON API client (venule's
+// transport).
+//
+// Read-only except for the scripted scratch: open the omni popup via the
+// herdr CLI (exactly what the [[keys.command]] binding runs), inspect, then
+// popup.close. Baseline: 8 panes, focus w9:p1Q.
+//
+// Usage: probe_api            (stdout is the evidence; probe_api.log is the
+//                              committed record of the Python run)
+//
+// The helpers live in command_bindings.support / .proof_support (entry
+// modules are main-only).
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let out = ""
+
+        // 1. baseline
+        let base_raw: str = command_bindings.support.api("pane.list", "{}", "p6g-base")?
+        let base_cur = std.json.Cursor.new(std.bytes.of_str(base_raw))
+        if base_cur.get_field("error")?.is_some() {
+            let err_v = base_cur.get_field("error")?
+            let err_repr: str = match err_v {
+                .Some(e) => {
+                    let ev2: std.json.Cursor = e
+                    command_bindings.support.py_value_repr(mut ev2)?
+                }
+                .None => "None"
+            }
+            out.push("pane.list error: ${err_repr}\n")
+            std.sys.Stdio.write_out(std.bytes.of_str(out))?
+            return 1
+        }
+        let base_inv = command_bindings.proof_support.pane_inventory(base_raw, true)?
+        out.push("BASELINE panes (${base_inv.ids.len()}):\n")
+        for ej in base_inv.entries_json.view_of() {
+            // print("  ", json.dumps(p)) — the separator space makes three.
+            out.push("   ${ej}\n")
+        }
+        out.push("focused: ")
+        out.push(command_bindings.support.list_repr(base_inv.focused))
+        out.push("\n")
+
+        // 2. does command.invoke exist on the plain API socket? (bogus id)
+        let inv_raw: str = command_bindings.support.api("command.invoke", "{\"command_id\":\"cmd_probe_nonexistent_0\"}", "p6g-inv")?
+        let inv_cur = std.json.Cursor.new(std.bytes.of_str(inv_raw))
+        let inv_json: str = command_bindings.support.json_value(mut inv_cur)?
+        out.push("\ncommand.invoke(bogus id) -> ${command_bindings.support.first_chars(inv_json, 300u64)}\n")
+
+        // 3. open the omni popup exactly as the binding runs it.
+        let cmd = std.sys.command(command_bindings.support.HERDR_BIN)
+        std.sys.arg(mut cmd, "plugin")
+        std.sys.arg(mut cmd, "pane")
+        std.sys.arg(mut cmd, "open")
+        std.sys.arg(mut cmd, "--plugin")
+        std.sys.arg(mut cmd, "herdr-omni")
+        std.sys.arg(mut cmd, "--entrypoint")
+        std.sys.arg(mut cmd, "picker")
+        std.sys.timeout(mut cmd, 15_000_000_000)
+        let r = try {
+            std.sys.Process.run(cmd)?
+        } catch {
+            std.sys.Nonzero { output: o } => o,
+            _ => ?
+        }
+        let rc: i64 = match r.status {
+            std.sys.Exit.Code { code: c } => c.to_i64(),
+            std.sys.Exit.Signal { number: n } => -(n.to_i64()),
+            std.sys.Exit.Unknown => -2,
+        }
+        out.push("\nherdr plugin pane open rc: ${rc}\n")
+        out.push("stdout: ${command_bindings.support.first_chars(command_bindings.support.strip_ws(r.stdout), 400u64)}\n")
+        out.push("stderr: ${command_bindings.support.first_chars(command_bindings.support.strip_ws(r.stderr), 400u64)}\n")
+
+        // 4. inspect server state with the popup open.
+        let after_raw: str = command_bindings.support.api("pane.list", "{}", "p6g-after-open")?
+        let after_inv = command_bindings.proof_support.pane_inventory(after_raw, true)?
+        out.push("\nAFTER OPEN pane.list (${after_inv.ids.len()}):\n")
+        for ej in after_inv.entries_json.view_of() {
+            out.push("   ${ej}\n")
+        }
+        // new_ids = {after} - {base}, sorted.
+        let new_ids: Vec<str> = Vec.new()
+        for aid in after_inv.ids.view_of() {
+            if !base_inv.ids.contains(aid) && !new_ids.contains(aid) {
+                new_ids.push(aid.clone())
+            }
+        }
+        let new_sorted: Vec<str> = new_ids.clone()
+        new_sorted.sort()
+        out.push("new pane ids vs baseline: ")
+        out.push(command_bindings.support.list_repr(new_sorted))
+        out.push("\n")
+
+        let snap_raw: str = command_bindings.support.api("session.snapshot", "{}", "p6g-snap")?
+        let snap_cur = std.json.Cursor.new(std.bytes.of_str(snap_raw))
+        let snap_result: Option<std.json.Cursor> = snap_cur.get_field("result")?
+        match snap_result {
+            .Some(rc2) => {
+                let n_w: u64 = command_bindings.support.json_arr_count(rc2, "workspaces")?
+                let n_t: u64 = command_bindings.support.json_arr_count(rc2, "tabs")?
+                let n_p: u64 = command_bindings.support.json_arr_count(rc2, "panes")?
+                let n_l: u64 = command_bindings.support.json_arr_count(rc2, "layouts")?
+                let n_a: u64 = command_bindings.support.json_arr_count(rc2, "agents")?
+                out.push("\nsession.snapshot: workspaces=${n_w} tabs=${n_t} panes=${n_p} layouts=${n_l} agents=${n_a}\n")
+                // snapshot pane ids, sorted (str() of each).
+                let snap_ids: Vec<str> = Vec.new()
+                match rc2.get_field("panes")? {
+                    .Some(pc) => {
+                        let pc2: std.json.Cursor = pc
+                        for _i in 0..4096 {
+                            match pc2.next_elem()? {
+                                .Some(p) => {
+                                    let pid: str = match p.get_field("pane_id")? {
+                                        .Some(v) => {
+                                            let v2: std.json.Cursor = v
+                                            command_bindings.support.py_str_of(mut v2)?
+                                        }
+                                        .None => "None"
+                                    }
+                                    snap_ids.push(pid)
+                                }
+                                .None => break
+                            }
+                        }
+                    }
+                    .None => { }
+                }
+                let snap_sorted: Vec<str> = snap_ids.clone()
+                snap_sorted.sort()
+                out.push("snapshot pane ids: ")
+                out.push(command_bindings.support.list_repr(snap_sorted))
+                out.push("\n")
+                let has_cmds: str = if rc2.get_field("commands")?.is_some() { "True" } else { "False" }
+                out.push("snapshot has 'commands' key: ${has_cmds}\n")
+            }
+            .None => {
+                let snap_json: str = command_bindings.support.json_value(mut snap_cur)?
+                out.push("\nsession.snapshot error: ${command_bindings.support.first_chars(snap_json, 300u64)}\n")
+            }
+        }
+
+        // 5. try reading a candidate popup pane id (if any new pane appeared).
+        for pid in new_sorted.view_of() {
+            let rd_req: str = "{\"pane_id\":"
+            rd_req.push(command_bindings.support.json_str(pid))
+            rd_req.push(",\"source\":\"visible\",\"format\":\"text\"}")
+            let rd_raw: str = command_bindings.support.api("pane.read", rd_req, "p6g-read")?
+            let rd_cur = std.json.Cursor.new(std.bytes.of_str(rd_raw))
+            let rd_json: str = command_bindings.support.json_value(mut rd_cur)?
+            out.push("\npane.read(${pid}) -> ${command_bindings.support.first_chars(rd_json, 500u64)}\n")
+        }
+
+        // 6. close the popup, verify restoration.
+        let cl_raw: str = command_bindings.support.api("popup.close", "{}", "p6g-close")?
+        let cl_cur = std.json.Cursor.new(std.bytes.of_str(cl_raw))
+        let cl_json: str = command_bindings.support.json_value(mut cl_cur)?
+        out.push("\npopup.close -> ${command_bindings.support.first_chars(cl_json, 200u64)}\n")
+
+        let final_raw: str = command_bindings.support.api("pane.list", "{}", "p6g-final")?
+        let final_inv = command_bindings.proof_support.pane_inventory(final_raw, true)?
+        out.push("\nFINAL panes (${final_inv.ids.len()}):\n")
+        for ej in final_inv.entries_json.view_of() {
+            out.push("   ${ej}\n")
+        }
+        // baseline == final as sorted-key JSON sets.
+        let base_set: Vec<str> = command_bindings.support.pane_sorted_key_jsons(base_raw, true)?
+        let final_set: Vec<str> = command_bindings.support.pane_sorted_key_jsons(final_raw, true)?
+        let bs: Vec<str> = base_set.clone()
+        bs.sort()
+        let fs: Vec<str> = final_set.clone()
+        fs.sort()
+        let same: str = if bs == fs { "True" } else { "False" }
+        out.push("baseline == final: ${same}\n")
+
+        std.sys.Stdio.write_out(std.bytes.of_str(out))?
+        return 0
+    }
+}

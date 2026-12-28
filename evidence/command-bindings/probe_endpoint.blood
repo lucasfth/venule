@@ -1,0 +1,228 @@
+namespace command_bindings.probe_endpoint
+
+// ---------------------------------------------------------------------------
+// command_bindings.probe_endpoint — P6g grounding probe (port of
+// evidence/command-bindings/probe_endpoint.py): the herdr CLIENT-SHELL
+// ENDPOINT protocol on herdr-client.sock, verified against the live 0.9.5
+// server.
+//
+// Wire format and message tags: command_bindings.ep_codec (the port of the
+// Python wire layer). Plan: hello -> welcome -> open the omni popup via the
+// herdr CLI (exactly what the [[keys.command]] binding runs) -> capture the
+// PaneSurface -> decode the popup cells (omni's own UI) -> TextCommit a
+// filter string -> confirm the cells change -> popup.close.
+// Baseline/final: 8 panes, w9:p1Q.
+//
+// Usage: probe_endpoint            (stdout is the evidence; the committed
+//                                   probe_endpoint.log records the Python
+//                                   run — no files are written)
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, command_bindings.ep_codec.Eof } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let out = ""
+        let timer = std.time.Timer.start()
+
+        // Baseline inventory over the plain API socket (5s deadline, as the
+        // Python's settimeout(5)).
+        let base_raw: str = command_bindings.support.api_deadline("pane.list", "{}", "p6g-ep2-base", timer.elapsed_ns() + 5_000_000_000, timer)?
+        let base_ids: Vec<str> = Vec.new()
+        if !base_raw.is_empty() {
+            let base_cur = std.json.Cursor.new(std.bytes.of_str(base_raw))
+            match base_cur.get_field("result")? {
+                .Some(rc) => {
+                    match rc.get_field("panes")? {
+                        .Some(pc) => {
+                            let pc2: std.json.Cursor = pc
+                            for _i in 0..4096 {
+                                match pc2.next_elem()? {
+                                    .Some(p) => base_ids.push(p.str_or("pane_id", "")?),
+                                    .None => break
+                                }
+                            }
+                        }
+                        .None => { }
+                    }
+                }
+                .None => { }
+            }
+        }
+        let base_sorted: Vec<str> = base_ids.clone()
+        base_sorted.sort()
+        out.push("baseline panes (${base_sorted.len()}): ")
+        out.push(command_bindings.support.list_repr(base_sorted))
+        out.push("\n")
+
+        // Connect to the client-shell endpoint and send the hello.
+        let ep_fd: std.os.Fd = std.sys.Unix.connect(command_bindings.support.CLIENT_SOCK)?
+        // The client/main.blood pattern: defer the close so EVERY exit path
+        // (including ? failures) consumes the linear fd.
+        defer std.sys.Net.close_quiet(move ep_fd)
+        let hello: str = "{\"generation\":1,\"cell_width_px\":8,\"cell_height_px\":16,\"surface_size\":{\"cols\":80,\"rows\":24},\"pixel_mouse\":false,\"direct_graphics\":false,\"endpoint_keybindings\":false,\"mouse_capture\":false,\"surface_active\":true,\"surface_reuse\":false,\"surface_delta\":false,\"surface_scroll\":false,\"snapshot_codecs\":[\"shell.snapshot.v1\"],\"surface_codecs\":[\"shell.surface.v1\"],\"input_codecs\":[\"shell.input.semantic.v1\"],\"blob_codecs\":[\"shell.blob.v1\"]}"
+        let hello_frame: std.bytes.Bytes = command_bindings.ep_codec.endpoint_control("endpoint.hello.v1", hello)
+        std.sys.Net.send(ep_fd, hello_frame.view_of())?
+
+        let rx = std.bytes.Bytes.new()
+        let state = command_bindings.ep_codec.DrainState { snapshot_json: "", have_snapshot: false }
+
+        // post-hello drain (2.5s).
+        let (ignored_popup, state2) = command_bindings.ep_codec.drain_frames(mut ep_fd, mut rx, "post-hello", 2u64, false, timer, base_sorted.len(), mut out, move state)?
+        state = state2
+        let _: Option<command_bindings.ep_codec.Popup> = ignored_popup
+
+        // Open the omni popup exactly as the binding runs it.
+        let cmd = std.sys.command(command_bindings.support.HERDR_BIN)
+        std.sys.arg(mut cmd, "plugin")
+        std.sys.arg(mut cmd, "pane")
+        std.sys.arg(mut cmd, "open")
+        std.sys.arg(mut cmd, "--plugin")
+        std.sys.arg(mut cmd, "herdr-omni")
+        std.sys.arg(mut cmd, "--entrypoint")
+        std.sys.arg(mut cmd, "picker")
+        std.sys.timeout(mut cmd, 15_000_000_000)
+        let r = try {
+            std.sys.Process.run(cmd)?
+        } catch {
+            std.sys.Nonzero { output: o } => o,
+            _ => ?
+        }
+        let rc: i64 = match r.status {
+            std.sys.Exit.Code { code: c } => c.to_i64(),
+            std.sys.Exit.Signal { number: n } => -(n.to_i64()),
+            std.sys.Exit.Unknown => -2,
+        }
+        out.push("\nplugin pane open rc: ${rc} ${command_bindings.support.first_chars(command_bindings.support.strip_ws(r.stdout), 120u64)}\n")
+
+        // after-open drain (4s), stopping at the popup surface.
+        let (pop_opt, state2) = command_bindings.ep_codec.drain_frames(mut ep_fd, mut rx, "after-open", 4u64, true, timer, base_sorted.len(), mut out, move state)?
+        state = state2
+        let pop = match pop_opt {
+            .Some(p) => p,
+            .None => {
+                out.push("\nNO POPUP SURFACE — dumping whatever arrived is done above\n")
+                std.sys.Stdio.write_out(std.bytes.of_str(out))?
+                let _: str = command_bindings.support.api("popup.close", "{}", "p6g-ep2-close-x")?
+                return 1
+            }
+        }
+
+        out.push("\npopup terminal_id=${pop.terminal_id} title=${command_bindings.support.py_repr_str(pop.title)} size=${command_bindings.ep_codec.width_desc_str(pop.width)}/${command_bindings.ep_codec.width_desc_str(pop.height)} frame=${pop.frame.width}x${pop.frame.height}\n")
+        out.push("--- POPUP FRAME (omni's own UI) ---\n")
+        out.push(command_bindings.ep_codec.render_rows(pop.frame, 45u64))
+        out.push("\n--- END ---\n")
+
+        // TextCommit a filter string; confirm the cells change.
+        let before: str = command_bindings.ep_codec.render_rows(pop.frame, 40u64)
+        let input_frame: std.bytes.Bytes = command_bindings.ep_codec.popup_input_text(pop.terminal_id, "p4")
+        std.sys.Net.send(ep_fd, input_frame.view_of())?
+        std.time.sleep(std.time.millis(800))
+        let (pop2_opt, state2) = command_bindings.ep_codec.drain_frames(mut ep_fd, mut rx, "after-type", 3u64, true, timer, base_sorted.len(), mut out, move state)?
+        state = state2
+        match pop2_opt {
+            .Some(p2) => {
+                let after: str = command_bindings.ep_codec.render_rows(p2.frame, 40u64)
+                out.push("--- POPUP FRAME AFTER TextCommit('p4') ---\n")
+                // The Python's `print(after and "\n".join(after.splitlines()[:45]))`:
+                // an empty render prints as an empty line.
+                if after.is_empty() {
+                    out.push("\n")
+                } else {
+                    let lines: Vec<str> = after.split("\n")
+                    let n: u64 = if lines.len() < 45u64 { lines.len() } else { 45u64 }
+                    let i: u64 = 0
+                    while i < n {
+                        out.push(lines[i])
+                        if i + 1u64 < n {
+                            out.push("\n")
+                        }
+                        i = i + 1u64
+                    }
+                    out.push("\n")
+                }
+                out.push("--- END ---\n")
+                let changed: str = if before != after { "True" } else { "False" }
+                out.push("cells changed: ${changed}\n")
+            }
+            .None => {
+                out.push("no surface after typing\n")
+            }
+        }
+
+        // Close the popup, drain the aftermath.
+        let cl_raw: str = command_bindings.support.api("popup.close", "{}", "p6g-ep2-close")?
+        let cl_cur = std.json.Cursor.new(std.bytes.of_str(cl_raw))
+        let cl_json: str = command_bindings.support.json_value(mut cl_cur)?
+        out.push("\npopup.close -> ${command_bindings.support.first_chars(cl_json, 120u64)}\n")
+        std.time.sleep(std.time.millis(400))
+        let (ignored2, state2) = command_bindings.ep_codec.drain_frames(mut ep_fd, mut rx, "after-close", 1u64, false, timer, base_sorted.len(), mut out, move state)?
+        state = state2
+        let _: Option<command_bindings.ep_codec.Popup> = ignored2
+
+        // Final inventory + preservation.
+        let final_raw: str = command_bindings.support.api("pane.list", "{}", "p6g-ep2-final")?
+        let final_ids: Vec<str> = Vec.new()
+        let focused: Vec<str> = Vec.new()
+        if !final_raw.is_empty() {
+            let final_cur = std.json.Cursor.new(std.bytes.of_str(final_raw))
+            match final_cur.get_field("result")? {
+                .Some(rc) => {
+                    match rc.get_field("panes")? {
+                        .Some(pc) => {
+                            let pc2: std.json.Cursor = pc
+                            for _i in 0..4096 {
+                                match pc2.next_elem()? {
+                                    .Some(p) => {
+                                        let pid: str = p.str_or("pane_id", "")?
+                                        final_ids.push(pid.clone())
+                                        if p.bool_or("focused", false)? {
+                                            focused.push(pid)
+                                        }
+                                    }
+                                    .None => break
+                                }
+                            }
+                        }
+                        .None => { }
+                    }
+                }
+                .None => { }
+            }
+        }
+        let final_sorted: Vec<str> = final_ids.clone()
+        final_sorted.sort()
+        out.push("\nfinal panes (${final_sorted.len()}): ")
+        out.push(command_bindings.support.list_repr(final_sorted))
+        out.push(" focused=")
+        out.push(command_bindings.support.list_repr(focused))
+        out.push("\n")
+        let same: str = if base_sorted == final_sorted { "True" } else { "False" }
+        out.push("baseline == final: ${same}\n")
+
+        // The snapshot commands (grounding for command.invoke).
+        if state.have_snapshot {
+            out.push("snapshot commands (grounding for command.invoke):\n")
+            let raw: Vec<u8> = std.bytes.of_str(state.snapshot_json)
+            let snap = std.json.Cursor.new(raw)
+            match snap.get_field("commands")? {
+                .Some(arr) => {
+                    let ac: std.json.Cursor = arr
+                    for _i in 0..4096 {
+                        match ac.next_elem()? {
+                            .Some(x) => {
+                                let xv: std.json.Cursor = x
+                                let cj: str = command_bindings.support.json_value(mut xv)?
+                                // print("  ", json.dumps(c)) — three spaces.
+                                out.push("   ${cj}\n")
+                            }
+                            .None => break
+                        }
+                    }
+                }
+                .None => { }
+            }
+        }
+
+        std.sys.Stdio.write_out(std.bytes.of_str(out))?
+        return 0
+    }
+}

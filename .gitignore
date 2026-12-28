@@ -12,3 +12,6 @@ evidence/tiled-view/stdout.txt
 evidence/tiled-view/frames.log
 evidence/color/probe/probe_ansi
 evidence/color/verify-colors
+evidence/command-bindings/probe_api
+evidence/command-bindings/probe_endpoint
+evidence/command-bindings/proof

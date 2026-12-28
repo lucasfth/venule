@@ -30,10 +30,20 @@ namespace client.keymaps
 //                     "down", "left", "right" — plus the P6a legacy specials:
 //                     "home", "end", "pageup", "pagedown", "insert", "delete",
 //                     "f1".."f12" (herdr-src src/input/parse.rs table)
-// Shift folds into character case ("shift+t" -> "T"; terminals send the
-// uppercase codepoint); shift+tab is the one named shift combination
-// (terminals send ESC [ Z). ctrl+alt+digit chords are best-effort: the
-// Ghostty transport layer that emits them is outside venule.
+// P6j item 3 (kitty-protocol input fidelity) EXTENDS the space with
+// explicit-modifier chords in herdr's format_key_combo order (keybinds.rs:
+// 1173-1218 — ctrl, alt, shift, super, hyper, meta — then the key):
+//   "ctrl+shift+x", "alt+shift+x", "ctrl+alt+shift+x", "ctrl+up",
+//   "shift+up", "ctrl+delete", "cmd+x", "ctrl+space", "alt+space".
+// Shift folding rules (herdr normalize_key_combo + parse_key_combo case
+// folding): shift + a single ASCII lowercase char with NO other modifier
+// folds into the uppercase case (the terminal sends the uppercase
+// codepoint — the legacy space is unchanged); shift + "tab" keeps the
+// named "shift+tab" (BackTab normalization) with ctrl/alt prepended;
+// shift + any other named key stays an explicit "shift+" prefix.
+// The decoder produces these labels from kitty key sequences, xterm
+// MODIFIED sequences and modifyOtherKeys (P6j); the legacy ESC/CSI paths
+// are unchanged.
 //
 // venule ACTION MAPPING (documented decisions — venule is a read-only
 // client over a FLAT pane list; herdr's workspace>tab>pane hierarchy is
@@ -135,24 +145,20 @@ pub struct KeyTable {
 
 // --- Label normalization ---------------------------------------------------
 
-// Canonical modifier composition — the decoder produces the same order:
-// [ctrl+][alt+]<key>; shift folds into a single lowercase letter's case
-// (the terminal sends the uppercase codepoint) and shift+tab stays named.
-// shift+digit/symbol is dropped (terminals fold it into the symbol, e.g.
-// "!" for shift+1 — documented).
-priv fn apply_modifiers(key: str, has_ctrl: bool, has_alt: bool, has_shift: bool) -> str {
+// Canonical chord label (P6j item 3) — herdr's format_key_combo order
+// (keybinds.rs:1173-1218): ctrl, alt, shift, super ("cmd" on macOS),
+// hyper, meta, then the key. Folding rules (herdr normalize_key_combo +
+// parse_key_combo): ctrl folds a single uppercase char to lowercase;
+// shift + a single ASCII lowercase char with no other modifier folds to
+// uppercase (the legacy space); shift + "tab" keeps the named
+// "shift+tab" (BackTab) with other modifiers prepended; shift + any
+// other named key stays an explicit "shift+" prefix; " " + ctrl/alt
+// renders as "space" (herdr formats Char(' ') as "space" — this also
+// aligns the binder with the "nul" -> ctrl+space pane-input token).
+priv fn chord_label(key: str, ctrl: bool, alt: bool, shift: bool, superm: bool, hyper: bool, meta: bool) -> str {
     let k = key
     let n = k.len()
-    if has_shift && n == 1 {
-        let c = k.byte(0)
-        if c >= 97 && c <= 122 {
-            let up = ""
-            std.text.push_scalar(mut up, (c - 32).to_u32())
-            k = up
-        }
-    }
-    if has_shift && key == "tab" { return "shift+tab" }
-    if has_ctrl && n == 1 {
+    if ctrl && n == 1 {
         let c = k.byte(0)
         if c >= 65 && c <= 90 {
             let lo = ""
@@ -160,15 +166,40 @@ priv fn apply_modifiers(key: str, has_ctrl: bool, has_alt: bool, has_shift: bool
             k = lo
         }
     }
+    let shift_folded = false
+    if shift && !ctrl && !alt && !superm && !hyper && !meta && n == 1 {
+        let c = k.byte(0)
+        if c >= 97 && c <= 122 {
+            let up = ""
+            std.text.push_scalar(mut up, (c - 32).to_u32())
+            k = up
+            shift_folded = true
+        }
+    }
+    let key_part = k
+    let key_part = if key_part == "tab" && shift { "shift+tab" } else if key_part == " " && (ctrl || alt) { "space" } else { key_part }
     let out = ""
-    if has_ctrl { out.push("ctrl+") }
-    if has_alt { out.push("alt+") }
-    out.push(k)
+    if ctrl { out.push("ctrl+") }
+    if alt { out.push("alt+") }
+    if shift && !shift_folded && key_part != "shift+tab" { out.push("shift+") }
+    if superm { out.push("cmd+") }
+    if hyper { out.push("hyper+") }
+    if meta { out.push("meta+") }
+    out.push(key_part)
     out
 }
 
+// The pre-P6j 4-modifier composition (binder range expansion + existing
+// call sites); delegates to chord_label.
+priv fn apply_modifiers(key: str, has_ctrl: bool, has_alt: bool, has_shift: bool) -> str {
+    chord_label(key, has_ctrl, has_alt, has_shift, false, false, false)
+}
+
 // One key token -> base label ("tab", "-", "[", "n", "é", ...) or "" when
-// unsupported.
+// unsupported. P6j: the named-key table is extended to the decoder's
+// label space (delete/insert/home/end/pageup/pagedown + f1..f255) so
+// explicit-modifier chords ("ctrl+delete", "shift+pageup", "ctrl+f5")
+// normalize to the same labels the decoder produces.
 priv fn key_token_label(tok: str) -> str {
     let t = tok.trim()
     if t.is_empty() { return "" }
@@ -176,14 +207,20 @@ priv fn key_token_label(tok: str) -> str {
     if t == "esc" || t == "escape" { return "esc" }
     if t == "enter" || t == "return" { return "enter" }
     if t == "bs" || t == "backspace" { return "bs" }
-    if t == "del" || t == "delete" { return "del" }
+    if t == "del" || t == "delete" { return "delete" }
+    if t == "insert" { return "insert" }
     if t == "up" { return "up" }
     if t == "down" { return "down" }
     if t == "left" { return "left" }
     if t == "right" { return "right" }
+    if t == "home" { return "home" }
+    if t == "end" { return "end" }
+    if t == "pageup" { return "pageup" }
+    if t == "pagedown" { return "pagedown" }
     if t == "space" { return " " }
     if t == "minus" { return "-" }
     if t == "plus" { return "+" }
+    if herdr_f_token(t) { return t.clone() }
     let n = t.len()
     if n == 1 { return t.clone() }
     // A single multi-byte UTF-8 character (e.g. "é") is a valid key token.
@@ -207,11 +244,19 @@ pub fn parse_binding_labels(raw: str) -> Vec<(str, bool)> {
     let has_ctrl = false
     let has_alt = false
     let has_shift = false
+    let has_super = false
+    let has_hyper = false
+    let has_meta = false
     for p in 0..parts.len() - 1 {
         let m = parts[p].trim()
-        if m == "ctrl" { has_ctrl = true }
-        else if m == "alt" { has_alt = true }
+        // herdr parse_modifier_token (keybinds.rs:1231-1240): ctrl/control,
+        // shift, alt/option/META, cmd/command/super, hyper. (herdr maps the
+        // "meta" TOKEN to ALT — not to the META modifier — mirrored here.)
+        if m == "ctrl" || m == "control" { has_ctrl = true }
+        else if m == "alt" || m == "option" || m == "meta" { has_alt = true }
         else if m == "shift" { has_shift = true }
+        else if m == "cmd" || m == "command" || m == "super" { has_super = true }
+        else if m == "hyper" { has_hyper = true }
         else { return Vec.new() } // unknown modifier token
     }
     let key_tok = parts[parts.len() - 1].trim()
@@ -230,16 +275,17 @@ pub fn parse_binding_labels(raw: str) -> Vec<(str, bool)> {
         while d <= bc {
             let ks = ""
             std.text.push_scalar(mut ks, d.to_u32())
-            out.push((apply_modifiers(ks, has_ctrl, has_alt, has_shift), prefix_mode))
+            out.push((chord_label(ks, has_ctrl, has_alt, has_shift, has_super, has_hyper, has_meta), prefix_mode))
             d = d + 1
         }
         return out
     }
     let base = key_token_label(key_tok)
     if base.is_empty() { return Vec.new() }
-    // Named keys with modifiers: only shift+tab is a named combination the
-    // decoder produces; ctrl/alt+named folds into the prefix order.
-    let label = apply_modifiers(base, has_ctrl, has_alt, has_shift)
+    // Named keys with modifiers: P6j — every named key carries its modifier
+    // prefix ("ctrl+up", "shift+pageup", ...); tab+shift stays the named
+    // "shift+tab" (BackTab) inside chord_label.
+    let label = chord_label(base, has_ctrl, has_alt, has_shift, has_super, has_hyper, has_meta)
     if label.is_empty() { return Vec.new() }
     let out: Vec<(str, bool)> = Vec.new()
     out.push((label, prefix_mode))
@@ -279,9 +325,9 @@ priv fn base_label(b: u8) -> str {
 }
 
 // P6a: ESC [ <n>~ parameter -> label (mirrors herdr-src src/input/
-// parse.rs:239 parse_legacy_special_sequence). Unknown or modified
-// parameters (e.g. "5;2") stay "csi" — the modified-chord decode is
-// deferred (DESIGN-p6a-input-parity.md §5).
+// parse.rs:239 parse_legacy_special_sequence). Unknown parameters stay
+// "csi". P6j: MODIFIED tilde forms ("5;2", "27;2;120") are routed to
+// decode_xterm_tilde / decode_modify_other_keys BEFORE this table.
 priv fn csi_tilde_label(param: str) -> str {
     if param == "1" || param == "7" { return "home" }
     if param == "2" { return "insert" }
@@ -303,6 +349,346 @@ priv fn csi_tilde_label(param: str) -> str {
     if param == "24" { return "f12" }
     "csi"
 }
+
+// --- P6j item 3: kitty-protocol / modifyOtherKeys / xterm-modified decode ---
+//
+// herdr grounding: src/input/parse.rs parse_terminal_key_sequence tries
+// kitty -> modifyOtherKeys -> legacy (parse.rs:6-10). The functions below
+// mirror herdr's kitty path (parse_kitty_key_sequence parse.rs:13-101,
+// kitty_codepoint_to_keycode parse.rs:389-460, key_modifiers_from_u8
+// parse.rs:463-489, the non-Latin ctrl-chord rewrite parse.rs:54-77), the
+// modifyOtherKeys path (parse.rs:165-176) and the xterm MODIFIED
+// special/tilde forms (parse_xterm_modified_special_sequence parse.rs:
+// 300-356) into venule's label space.
+//
+// Event kinds: Press/Repeat decode to the chord label; Release is DROPPED
+// (documented divergence DESIGN-p6j §1.5 — venule's pane-input transport
+// is the NDJSON token path, which carries no kind; herdr forwards
+// releases over ClientShellPaneInput, wire.rs:580-584).
+
+// Parse an unsigned decimal token; (value, ok). herdr's .parse::<uN>()
+// equivalents (the codepoint/modifier fields of every sequence above).
+priv fn parse_dec(tok: str) -> (u64, bool) {
+    let n = tok.len()
+    if n == 0 || n > 10 { return (0, false) }
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = tok.byte(i)
+        if b < 48 || b > 57 { return (0, false) }
+        k = k * 10 + (b - 48).to_u64()
+        i = i + 1
+    }
+    (k, true)
+}
+
+// char::from_u32 validity (surrogates and > 0x10FFFF are invalid).
+priv fn valid_cp(cp: u64) -> bool {
+    cp <= 1114111 && !(cp >= 55296 && cp <= 57343)
+}
+
+// herdr kitty_codepoint_to_keycode (parse.rs:389-460) -> venule label.
+// "" = drop: the media/modifier/KeypadBegin/Lock codes map to KeyCodes
+// herdr's ClientKeyCode::from_crossterm rejects (wire.rs:214-241), so
+// they never match a binding and never reach the pane.
+priv fn kitty_code_label(cp: u64) -> str {
+    if cp == 8 || cp == 127 { return "bs" }
+    if cp == 9 { return "tab" }
+    if cp == 13 || cp == 57414 { return "enter" }
+    if cp == 27 { return "esc" }
+    if cp == 0 { return "nul" }
+    if cp >= 57358 && cp <= 57363 { return "" }
+    if cp >= 57364 && cp <= 57375 {
+        let s = "f"
+        std.text.push_scalar(mut s, (cp - 57364 + 1).to_u32())
+        return s
+    }
+    if cp >= 57376 && cp <= 57398 {
+        let s = "f"
+        std.text.push_scalar(mut s, (cp - 57376 + 13).to_u32())
+        return s
+    }
+    if cp >= 57399 && cp <= 57408 {
+        let s = ""
+        std.text.push_scalar(mut s, (48 + cp - 57399).to_u32())
+        return s
+    }
+    if cp == 57409 { return "." }
+    if cp == 57410 { return "/" }
+    if cp == 57411 { return "*" }
+    if cp == 57412 { return "-" }
+    if cp == 57413 { return "+" }
+    if cp == 57415 { return "=" }
+    if cp == 57416 { return "," }
+    if cp == 57417 { return "left" }
+    if cp == 57418 { return "right" }
+    if cp == 57419 { return "up" }
+    if cp == 57420 { return "down" }
+    if cp == 57421 { return "pageup" }
+    if cp == 57422 { return "pagedown" }
+    if cp == 57423 { return "home" }
+    if cp == 57424 { return "end" }
+    if cp == 57425 { return "insert" }
+    if cp == 57426 { return "delete" }
+    if cp >= 57427 && cp <= 57454 { return "" }
+    if valid_cp(cp) {
+        let s = ""
+        std.text.push_scalar(mut s, cp.to_u32())
+        return s
+    }
+    ""
+}
+
+// herdr is_non_latin_script (parse.rs:108-137): scripts whose layouts put
+// their own letters on the US letter keys, so a Ctrl chord names the
+// physical key the host reports in the base-layout field.
+priv fn is_non_latin_cp(cp: u64) -> bool {
+    (cp >= 880 && cp <= 1023)       // Greek
+    || (cp >= 1024 && cp <= 1327)    // Cyrillic and supplement
+    || (cp >= 1328 && cp <= 1423)    // Armenian
+    || (cp >= 1424 && cp <= 1535)    // Hebrew
+    || (cp >= 1536 && cp <= 1791)    // Arabic (+ supplement, Thaana, NKo)
+    || (cp >= 2208 && cp <= 2303)    // Arabic extended-A
+    || (cp >= 2304 && cp <= 3583)    // Indic scripts through Sinhala
+    || (cp >= 3584 && cp <= 3839)    // Thai, Lao
+    || (cp >= 3840 && cp <= 4095)    // Tibetan
+    || (cp >= 4096 && cp <= 4255)    // Myanmar
+    || (cp >= 4256 && cp <= 4351)    // Georgian
+    || (cp >= 4352 && cp <= 4607)    // Hangul Jamo
+    || (cp >= 4608 && cp <= 6399)    // Ethiopic ... Mongolian
+    || (cp >= 7296 && cp <= 7311)    // Cyrillic extended-C
+    || (cp >= 7312 && cp <= 7359)    // Georgian extended
+    || (cp >= 7936 && cp <= 8191)    // Greek extended
+    || (cp >= 11776 && cp <= 11807)  // Cyrillic extended-A
+    || (cp >= 12352 && cp <= 12447)  // Hiragana, Katakana
+    || (cp >= 12544 && cp <= 12591)  // Bopomofo, Hangul compat Jamo
+    || (cp >= 13312 && cp <= 19903)  // CJK extension A
+    || (cp >= 19968 && cp <= 40959)  // CJK unified ideographs
+    || (cp >= 42816 && cp <= 42911)  // Cyrillic extended-B
+    || (cp >= 43888 && cp <= 43967)  // Cherokee supplement
+    || (cp >= 44032 && cp <= 55203)  // Hangul syllables
+}
+
+// herdr ghostty_maps_ctrl_to_physical_key (parse.rs:101-105): a-z, 0-9,
+// / \ ] minus i and m (Ctrl+I/M are Tab/Esc — left out on purpose).
+priv fn ghostty_ctrl_base(cp: u64) -> bool {
+    ((cp >= 97 && cp <= 122) || (cp >= 48 && cp <= 57)
+        || cp == 47 || cp == 92 || cp == 93)
+        && cp != 105 && cp != 109
+}
+
+// herdr split_modifier_and_event + parse_kitty_event_type (parse.rs:358-
+// 387): "mods" or "mods:event"; the event field is 1-based ("1"=Press,
+// "2"=Repeat, "3"=Release; absent = Press; "" or garbage = reject).
+// Returns (modv, event, ok) with modv = value - 1 (checked_sub).
+priv fn parse_mods_event(tok: str) -> (u64, u64, bool) {
+    let mf = tok.split(":")
+    let mods_text = mf[0]
+    let (mods, ok) = parse_dec(mods_text)
+    if !ok || mods == 0 || mods > 255 { return (0, 0, false) }
+    let event: u64 = 1
+    if mf.len() >= 2 {
+        if mf[1] == "1" { event = 1 }
+        else if mf[1] == "2" { event = 2 }
+        else if mf[1] == "3" { event = 3 }
+        else { return (0, 0, false) }
+    }
+    (mods - 1, event, true)
+}
+
+// herdr parse_kitty_associated_text + matching_control_associated_text
+// (parse.rs:139-163): (keep, has_text). keep=false drops the key; an
+// unparseable field drops it unless it is the exact matching-control
+// exception (Enter/Backspace/Tab/Esc with their control codepoint — the
+// WezTerm report-all quirk). has_text = generated text (venule's label
+// space carries no generated-text field; IME commits are UG14/deferred).
+priv fn assoc_check(assoc: str, code_label: str) -> (bool, bool) {
+    if assoc.is_empty() { return (true, false) }
+    let acps = assoc.split(":")
+    let text_ok = true
+    let any_ctrl = false
+    let ci: u64 = 0
+    while ci < acps.len() {
+        let (v, ok) = parse_dec(acps[ci])
+        if !ok || !valid_cp(v) { text_ok = false }
+        else if v <= 31 || v == 127 { any_ctrl = true }
+        ci = ci + 1
+    }
+    if text_ok && !any_ctrl { return (true, true) }
+    let matches_ctrl = (code_label == "enter" && assoc == "13")
+        || (code_label == "bs" && assoc == "8")
+        || (code_label == "tab" && assoc == "9")
+        || (code_label == "esc" && assoc == "27")
+    (matches_ctrl, false)
+}
+
+// herdr parse_kitty_key_sequence (parse.rs:13-101) -> venule label.
+// body = the CSI parameter text between "\x1b[" and "u". "" = drop
+// (herdr None / Unsupported).
+priv fn decode_kitty_body(body: str) -> str {
+    let fields = body.split(";")
+    if fields.len() > 3 { return "" }
+    let key_part = fields[0]
+    let mod_part = if fields.len() >= 2 && !fields[1].is_empty() { fields[1] } else { "1" }
+    let assoc = if fields.len() == 3 { fields[2] } else { "" }
+    // key_part: codepoint[:shifted[:base_layout]] — herdr filters empty
+    // fields; an unparseable codepoint rejects the key, shifted/base
+    // degrade to absent (parse.rs:29-38).
+    let kf = key_part.split(":")
+    let (cp, cp_ok) = parse_dec(kf[0])
+    if !cp_ok || !valid_cp(cp) { return "" }
+    let shifted_cp: u64 = 0
+    let shifted_ne = false
+    if kf.len() >= 2 && !kf[1].is_empty() {
+        let (s, ok) = parse_dec(kf[1])
+        if ok && s != cp { shifted_ne = true }
+        if ok && valid_cp(s) { shifted_cp = s }
+    }
+    let base_cp: u64 = 0
+    let has_base = false
+    if kf.len() >= 3 && !kf[2].is_empty() {
+        let (b, ok) = parse_dec(kf[2])
+        if ok && valid_cp(b) { base_cp = b; has_base = true }
+    }
+    let (modv, event, ok) = parse_mods_event(mod_part)
+    if !ok { return "" }
+    if event == 3 { return "" }
+    // associated text (parse.rs:39-49): keep/drop + generated-text flag.
+    let has_assoc_text = false
+    if !assoc.is_empty() {
+        let ac = assoc_check(assoc, kitty_code_label(cp))
+        if !ac.0 { return "" }
+        has_assoc_text = ac.1
+    }
+    let code_label = kitty_code_label(cp)
+    if code_label.is_empty() { return "" }
+    // shift recovery (parse.rs:80-88): a distinct shifted alternate forces
+    // SHIFT even when the modifier field omits it.
+    let has_shift = (modv & 1) != 0
+    if shifted_ne && valid_cp(shifted_cp) && shifted_cp != cp { has_shift = true }
+    let has_ctrl = (modv & 4) != 0
+    let has_alt = (modv & 2) != 0
+    let has_super = (modv & 8) != 0
+    let has_hyper = (modv & 16) != 0
+    let has_meta = (modv & 32) != 0
+    // non-Latin ctrl chord rewrite (parse.rs:54-77): Ctrl ALONE on a key
+    // whose script is non-Latin and whose base-layout key is one Ghostty
+    // maps to a control byte rewrites the code to the base-layout key
+    // (Ctrl+с -> Ctrl+c); Ctrl+Shift keeps the layout character.
+    if single_codepoint(code_label)
+        && has_ctrl && !has_alt && !has_shift && !has_super && !has_hyper && !has_meta
+        && is_non_latin_cp(cp)
+        && has_base && ghostty_ctrl_base(base_cp)
+        && !has_assoc_text {
+        let bl = ""
+        std.text.push_scalar(mut bl, base_cp.to_u32())
+        code_label = bl
+    }
+    chord_label(code_label, has_ctrl, has_alt, has_shift, has_super, has_hyper, has_meta)
+}
+
+// herdr parse_modify_other_keys_sequence (parse.rs:165-176):
+// "\x1b[27;<mods>;<codepoint>~" — Press only, no shifted alternate.
+// body = the parameter text after "27;". "" = drop.
+priv fn decode_modify_other_keys(body: str) -> str {
+    let parts = body.split(";")
+    if parts.len() != 2 { return "" }
+    let (mods, ok1) = parse_dec(parts[0])
+    let (cp, ok2) = parse_dec(parts[1])
+    if !ok1 || !ok2 || mods == 0 || mods > 255 || !valid_cp(cp) { return "" }
+    let modv = mods - 1
+    let code_label = kitty_code_label(cp)
+    if code_label.is_empty() { return "" }
+    chord_label(code_label, (modv & 4) != 0, (modv & 2) != 0, (modv & 1) != 0,
+        (modv & 8) != 0, (modv & 16) != 0, (modv & 32) != 0)
+}
+
+// herdr parse_xterm_modified_special_sequence (parse.rs:300-330), the
+// "\x1b[1;<mods>[:<event>][;<assoc>]<A-DHFPQRS>" form. body = the
+// parameter text after "1;" (final byte excluded). "" = drop.
+priv fn decode_xterm_special(body: str, final_b: u64) -> str {
+    let segs = body.split(";")
+    let mod_part = segs[0]
+    // Alacritty's Cocoa function-key markers ride as associated text
+    // (parse.rs:358-370): the tail must parse as codepoints or the key is
+    // dropped (no control exception on this path); the text is ignored.
+    if segs.len() > 1 {
+        let ti: u64 = 1
+        while ti < segs.len() {
+            let tcps = segs[ti].split(":")
+            let tj: u64 = 0
+            while tj < tcps.len() {
+                let (v, ok) = parse_dec(tcps[tj])
+                if !ok || !valid_cp(v) || v <= 31 || v == 127 { return "" }
+                tj = tj + 1
+            }
+            ti = ti + 1
+        }
+    }
+    let (modv, event, ok) = parse_mods_event(mod_part)
+    if !ok { return "" }
+    if event == 3 { return "" }
+    let code_label = ""
+    if final_b == 65 { code_label = "up" }
+    else if final_b == 66 { code_label = "down" }
+    else if final_b == 67 { code_label = "right" }
+    else if final_b == 68 { code_label = "left" }
+    else if final_b == 72 { code_label = "home" }
+    else if final_b == 70 { code_label = "end" }
+    else if final_b == 80 { code_label = "f1" }
+    else if final_b == 81 { code_label = "f2" }
+    else if final_b == 82 { code_label = "f3" }
+    else if final_b == 83 { code_label = "f4" }
+    else { return "" }
+    chord_label(code_label, (modv & 4) != 0, (modv & 2) != 0, (modv & 1) != 0,
+        (modv & 8) != 0, (modv & 16) != 0, (modv & 32) != 0)
+}
+
+// herdr parse.rs:331-356 (tilde form): "\x1b[<code>;<mods>[:<event>]"
+// [;<assoc>]~. body = the parameter text before "~". "" = drop.
+priv fn decode_xterm_tilde(body: str) -> str {
+    let segs = body.split(";")
+    if segs.len() < 2 { return "" }
+    let code_part = segs[0]
+    let mod_part = segs[1]
+    if segs.len() > 2 {
+        let ti: u64 = 2
+        while ti < segs.len() {
+            let tcps = segs[ti].split(":")
+            let tj: u64 = 0
+            while tj < tcps.len() {
+                let (v, ok) = parse_dec(tcps[tj])
+                if !ok || !valid_cp(v) || v <= 31 || v == 127 { return "" }
+                tj = tj + 1
+            }
+            ti = ti + 1
+        }
+    }
+    let (modv, event, ok) = parse_mods_event(mod_part)
+    if !ok { return "" }
+    if event == 3 { return "" }
+    let code_label = ""
+    if code_part == "2" { code_label = "insert" }
+    else if code_part == "3" { code_label = "delete" }
+    else if code_part == "5" { code_label = "pageup" }
+    else if code_part == "6" { code_label = "pagedown" }
+    else if code_part == "11" { code_label = "f1" }
+    else if code_part == "12" { code_label = "f2" }
+    else if code_part == "13" { code_label = "f3" }
+    else if code_part == "14" { code_label = "f4" }
+    else if code_part == "15" { code_label = "f5" }
+    else if code_part == "17" { code_label = "f6" }
+    else if code_part == "18" { code_label = "f7" }
+    else if code_part == "19" { code_label = "f8" }
+    else if code_part == "20" { code_label = "f9" }
+    else if code_part == "21" { code_label = "f10" }
+    else if code_part == "23" { code_label = "f11" }
+    else if code_part == "24" { code_label = "f12" }
+    else { return "" }
+    chord_label(code_label, (modv & 4) != 0, (modv & 2) != 0, (modv & 1) != 0,
+        (modv & 8) != 0, (modv & 16) != 0, (modv & 32) != 0)
+}
+
 
 // --- P6a pane input mapping (label -> herdr NDJSON input) ------------------
 //
@@ -378,15 +764,37 @@ pub fn pane_input_for(label: str) -> PaneInput {
         keys.push("ctrl+space")
         return .Keys(keys)
     }
-    // Modifier chords: ctrl+/alt+/ctrl+alt+<vocabulary token or single
-    // codepoint>. venule's chord label space is a subset of
-    // parse_key_combo by construction; anything else is not forwardable.
+    // Modifier chords (P6j): <modifier token>+...+<key>. Consume the
+    // leading modifier tokens (herdr's parse_modifier_token vocabulary —
+    // any order), then forward the canonical label as ONE pane.send_keys
+    // token when the key part is forwardable: the server's parse_key_combo
+    // accepts the full chord (api_helpers.rs:11-16) and encode_api_keys
+    // encodes it for the pane app's negotiated protocol
+    // (api_helpers.rs:34-47). Pre-P6j this branch matched only
+    // ctrl+/alt+/ctrl+alt+ prefixes; ctrl+shift+X and friends were .None.
     let rhs = ""
-    if label.starts_with("ctrl+alt+") { rhs = label[9..].clone() }
-    else if label.starts_with("ctrl+") { rhs = label[5..].clone() }
-    else if label.starts_with("alt+") { rhs = label[4..].clone() }
+    if label.starts_with("ctrl+") || label.starts_with("control+")
+        || label.starts_with("alt+") || label.starts_with("option+") || label.starts_with("meta+")
+        || label.starts_with("shift+") || label.starts_with("cmd+") || label.starts_with("command+")
+        || label.starts_with("super+") || label.starts_with("hyper+") {
+        let rest = label.clone()
+        loop {
+            if rest.starts_with("ctrl+") { rest = rest[5..].clone() }
+            else if rest.starts_with("control+") { rest = rest[8..].clone() }
+            else if rest.starts_with("alt+") { rest = rest[4..].clone() }
+            else if rest.starts_with("option+") { rest = rest[7..].clone() }
+            else if rest.starts_with("meta+") { rest = rest[5..].clone() }
+            else if rest.starts_with("shift+") { rest = rest[6..].clone() }
+            else if rest.starts_with("cmd+") { rest = rest[4..].clone() }
+            else if rest.starts_with("command+") { rest = rest[8..].clone() }
+            else if rest.starts_with("super+") { rest = rest[6..].clone() }
+            else if rest.starts_with("hyper+") { rest = rest[6..].clone() }
+            else { break }
+        }
+        rhs = rest
+    }
     if !rhs.is_empty() {
-        if herdr_vocab_token(rhs) || single_codepoint(rhs) {
+        if herdr_vocab_token(rhs) || single_codepoint(rhs) || herdr_f_token(rhs) {
             keys.push(label.clone())
             return .Keys(keys)
         }
@@ -431,17 +839,54 @@ pub fn decode_keys(bytes: Vec<u8>) -> Vec<str> {
                     j = j + 1
                 }
                 if final_b == 0 { out.push("alt+["); i = n; continue }
-                if final_b == 65 { out.push("up") }
-                else if final_b == 66 { out.push("down") }
-                else if final_b == 67 { out.push("right") }
-                else if final_b == 68 { out.push("left") }
+                if final_b == 117 {
+                    // P6j: kitty key sequence "\x1b[<body>u" — herdr
+                    // parse_kitty_key_sequence (parse.rs:13-101). "" = drop
+                    // (herdr's None/Unsupported).
+                    let label = decode_kitty_body(param)
+                    if !label.is_empty() { out.push(label) }
+                }
+                else if final_b == 126 {
+                    // P6j: tilde family — modifyOtherKeys ("\x1b[27;...~",
+                    // herdr parse.rs:165-176), the xterm MODIFIED form
+                    // ("\x1b[<code>;<mods>~", parse.rs:331-356), else the
+                    // bare legacy table (csi_tilde_label).
+                    if param.starts_with("27;") {
+                        let label = decode_modify_other_keys(param[3..].clone())
+                        if !label.is_empty() { out.push(label) }
+                    } else if param.contains(";") {
+                        let label = decode_xterm_tilde(param)
+                        if !label.is_empty() { out.push(label) }
+                    } else {
+                        out.push(csi_tilde_label(param))
+                    }
+                }
+                else if final_b == 65 || final_b == 66 || final_b == 67 || final_b == 68
+                    || final_b == 70 || final_b == 72 || final_b == 80 || final_b == 81
+                    || final_b == 83 {
+                    // P6j: xterm MODIFIED specials "\x1b[1;<mods>[:<event>]
+                    // <A-DHFPQRS>" (herdr parse.rs:300-330); the bare and
+                    // "1" forms keep the pre-P6a decode. Bare CSI R is a
+                    // cursor REPORT on kitty hosts (parse.rs:275-278), so
+                    // final 82 stays out of the bare set.
+                    if param.is_empty() || param == "1" {
+                        if final_b == 65 { out.push("up") }
+                        else if final_b == 66 { out.push("down") }
+                        else if final_b == 67 { out.push("right") }
+                        else if final_b == 68 { out.push("left") }
+                        else if final_b == 72 { out.push("home") }
+                        else if final_b == 70 { out.push("end") }
+                        else if final_b == 80 { out.push("f1") }
+                        else if final_b == 81 { out.push("f2") }
+                        else if final_b == 83 { out.push("f4") }
+                    } else if param.starts_with("1;") {
+                        let label = decode_xterm_special(param[2..].clone(), final_b.to_u64())
+                        if !label.is_empty() { out.push(label) }
+                    } else {
+                        out.push("csi")
+                    }
+                }
                 else if final_b == 90 { out.push("shift+tab") }
-                else if final_b == 72 && param.is_empty() { out.push("home") }
-                else if final_b == 70 && param.is_empty() { out.push("end") }
-                else if final_b == 80 && param.is_empty() { out.push("f1") }
-                else if final_b == 81 && param.is_empty() { out.push("f2") }
-                else if final_b == 83 && param.is_empty() { out.push("f4") }
-                else if final_b == 126 { out.push(csi_tilde_label(param)) }
                 else { out.push("csi") }
                 i = j
                 continue
@@ -1305,16 +1750,28 @@ test "decode_keys names the P6a legacy special sequences" {
     ctrl_bs.push(28) // ctrl+\\
     let l7 = decode_keys(ctrl_bs)
     assert l7.len() == 1 && l7[0] == "ctrl+\\"
-    // Modified chords with CSI parameters keep the pre-P6a decode
-    // (documented misread): ESC [ 1;5A — ctrl+up — still decodes to "up".
+    // P6j: the pre-P6a "documented misread" is FIXED — ESC [ 1;5A
+    // (xterm MODIFIED ctrl+up, herdr parse.rs:300-330) now decodes to the
+    // explicit chord "ctrl+up" instead of dropping the modifier.
     let esc_15a: Vec<u8> = Vec.new()
     esc_15a.push(27)
     esc_15a.push(91)
     esc_15a.push(49)
     esc_15a.push(59)
+    esc_15a.push(53)
     esc_15a.push(65)
     let l8 = decode_keys(esc_15a)
-    assert l8.len() == 1 && l8[0] == "up"
+    assert l8.len() == 1 && l8[0] == "ctrl+up"
+    // P6j: ESC [ 1;2A — xterm MODIFIED shift+up.
+    let esc_12a: Vec<u8> = Vec.new()
+    esc_12a.push(27)
+    esc_12a.push(91)
+    esc_12a.push(49)
+    esc_12a.push(59)
+    esc_12a.push(50)
+    esc_12a.push(65)
+    let l9 = decode_keys(esc_12a)
+    assert l9.len() == 1 && l9[0] == "shift+up"
 }
 
 test "pane_input_for maps labels per the P6a dispatch design" {
@@ -1438,4 +1895,218 @@ test "extract_pastes pulls bracketed paste payloads and carries splits" {
     let r10 = extract_pastes(c10, Vec.new())
     assert r10.0.len() == 0 && r10.1.len() == 1 && r10.1[0] == 27 && r10.2.len() == 0
 }
+
+// --- P6j item 3: kitty-protocol / modified-chord fidelity -------------------
+//
+// Grounding: herdr-src src/input/parse.rs (parse_terminal_key_sequence tries
+// kitty -> modifyOtherKeys -> legacy). Every expected label below is the
+// herdr format_key_combo canonical form of the key herdr's parser produces
+// for the same byte sequence (keybinds.rs:1173-1218).
+
+test "P6j: kitty key sequences decode to herdr's canonical chords" {
+    // herdr parse_kitty_sequence_preserves_shifted_symbol_pair: 49 ('1')
+    // shifted 33 ('!') mods 2 (shift) -> Char('1')+SHIFT -> "shift+1".
+    let a = decode_keys(std.bytes.of_str("\x1b[49:33;2:1u"))
+    assert a.len() == 1 && a[0] == "shift+1"
+    // parse_kitty_sequence_preserves_shifted_letter_pair_and_release: event
+    // 3 = Release -> DROPPED (venule's NDJSON token transport carries no
+    // kind; forwarding a release as the press label would double-fire).
+    let b = decode_keys(std.bytes.of_str("\x1b[108:76;2:3u"))
+    assert b.len() == 0
+    // parse_kitty_sequence_recovers_omitted_shift_modifier: shifted alternate
+    // forces SHIFT even when the modifier field omits it -> "R" (folded).
+    let c = decode_keys(std.bytes.of_str("\x1b[114:82;1u"))
+    assert c.len() == 1 && c[0] == "R"
+    // No shifted alternate, no modifier -> "r".
+    let d = decode_keys(std.bytes.of_str("\x1b[114;1u"))
+    assert d.len() == 1 && d[0] == "r"
+    // Empty shifted field + base -> no shift inference (parse.rs:784 test).
+    let e = decode_keys(std.bytes.of_str("\x1b[114::113;1u"))
+    assert e.len() == 1 && e[0] == "r"
+    // ctrl+shift+x: mods 6-1=5 (CTRL|SHIFT) + shifted alternate.
+    let f = decode_keys(std.bytes.of_str("\x1b[120:88;6u"))
+    assert f.len() == 1 && f[0] == "ctrl+shift+x"
+    // alt+a (mods 3-1=2 ALT), ctrl+a (mods 5-1=4 CTRL), ctrl+shift+a (5+1).
+    let g = decode_keys(std.bytes.of_str("\x1b[97;3u"))
+    assert g.len() == 1 && g[0] == "alt+a"
+    let h = decode_keys(std.bytes.of_str("\x1b[97;5u"))
+    assert h.len() == 1 && h[0] == "ctrl+a"
+    let i = decode_keys(std.bytes.of_str("\x1b[97;6u"))
+    assert i.len() == 1 && i[0] == "ctrl+shift+a"
+    // Non-Latin ctrl chord rewrite (parse.rs:832 test): Ctrl+с with base c
+    // -> ctrl+c (the physical key Ghostty maps).
+    let j = decode_keys(std.bytes.of_str("\x1b[1089::99;5u"))
+    assert j.len() == 1 && j[0] == "ctrl+c"
+    // Ctrl+Shift keeps the layout character (parse.rs:838 case).
+    let k = decode_keys(std.bytes.of_str("\x1b[1089:1057:99;6u"))
+    assert k.len() == 1 && k[0] == "ctrl+shift+\u{441}"
+    // Shift implied only by the shifted alternate (parse.rs:843 case).
+    let l = decode_keys(std.bytes.of_str("\x1b[1089:1057:99;5u"))
+    assert l.len() == 1 && l[0] == "ctrl+shift+\u{441}"
+    // Associated emoji text (parse.rs:809): the char label is kept (the
+    // generated-text field has no venule label-space analogue; IME=UG14).
+    let m = decode_keys(std.bytes.of_str("\x1b[128512;1;128512u"))
+    assert m.len() == 1 && m[0] == "\u{1f600}"
+    // Multicodepoint IME text on space (parse.rs:822) -> " ".
+    let n = decode_keys(std.bytes.of_str("\x1b[32;;20320:22909u"))
+    assert n.len() == 1 && n[0] == " "
+    // Functional codepoints (kitty_codepoint_to_keycode).
+    let o = decode_keys(std.bytes.of_str("\x1b[27u"))
+    assert o.len() == 1 && o[0] == "esc"
+    let p = decode_keys(std.bytes.of_str("\x1b[13u"))
+    assert p.len() == 1 && p[0] == "enter"
+    let q = decode_keys(std.bytes.of_str("\x1b[57414u"))
+    assert q.len() == 1 && q[0] == "enter"
+    let r = decode_keys(std.bytes.of_str("\x1b[57421u"))
+    assert r.len() == 1 && r[0] == "pageup"
+    let s = decode_keys(std.bytes.of_str("\x1b[57426u"))
+    assert s.len() == 1 && s[0] == "delete"
+    // Modifier-key codepoints (57441-57454) are dropped (herdr's
+    // ClientKeyCode::from_crossterm returns None for them).
+    let t = decode_keys(std.bytes.of_str("\x1b[57444;1u"))
+    assert t.len() == 0
+    // tab chords: ctrl+tab, ctrl+shift+tab (BackTab normalization).
+    let u = decode_keys(std.bytes.of_str("\x1b[9;5u"))
+    assert u.len() == 1 && u[0] == "ctrl+tab"
+    let v = decode_keys(std.bytes.of_str("\x1b[9;6u"))
+    assert v.len() == 1 && v[0] == "ctrl+shift+tab"
+    // Repeat (event 2) forwards as the press label (auto-repeat preserved).
+    let w = decode_keys(std.bytes.of_str("\x1b[97;2:2u"))
+    assert w.len() == 1 && w[0] == "A"
+    // A shifted alternate EQUAL to the codepoint does not infer shift.
+    let x = decode_keys(std.bytes.of_str("\x1b[120:120;3u"))
+    assert x.len() == 1 && x[0] == "alt+x"
+    // Malformed shapes drop (herdr None): empty key field, >3 fields.
+    let y = decode_keys(std.bytes.of_str("\x1b[;1u"))
+    assert y.len() == 0
+    let z = decode_keys(std.bytes.of_str("\x1b[97;1;1;1u"))
+    assert z.len() == 0
+}
+
+test "P6j: modifyOtherKeys and xterm MODIFIED sequences decode to chords" {
+    // modifyOtherKeys "\x1b[27;<mods>;<cp>~" (parse.rs:165-176).
+    let a = decode_keys(std.bytes.of_str("\x1b[27;5;120~"))
+    assert a.len() == 1 && a[0] == "ctrl+x"
+    let b = decode_keys(std.bytes.of_str("\x1b[27;3;120~"))
+    assert b.len() == 1 && b[0] == "alt+x"
+    let c = decode_keys(std.bytes.of_str("\x1b[27;7;120~"))
+    assert c.len() == 1 && c[0] == "ctrl+alt+x"
+    let d = decode_keys(std.bytes.of_str("\x1b[27;6;120~"))
+    assert d.len() == 1 && d[0] == "ctrl+shift+x"
+    let e = decode_keys(std.bytes.of_str("\x1b[27;1;97~"))
+    assert e.len() == 1 && e[0] == "a"
+    // mods 0 -> drop (checked_sub fails).
+    let f = decode_keys(std.bytes.of_str("\x1b[27;0;120~"))
+    assert f.len() == 0
+    // xterm MODIFIED tildes "\x1b[<code>;<mods>~" (parse.rs:331-356).
+    let g = decode_keys(std.bytes.of_str("\x1b[3;2~"))
+    assert g.len() == 1 && g[0] == "shift+delete"
+    let h = decode_keys(std.bytes.of_str("\x1b[2;3~"))
+    assert h.len() == 1 && h[0] == "alt+insert"
+    let i = decode_keys(std.bytes.of_str("\x1b[5;5~"))
+    assert i.len() == 1 && i[0] == "ctrl+pageup"
+    let j = decode_keys(std.bytes.of_str("\x1b[11;2~"))
+    assert j.len() == 1 && j[0] == "shift+f1"
+    // foot/rxvt "\x1b[13;1:1~" (mods 1 = none, event 1) -> bare f3.
+    let k = decode_keys(std.bytes.of_str("\x1b[13;1:1~"))
+    assert k.len() == 1 && k[0] == "f3"
+    let l = decode_keys(std.bytes.of_str("\x1b[14;3~"))
+    assert l.len() == 1 && l[0] == "alt+f4"
+    // xterm MODIFIED specials "\x1b[1;<mods><A-DHFPQRS>" (parse.rs:300-330).
+    let m = decode_keys(std.bytes.of_str("\x1b[1;3B"))
+    assert m.len() == 1 && m[0] == "alt+down"
+    let n = decode_keys(std.bytes.of_str("\x1b[1;2H"))
+    assert n.len() == 1 && n[0] == "shift+home"
+    let o = decode_keys(std.bytes.of_str("\x1b[1;5F"))
+    assert o.len() == 1 && o[0] == "ctrl+end"
+    let p = decode_keys(std.bytes.of_str("\x1b[1;2P"))
+    assert p.len() == 1 && p[0] == "shift+f1"
+    let q = decode_keys(std.bytes.of_str("\x1b[1;5S"))
+    assert q.len() == 1 && q[0] == "ctrl+f4"
+    // Bare CSI P/Q/S (kitty-host F1/F2/F4, parse.rs:275-278).
+    let r = decode_keys(std.bytes.of_str("\x1b[P"))
+    assert r.len() == 1 && r[0] == "f1"
+    let s = decode_keys(std.bytes.of_str("\x1b[Q"))
+    assert s.len() == 1 && s[0] == "f2"
+    let t = decode_keys(std.bytes.of_str("\x1b[S"))
+    assert t.len() == 1 && t[0] == "f4"
+}
+
+test "P6j: the binder normalizes explicit-modifier chords" {
+    // herdr parse_modifier_token vocabulary (keybinds.rs:1231-1240) in any
+    // order; the canonical label is herdr format_key_combo order.
+    let a = parse_binding_labels("ctrl+shift+x")
+    assert a.len() == 1 && a[0].0 == "ctrl+shift+x" && a[0].1 == false
+    let b = parse_binding_labels("shift+alt+x")
+    assert b.len() == 1 && b[0].0 == "alt+shift+x"
+    let c = parse_binding_labels("ctrl+alt+shift+x")
+    assert c.len() == 1 && c[0].0 == "ctrl+alt+shift+x"
+    let d = parse_binding_labels("shift+up")
+    assert d.len() == 1 && d[0].0 == "shift+up"
+    let e = parse_binding_labels("ctrl+up")
+    assert e.len() == 1 && e[0].0 == "ctrl+up"
+    let f = parse_binding_labels("ctrl+delete")
+    assert f.len() == 1 && f[0].0 == "ctrl+delete"
+    let g = parse_binding_labels("shift+pageup")
+    assert g.len() == 1 && g[0].0 == "shift+pageup"
+    let h = parse_binding_labels("ctrl+f5")
+    assert h.len() == 1 && h[0].0 == "ctrl+f5"
+    // Modifier-token aliases (herdr parse_modifier_token).
+    let i = parse_binding_labels("control+shift+x")
+    assert i.len() == 1 && i[0].0 == "ctrl+shift+x"
+    let j = parse_binding_labels("option+x")
+    assert j.len() == 1 && j[0].0 == "alt+x"
+    let k = parse_binding_labels("meta+x")
+    assert k.len() == 1 && k[0].0 == "alt+x"
+    let l = parse_binding_labels("super+x")
+    assert l.len() == 1 && l[0].0 == "cmd+x"
+    let m = parse_binding_labels("cmd+x")
+    assert m.len() == 1 && m[0].0 == "cmd+x"
+    let n = parse_binding_labels("hyper+x")
+    assert n.len() == 1 && n[0].0 == "hyper+x"
+    // space chords render as "space" (herdr formats Char(' ') as space).
+    let o = parse_binding_labels("ctrl+space")
+    assert o.len() == 1 && o[0].0 == "ctrl+space"
+    let p = parse_binding_labels("alt+space")
+    assert p.len() == 1 && p[0].0 == "alt+space"
+    // prefix-mode + shift folding still work (pre-P6j behavior preserved).
+    let q = parse_binding_labels("prefix+shift+t")
+    assert q.len() == 1 && q[0].0 == "T" && q[0].1 == true
+    let r = parse_binding_labels("prefix+ctrl+shift+t")
+    assert r.len() == 1 && r[0].0 == "ctrl+shift+t" && r[0].1 == true
+    let s = parse_binding_labels("ctrl+shift+tab")
+    assert s.len() == 1 && s[0].0 == "ctrl+shift+tab"
+    // Digit ranges still expand with the full modifier set.
+    let t = parse_binding_labels("prefix+ctrl+shift+1..3")
+    assert t.len() == 3 && t[0].0 == "ctrl+shift+1" && t[2].0 == "ctrl+shift+3"
+}
+
+test "P6j: pane_input_for forwards explicit-modifier chords" {
+    // The server's parse_key_combo accepts the full chord (api_helpers.rs:
+    // 11-16) and encode_api_keys encodes it for the pane app's protocol.
+    match pane_input_for("ctrl+shift+x") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+shift+x", _ => assert false }
+    match pane_input_for("alt+shift+x") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "alt+shift+x", _ => assert false }
+    match pane_input_for("ctrl+alt+shift+x") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+alt+shift+x", _ => assert false }
+    match pane_input_for("ctrl+up") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+up", _ => assert false }
+    match pane_input_for("shift+up") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "shift+up", _ => assert false }
+    // "delete" is NOT a parse_key_combo token (neither is home/end/insert/
+    // pageup/pagedown), so a named-key chord over one is .None — the server
+    // rejects the token exactly as herdr's parse_key_combo would. (No
+    // regression: pre-P6j "ctrl+delete" was .None too.) Arrows/f-keys ARE
+    // tokens and forward (above).
+    match pane_input_for("ctrl+delete") { .None => { }, _ => assert false }
+    match pane_input_for("ctrl+pageup") { .None => { }, _ => assert false }
+    match pane_input_for("shift+f1") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "shift+f1", _ => assert false }
+    match pane_input_for("cmd+x") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "cmd+x", _ => assert false }
+    match pane_input_for("ctrl+space") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+space", _ => assert false }
+    // The plus key with a modifier (herdr "ctrl++" form).
+    match pane_input_for("ctrl++") { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl++", _ => assert false }
+    // A non-forwardable chord key part is .None (reported, never swallowed).
+    match pane_input_for("ctrl+shift+bogus") { .None => { }, _ => assert false }
+    // End-to-end: a kitty ctrl+shift+x sequence decodes to a forwardable chord.
+    let labels = decode_keys(std.bytes.of_str("\x1b[120:88;6u"))
+    assert labels.len() == 1
+    match pane_input_for(labels[0]) { .Keys(ks) => assert ks.len() == 1 && ks[0] == "ctrl+shift+x", _ => assert false }
+}
+
 

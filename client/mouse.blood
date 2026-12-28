@@ -466,9 +466,11 @@ test "split sequences reassemble through the carry" {
     assert ev3.len() == 0 && carry3.len() == 5
     let (ev4, rest4, carry4) = parse_stream(std.bytes.of_str("A"), carry3)
     assert ev4.len() == 0 && carry4.len() == 0
-    // decode_keys on the reassembled remainder yields the arrow key.
+    // decode_keys on the reassembled remainder yields the arrow key —
+    // \x1b[1;2A is the xterm MODIFIED shift+up form, which P6j decodes to
+    // the explicit chord (herdr parse.rs:300-330), not bare "up".
     let labels = client.keymaps.decode_keys(rest4)
-    assert labels.len() == 1 && labels[0] == "up"
+    assert labels.len() == 1 && labels[0] == "shift+up"
     // An oversized carry (> CARRY_CAP) is treated as malformed, not kept.
     let big: Vec<u8> = std.bytes.of_str("\x1b[<")
     let q: u64 = 0

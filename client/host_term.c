@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -27,8 +28,40 @@
 static volatile sig_atomic_t g_resized;
 static struct termios g_saved;
 static int g_inited;
+// P6j item 3: modifyOtherKeys was enabled at init (herdr's env gate);
+// term_restore resets it only when it was on (terminal_setup.rs:691-694).
+static int g_modify_other_keys;
 
 static void venule_on_winch(int sig) { (void)sig; g_resized = 1; }
+
+// P6j item 3: herdr's modifyOtherKeys host gate (input/model.rs:296-335):
+// TMUX -> Mode2; WEZTERM_PANE / ALACRITTY_WINDOW_ID / TERM_PROGRAM=wezterm
+// (case-insensitive) -> Mode1; otherwise none. getenv in C is the shim-
+// native equivalent of herdr's std::env checks.
+static int venule_env_set(const char *name) {
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0';
+}
+
+static int venule_term_program_is_wezterm(void) {
+    const char *v = getenv("TERM_PROGRAM");
+    if (v == NULL) return 0;
+    for (const char *p = v; *p != '\0'; p++) {
+        char c = *p;
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c == 'w' || c == 'W') {
+            const char *rest = "ezterm";
+            for (int k = 0; k < 6; k++) {
+                char r = rest[k];
+                char q = p[1 + k];
+                if (q >= 'A' && q <= 'Z') q = (char)(q + 32);
+                if (q != r) return 0;
+            }
+            return p[6] == '\0';
+        }
+    }
+    return 0;
+}
 
 int venule_term_init(void) {
     if (g_inited) return 0;
@@ -37,10 +70,24 @@ int venule_term_init(void) {
     struct termios raw = g_saved;
     cfmakeraw(&raw);
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw)) return 3;
-    // P6i item 2: bracketed paste — the host terminal then wraps pastes in
-    // \x1b[200~ … \x1b[201~ so venule can forward them as one paste event
-    // (herdr raw_input.rs:57-70). Best-effort; cleared in term_restore.
     (void)!write(STDOUT_FILENO, "\x1b[?2004h", 8);
+    // P6j item 3: kitty keyboard protocol — herdr pushes the ime-compatible
+    // enhancement flags (DISAMBIGUATE_ESCAPE_CODES|REPORT_EVENT_TYPES|
+    // REPORT_ALTERNATE_KEYS = 7) at setup (terminal_setup.rs:76-80,86;
+    // input/model.rs:279-284 -> crossterm PushKeyboardEnhancementFlags ->
+    // \x1b[>7u). The host then REPORTS kitty key sequences (explicit
+    // modifiers, shifted alternates, event types) that keymaps.decode_keys
+    // parses with herdr's parse.rs fidelity. Best-effort; popped in restore.
+    (void)!write(STDOUT_FILENO, "\x1b[>7u", 5);
+    // modifyOtherKeys for the hosts herdr gates on (model.rs:296-335).
+    if (venule_env_set("TMUX")) {
+        g_modify_other_keys = 2;
+        (void)!write(STDOUT_FILENO, "\x1b[>4;2m", 7);
+    } else if (venule_env_set("WEZTERM_PANE") || venule_env_set("ALACRITTY_WINDOW_ID")
+        || venule_term_program_is_wezterm()) {
+        g_modify_other_keys = 1;
+        (void)!write(STDOUT_FILENO, "\x1b[>4;1m", 7);
+    }
     struct sigaction sa;
     sa.sa_handler = venule_on_winch;
     sigemptyset(&sa.sa_mask);
@@ -56,6 +103,15 @@ int venule_term_restore(void) {
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
     // P6i item 2: leave bracketed paste mode.
     (void)!write(STDOUT_FILENO, "\x1b[?2004l", 8);
+    // P6j item 3: pop the kitty keyboard enhancement stack entry and reset
+    // modifyOtherKeys iff we enabled it (herdr terminal_setup.rs:685-700:
+    // PopKeyboardEnhancementFlags -> \x1b[<1u; reset_modify_other_keys ->
+    // \x1b[>4;0m).
+    (void)!write(STDOUT_FILENO, "\x1b[<1u", 5);
+    if (g_modify_other_keys != 0) {
+        (void)!write(STDOUT_FILENO, "\x1b[>4;0m", 7);
+        g_modify_other_keys = 0;
+    }
     return 0;
 }
 

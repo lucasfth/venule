@@ -1,0 +1,135 @@
+namespace client.surface_probe
+
+// ---------------------------------------------------------------------------
+// client.surface_probe — P7 grounding probe: what does the LIVE server push
+// to an endpoint connection as the tiled pane surface?
+//
+// Connects to herdr-client.sock, sends endpoint.hello.v1 declaring a
+// 100x22 surface (the tiled view's chrome-adjusted size: tab bar row +
+// mode bar row subtracted from a 24-row host), drains for ~3s and prints:
+//   - the snapshot: focused ids, workspace rows, tab rows
+//   - the PaneSurface main frame: has/size/revision, every pane rect
+//     (rect/inner_rect/scroll/focused), every split, and the first rows of
+//     the surface cells rendered as text (the tiled desktop's content).
+//
+// Read-only against the server: hello + drain only; no pane mutations.
+// (The no-passive-surface fallback creates/closes an UNFOCUSED scratch tab.)
+// Single-top-level-decl entry module (the config_dump/term_check pattern):
+// the report loop lives inside main.
+// Usage: blood run client.surface_probe
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        let path = client.endpoint.client_socket_path()
+        std.sys.Stdio.eprintln("PROBE connecting to ${path}")
+        let raw: i32 = -1
+        let conn_err: Option<std.sys.IoError> = try {
+            {
+                let fd: i32 = client.endpoint.connect_raw(path)?
+                raw = fd
+                Option.None
+            }
+        } catch { e => Option.Some(e) }
+        if raw < 0 {
+            std.sys.Stdio.eprintln("PROBE connect failed — endpoint unavailable")
+            return 2
+        }
+        let ep_fd: std.os.Fd = std.os.from_raw(raw)
+        defer std.sys.Net.close_quiet(move ep_fd)
+
+        // Declare the tiled view's surface size: 100 cols x 22 rows (a 24-row
+        // host minus the tab-bar row and the mode-bar row).
+        let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100) ?? false
+        std.sys.Stdio.eprintln("PROBE hello sent (surface 100x22): ${hello_ok}")
+
+        let session: client.endpoint.Session = client.endpoint.new_session()
+        let timer = std.time.Timer.start()
+        let deadline_ns: u64 = 3_000_000_000
+        // Passive drain window: does the server push a surface without any
+        // content change? (The render loop registers the client and renders
+        // its surface on connection — this probe verifies that live.)
+        loop {
+            let now_ns: u64 = timer.elapsed_ns()
+            if now_ns > deadline_ns { break }
+            let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+        }
+        std.sys.Stdio.eprintln("PROBE after passive drain: surface.has=${session.surface.has} snapshot.focused_pane=${session.snapshot.focused_pane_id}")
+
+        if !session.surface.has {
+            // No passive surface: trigger a projection change the scratch-only
+            // way — create an UNFOCUSED tab (no focus move, no pane content
+            // change), drain again, then close it.
+            std.sys.Stdio.eprintln("PROBE no passive surface — triggering via scratch tab.create (focus:false)")
+            let ids = client.api.tab_create("venule-probe", false) ?? ("", "")
+            std.sys.Stdio.eprintln("PROBE tab.create: ${ids.0}")
+            let deadline2_ns: u64 = timer.elapsed_ns() + 1_500_000_000
+            loop {
+                let now_ns: u64 = timer.elapsed_ns()
+                if now_ns > deadline2_ns { break }
+                let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+            }
+            std.sys.Stdio.eprintln("PROBE after trigger: surface.has=${session.surface.has}")
+            if !ids.0.is_empty() {
+                let closed = client.api.tab_close(ids.0) ?? false
+                std.sys.Stdio.eprintln("PROBE tab.close ${ids.0}: ${closed}")
+            }
+        }
+
+        // --- report ---------------------------------------------------------
+        let snap = session.snapshot
+        std.sys.Stdio.eprintln("SNAPSHOT focused: ws=${snap.focused_workspace_id} tab=${snap.focused_tab_id} pane=${snap.focused_pane_id}")
+        std.sys.Stdio.eprintln("SNAPSHOT workspaces (${snap.workspaces.len()}):")
+        let wi: u64 = 0
+        while wi < snap.workspaces.len() {
+            let w = snap.workspaces[wi]
+            std.sys.Stdio.eprintln("  ws ${w.workspace_id} label=${w.label} focused=${w.focused} active_tab=${w.active_tab_id} status=${w.agent_status}")
+            wi = wi + 1
+        }
+        std.sys.Stdio.eprintln("SNAPSHOT tabs (${snap.tabs.len()}):")
+        let ti: u64 = 0
+        while ti < snap.tabs.len() {
+            let t = snap.tabs[ti]
+            std.sys.Stdio.eprintln("  tab ${t.tab_id} ws=${t.workspace_id} label=${t.label} focused=${t.focused} zoomed=${t.zoomed} status=${t.agent_status}")
+            ti = ti + 1
+        }
+        let surf = session.surface
+        std.sys.Stdio.eprintln("SURFACE has=${surf.has} ${surf.width}x${surf.height} boot=${surf.boot_id} proj_rev=${surf.projection_revision} surf_rev=${surf.surface_revision} cells=${surf.cells.len()}")
+        std.sys.Stdio.eprintln("SURFACE panes (${surf.panes.len()}):")
+        let pi: u64 = 0
+        while pi < surf.panes.len() {
+            let p = surf.panes[pi]
+            std.sys.Stdio.eprintln("  pane ${p.pane_id} rect=(${p.rect.x},${p.rect.y},${p.rect.width},${p.rect.height}) inner=(${p.inner_rect.x},${p.inner_rect.y},${p.inner_rect.width},${p.inner_rect.height}) focused=${p.focused} scroll=${p.has_scroll}/${p.scroll_offset}/${p.scroll_max}/${p.scroll_viewport} sb=${p.has_scrollbar} alt=${p.alternate_screen_active} mouse=${p.mouse_reporting}")
+            pi = pi + 1
+        }
+        std.sys.Stdio.eprintln("SURFACE splits (${surf.splits.len()}):")
+        let si: u64 = 0
+        while si < surf.splits.len() {
+            let sp = surf.splits[si]
+            std.sys.Stdio.eprintln("  split dir=${if sp.horizontal { "H" } else { "V" }} pos=${sp.pos} area=(${sp.area.x},${sp.area.y},${sp.area.width},${sp.area.height}) hit=(${sp.hit_rect.x},${sp.hit_rect.y},${sp.hit_rect.width},${sp.hit_rect.height})")
+            si = si + 1
+        }
+        if surf.has && surf.height > 0 {
+            let nrows: u64 = if surf.height < 8 { surf.height } else { 8 }
+            std.sys.Stdio.eprintln("SURFACE first rows:")
+            let r: u64 = 0
+            while r < nrows {
+                let line = ""
+                let c: u64 = 0
+                while c < surf.width {
+                    let idx: u64 = r * surf.width + c
+                    if idx < surf.cells.len() {
+                        let sym: str = surf.cells[idx].symbol.clone()
+                        line.push(sym)
+                    } else {
+                        line.push("?")
+                    }
+                    c = c + 1
+                }
+                std.sys.Stdio.eprintln("  |${line}|")
+                r = r + 1
+            }
+        }
+        return 0
+    }
+}

@@ -184,10 +184,15 @@ pub struct ManifestEntry {
 }
 
 // The projection fields venule consumes (ClientShellSnapshot, wire.rs:916-952).
+// P7 extends the consumed projection: the snapshot's workspaces/tabs arrays
+// feed the tiled desktop's tab bar (DESIGN-p7 — herdr renders the tab bar
+// client-side from the same snapshot, tabs.rs/render_tab_bar).
 pub struct Snapshot {
     pub focused_workspace_id: str
     pub focused_tab_id: str
     pub focused_pane_id: str
+    pub workspaces: Vec<SnapshotWorkspace>
+    pub tabs: Vec<SnapshotTab>
     pub commands: Vec<ManifestEntry>
 }
 
@@ -213,6 +218,99 @@ pub struct PopupState {
     pub cells: Vec<PopupCell> // row-major, len = width * height
 }
 
+// --- P7: the tiled pane surface (ServerMessage::PaneSurface main frame) ----
+//
+// The server renders the ACTIVE TAB's tiled surface — every pane of the
+// focused workspace's active tab at its layout rect, with borders, gaps,
+// scrollbars and the zoomed-pane treatment baked in (ui/panes.rs
+// render_panes/render_pane_borders; ui/tab_surface.rs compute_tab_surface_for).
+// venule blits those cells instead of composing one pane (AUDIT UG1; the P6g
+// decoder walked and discarded this frame — endpoint.blood "Main frame" note).
+// CellData maps onto PopupCell field-for-field (same wire struct), so the
+// surface cells reuse that type.
+
+// SurfaceRect (wire.rs:1137-1142): x, y, width, height — surface-relative.
+@derive(Copy)
+pub struct SurfaceRect {
+    pub x: u64
+    pub y: u64
+    pub width: u64
+    pub height: u64
+}
+
+// One pane of the rendered surface (PaneSurfacePane, wire.rs:1090-1111).
+// rect = the pane's outer surface rect (incl. borders); inner_rect = the
+// content area. focused drives the border highlight; the scroll metrics
+// drive the wheel path when venule scrolls a tiled pane.
+pub struct SurfacePane {
+    pub pane_id: str
+    pub content_revision: u64
+    pub rect: SurfaceRect
+    pub inner_rect: SurfaceRect
+    pub has_scrollbar: bool
+    pub scrollbar_rect: SurfaceRect
+    pub has_scroll: bool
+    pub scroll_offset: u64 // offset_from_bottom
+    pub scroll_max: u64 // max_offset_from_bottom
+    pub scroll_viewport: u64 // viewport_rows
+    pub focused: bool
+    pub mouse_reporting: bool
+    pub sgr_pixel_mouse: bool
+    pub alternate_screen_active: bool
+    pub pixel_width: u64
+    pub pixel_height: u64
+}
+
+// One draggable BSP split handle (PaneSurfaceSplit, wire.rs:1124-1132).
+// horizontal = PaneSurfaceSplitDirection::Horizontal (0) — the divider moves
+// along X (herdr mouse.rs:2205-2210 uses the column for Horizontal, the row
+// for Vertical); path addresses the split for layout.set_split_ratio.
+pub struct SurfaceSplit {
+    pub horizontal: bool
+    pub pos: u64
+    pub area: SurfaceRect
+    pub hit_rect: SurfaceRect
+    pub path: Vec<bool>
+}
+
+// The latest rendered pane surface (PaneSurfaceFrame, wire.rs:1268-1281,
+// less the graphics field). `has` is false before the first surface push.
+pub struct SurfaceState {
+    pub has: bool
+    pub boot_id: str
+    pub projection_revision: u64
+    pub surface_revision: u64
+    pub width: u64
+    pub height: u64
+    pub cells: Vec<PopupCell> // row-major, len = width * height
+    pub panes: Vec<SurfacePane>
+    pub splits: Vec<SurfaceSplit>
+}
+
+// One tab of the snapshot projection (ClientShellTab, wire.rs:1045-1055) —
+// the tab bar's data (label, focused highlight, zoomed " Z" suffix).
+pub struct SnapshotTab {
+    pub tab_id: str
+    pub workspace_id: str
+    pub number: i64
+    pub label: str
+    pub custom_label: bool
+    pub zoomed: bool
+    pub focused: bool
+    pub agent_status: str
+}
+
+// One workspace of the snapshot projection (ClientShellWorkspace,
+// wire.rs:1021-1035) — the workspace identity behind the tab bar.
+pub struct SnapshotWorkspace {
+    pub workspace_id: str
+    pub active_tab_id: str
+    pub number: i64
+    pub label: str
+    pub focused: bool
+    pub agent_status: str
+}
+
 // Persistent endpoint session. rx holds partial-frame leftovers between
 // drains; main.blood owns the fd (from_raw/close_quiet linear pattern).
 pub struct Session {
@@ -223,6 +321,9 @@ pub struct Session {
     // open — main.blood uses it to refresh the pane snapshot once (the
     // omni selection may have moved the server focus).
     pub popup_closed: bool
+    // P7: the latest server-rendered tiled surface (the desktop view's
+    // content source — DESIGN-p7). Updated on every PaneSurface push.
+    pub surface: SurfaceState
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -230,6 +331,8 @@ pub fn empty_snapshot() -> Snapshot {
         focused_workspace_id: "",
         focused_tab_id: "",
         focused_pane_id: "",
+        workspaces: Vec.new(),
+        tabs: Vec.new(),
         commands: Vec.new()
     }
 }
@@ -245,12 +348,27 @@ pub fn empty_popup() -> PopupState {
     }
 }
 
+pub fn empty_surface() -> SurfaceState {
+    SurfaceState {
+        has: false,
+        boot_id: "",
+        projection_revision: 0,
+        surface_revision: 0,
+        width: 0,
+        height: 0,
+        cells: Vec.new(),
+        panes: Vec.new(),
+        splits: Vec.new()
+    }
+}
+
 pub fn new_session() -> Session {
     Session {
         rx: std.bytes.Bytes.new(),
         snapshot: empty_snapshot(),
         popup: empty_popup(),
-        popup_closed: false
+        popup_closed: false,
+        surface: empty_surface()
     }
 }
 
@@ -344,10 +462,62 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         }
         .None => { }
     }
+    // P7: the tab bar + workspace rows ride the same snapshot push
+    // (ClientShellTab wire.rs:1045-1055, ClientShellWorkspace wire.rs:
+    // 1021-1035). Missing arrays degrade to empty — the tab bar then shows
+    // its placeholder (DESIGN-p7 §3).
+    let ws_out: Vec<SnapshotWorkspace> = Vec.new()
+    match cur0.get_field("workspaces")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..64 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        ws_out.push(SnapshotWorkspace {
+                            workspace_id: x.str_or("workspace_id", "")?,
+                            active_tab_id: x.str_or("active_tab_id", "")?,
+                            number: x.i64_or("number", 0)?,
+                            label: x.str_or("label", "")?,
+                            focused: x.bool_or("focused", false)?,
+                            agent_status: x.str_or("agent_status", "")?
+                        })
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    let tabs_out: Vec<SnapshotTab> = Vec.new()
+    match cur0.get_field("tabs")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..256 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        tabs_out.push(SnapshotTab {
+                            tab_id: x.str_or("tab_id", "")?,
+                            workspace_id: x.str_or("workspace_id", "")?,
+                            number: x.i64_or("number", 0)?,
+                            label: x.str_or("label", "")?,
+                            custom_label: x.bool_or("custom_label", false)?,
+                            zoomed: x.bool_or("zoomed", false)?,
+                            focused: x.bool_or("focused", false)?,
+                            agent_status: x.str_or("agent_status", "")?
+                        })
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
     s.snapshot = Snapshot {
         focused_workspace_id: cur0.str_or("focused_workspace_id", "")?,
         focused_tab_id: cur0.str_or("focused_tab_id", "")?,
         focused_pane_id: cur0.str_or("focused_pane_id", "")?,
+        workspaces: ws_out,
+        tabs: tabs_out,
         commands: cmds
     }
 }
@@ -401,63 +571,116 @@ priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u6
 }
 
 // PaneSurfaceFrame (wire.rs:1268-1281): boot_id, projection_revision,
-// surface_revision, frame, panes, splits, popup, graphics. venule decodes
-// sequentially up to `popup` (7th field) and ignores `graphics` (the message
-// is length-delimited, so the tail needs no parse).
+// surface_revision, frame, panes, splits, popup, graphics. P7 decodes and
+// KEEPS everything up to `popup` (the tiled surface cells, the per-pane
+// rects and the split handles — the desktop view's content + hit-test
+// data) and ignores `graphics` (the message is length-delimited, so the
+// tail needs no parse).
 pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
-    let _boot: str = cur_str(mut c)
-    let _proj_rev: u64 = cur_int(mut c)
-    let _surf_rev: u64 = cur_int(mut c)
-    // Main frame: walk (and discard) — venule renders panes from pane.read,
-    // not from the surface.
-    let empty: Vec<PopupCell> = Vec.new()
-    let (_w, _h) = decode_framedata(mut c, false, mut empty)
-    // panes: Vec<PaneSurfacePane> (wire.rs:1090-1111) — walk.
+    let boot: str = cur_str(mut c)
+    let proj_rev: u64 = cur_int(mut c)
+    let surf_rev: u64 = cur_int(mut c)
+    // Main frame: KEEP — the server-rendered tiled surface of the active
+    // tab (AUDIT UG1: the P6g decoder walked and discarded this frame).
+    let cells_out: Vec<PopupCell> = Vec.new()
+    let (fw, fh) = decode_framedata(mut c, true, mut cells_out)
+    // panes: Vec<PaneSurfacePane> (wire.rs:1090-1111) — decode fully: the
+    // rects drive pane-grid hit-testing (P6h-deferred layout clicks) and
+    // the focused flag tracks the server focus.
     let np: u64 = cur_int(mut c)
+    let panes_out: Vec<SurfacePane> = Vec.new()
     let pi: u64 = 0
     while pi < np {
-        let _pane_id: str = cur_str(mut c)
-        let _content_rev: u64 = cur_int(mut c)
+        let pane_id: str = cur_str(mut c)
+        let content_rev: u64 = cur_int(mut c)
         // rect + inner_rect: SurfaceRect{x,y,width,height} (wire.rs:1137-1142)
-        let _rx: u64 = cur_int(mut c); let _ry: u64 = cur_int(mut c)
-        let _rw: u64 = cur_int(mut c); let _rh: u64 = cur_int(mut c)
-        let _ix: u64 = cur_int(mut c); let _iy: u64 = cur_int(mut c)
-        let _iw: u64 = cur_int(mut c); let _ih: u64 = cur_int(mut c)
+        let rx: u64 = cur_int(mut c); let ry: u64 = cur_int(mut c)
+        let rw: u64 = cur_int(mut c); let rh: u64 = cur_int(mut c)
+        let ix: u64 = cur_int(mut c); let iy: u64 = cur_int(mut c)
+        let iw: u64 = cur_int(mut c); let ih: u64 = cur_int(mut c)
         // scrollbar_rect: Option<SurfaceRect>
+        let has_sb: bool = false
+        let sb_rect: SurfaceRect = SurfaceRect { x: 0, y: 0, width: 0, height: 0 }
         if cur_flag(mut c) {
-            let _sx: u64 = cur_int(mut c); let _sy: u64 = cur_int(mut c)
-            let _sw: u64 = cur_int(mut c); let _sh: u64 = cur_int(mut c)
+            has_sb = true
+            sb_rect.x = cur_int(mut c); sb_rect.y = cur_int(mut c)
+            sb_rect.width = cur_int(mut c); sb_rect.height = cur_int(mut c)
         }
         // scroll: Option<PaneSurfaceScrollMetrics{3 u64}> (wire.rs:1116-1121)
+        let has_sc: bool = false
+        let sc_off: u64 = 0
+        let sc_max: u64 = 0
+        let sc_view: u64 = 0
         if cur_flag(mut c) {
-            let _o: u64 = cur_int(mut c); let _m: u64 = cur_int(mut c)
-            let _v: u64 = cur_int(mut c)
+            has_sc = true
+            sc_off = cur_int(mut c); sc_max = cur_int(mut c)
+            sc_view = cur_int(mut c)
         }
-        let _focused: bool = cur_flag(mut c)
-        let _mr: bool = cur_flag(mut c)
-        let _sgr: bool = cur_flag(mut c)
-        let _alt: bool = cur_flag(mut c)
-        let _pw: u64 = cur_int(mut c)
-        let _ph: u64 = cur_int(mut c)
+        let focused: bool = cur_flag(mut c)
+        let mr: bool = cur_flag(mut c)
+        let sgr: bool = cur_flag(mut c)
+        let alt: bool = cur_flag(mut c)
+        let pw: u64 = cur_int(mut c)
+        let ph: u64 = cur_int(mut c)
+        panes_out.push(SurfacePane {
+            pane_id,
+            content_revision: content_rev,
+            rect: SurfaceRect { x: rx, y: ry, width: rw, height: rh },
+            inner_rect: SurfaceRect { x: ix, y: iy, width: iw, height: ih },
+            has_scrollbar: has_sb,
+            scrollbar_rect: sb_rect,
+            has_scroll: has_sc,
+            scroll_offset: sc_off,
+            scroll_max: sc_max,
+            scroll_viewport: sc_view,
+            focused,
+            mouse_reporting: mr,
+            sgr_pixel_mouse: sgr,
+            alternate_screen_active: alt,
+            pixel_width: pw,
+            pixel_height: ph
+        })
         pi = pi + 1
     }
-    // splits: Vec<PaneSurfaceSplit> (wire.rs:1124-1132) — walk.
+    // splits: Vec<PaneSurfaceSplit> (wire.rs:1124-1132) — decode fully: the
+    // hit_rects drive split-divider drag (layout.set_split_ratio, herdr
+    // mouse.rs:2205-2218 + pane_split_ratio 441-451).
     let ns: u64 = cur_int(mut c)
+    let splits_out: Vec<SurfaceSplit> = Vec.new()
     let si: u64 = 0
     while si < ns {
-        let _dir: u64 = cur_int(mut c) // enum tag (Horizontal=0/Vertical=1)
-        let _pos: u64 = cur_int(mut c)
-        let _ax: u64 = cur_int(mut c); let _ay: u64 = cur_int(mut c)
-        let _aw: u64 = cur_int(mut c); let _ah: u64 = cur_int(mut c)
-        let _hx: u64 = cur_int(mut c); let _hy: u64 = cur_int(mut c)
-        let _hw: u64 = cur_int(mut c); let _hh: u64 = cur_int(mut c)
+        let dir: u64 = cur_int(mut c) // enum tag (Horizontal=0/Vertical=1)
+        let pos: u64 = cur_int(mut c)
+        let ax: u64 = cur_int(mut c); let ay: u64 = cur_int(mut c)
+        let aw: u64 = cur_int(mut c); let ah: u64 = cur_int(mut c)
+        let hx: u64 = cur_int(mut c); let hy: u64 = cur_int(mut c)
+        let hw: u64 = cur_int(mut c); let hh: u64 = cur_int(mut c)
         let npath: u64 = cur_int(mut c)
+        let path: Vec<bool> = Vec.new()
         let pj: u64 = 0
         while pj < npath {
-            let _b: bool = cur_flag(mut c)
+            path.push(cur_flag(mut c))
             pj = pj + 1
         }
+        splits_out.push(SurfaceSplit {
+            horizontal: dir == 0,
+            pos,
+            area: SurfaceRect { x: ax, y: ay, width: aw, height: ah },
+            hit_rect: SurfaceRect { x: hx, y: hy, width: hw, height: hh },
+            path
+        })
         si = si + 1
+    }
+    s.surface = SurfaceState {
+        has: true,
+        boot_id: boot,
+        projection_revision: proj_rev,
+        surface_revision: surf_rev,
+        width: fw,
+        height: fh,
+        cells: cells_out,
+        panes: panes_out,
+        splits: splits_out
     }
     // popup: Option<ClientShellPopupSurface> (wire.rs:1312-1322).
     let was_active: bool = s.popup.active
@@ -904,6 +1127,124 @@ test "snapshot JSON parsing extracts the command manifest and focused ids" {
         assert command_id_for(s.snapshot, "PREFIX+G") is .Some("cmd_x_0")
         assert command_id_for(s.snapshot, "prefix+z") is .None
         assert command_id_for(s.snapshot, "") is .None
+    }
+}
+
+test "a synthetic PaneSurface captures the tiled surface (cells, pane rects, splits)" {
+    provide { std.sys.SystemStdio } {
+    // P7: the main frame is KEPT (the P6g decoder discarded it). Build a
+    // surface with a 2x2 styled frame, one pane (rects + scrollbar + scroll
+    // + focused) and one split (direction + area + hit_rect + path), popup
+    // None, trailing graphics 0.
+    let p: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p, 13) // ServerMessage::PaneSurface tag
+    wc_str(mut p, "boot-9") // boot_id
+    wc_push(mut p, 4) // projection_revision
+    wc_push(mut p, 5) // surface_revision
+    // main FrameData: 4 cells (2x2), "d" carries an RGB fg.
+    wc_push(mut p, 4) // cells len
+    wc_str(mut p, "a"); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
+    wc_str(mut p, "b"); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
+    wc_str(mut p, "c"); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
+    wc_str(mut p, "d"); wc_push(mut p, 0x02A6A5C8); wc_push(mut p, 0); wc_push(mut p, 2); wc_push(mut p, 0); wc_push(mut p, 0)
+    wc_push(mut p, 2) // width
+    wc_push(mut p, 2) // height
+    wc_push(mut p, 0) // cursor None
+    wc_push(mut p, 0) // hyperlinks len
+    wc_push(mut p, 0) // graphics len
+    // panes: one
+    wc_push(mut p, 1)
+    wc_str(mut p, "w9:p1Q")
+    wc_push(mut p, 3) // content_revision
+    wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 4); wc_push(mut p, 4) // rect
+    wc_push(mut p, 1); wc_push(mut p, 1); wc_push(mut p, 2); wc_push(mut p, 2) // inner_rect
+    wc_push(mut p, 1) // scrollbar Some
+    wc_push(mut p, 3); wc_push(mut p, 1); wc_push(mut p, 1); wc_push(mut p, 2)
+    wc_push(mut p, 1) // scroll Some
+    wc_push(mut p, 5); wc_push(mut p, 10); wc_push(mut p, 2)
+    wc_push(mut p, 1) // focused
+    wc_push(mut p, 0) // mouse_reporting
+    wc_push(mut p, 0) // sgr_pixel_mouse
+    wc_push(mut p, 0) // alternate_screen_active
+    wc_push(mut p, 16) // pixel_width
+    wc_push(mut p, 32) // pixel_height
+    // splits: one Horizontal split with a 2-bool path
+    wc_push(mut p, 1)
+    wc_push(mut p, 0) // direction Horizontal
+    wc_push(mut p, 2) // pos
+    wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 4); wc_push(mut p, 4) // area
+    wc_push(mut p, 1); wc_push(mut p, 0); wc_push(mut p, 2); wc_push(mut p, 4) // hit_rect
+    wc_push(mut p, 2) // path len
+    wc_push(mut p, 1) // path[0] true
+    wc_push(mut p, 0) // path[1] false
+    // popup: None; trailing graphics: 0.
+    wc_push(mut p, 0)
+    wc_push(mut p, 0)
+    let f: std.bytes.Bytes = framed(p)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    let payload: Vec<u8> = all.slice(4, all.len())
+    let s: Session = new_session()
+    process_message(move payload, mut s)
+    assert s.surface.has
+    assert s.surface.boot_id == "boot-9"
+    assert s.surface.projection_revision == 4
+    assert s.surface.surface_revision == 5
+    assert s.surface.width == 2
+    assert s.surface.height == 2
+    assert s.surface.cells.len() == 4
+    assert s.surface.cells[0].symbol == "a"
+    assert s.surface.cells[3].symbol == "d"
+    assert s.surface.cells[3].fg == 0x02A6A5C8
+    assert s.surface.cells[3].modifier == 2
+    assert s.surface.panes.len() == 1
+    let sp: client.endpoint.SurfacePane = s.surface.panes[0]
+    assert sp.pane_id == "w9:p1Q"
+    assert sp.content_revision == 3
+    assert sp.rect.x == 0 && sp.rect.y == 0 && sp.rect.width == 4 && sp.rect.height == 4
+    assert sp.inner_rect.x == 1 && sp.inner_rect.y == 1 && sp.inner_rect.width == 2 && sp.inner_rect.height == 2
+    assert sp.has_scrollbar
+    assert sp.scrollbar_rect.x == 3 && sp.scrollbar_rect.width == 1 && sp.scrollbar_rect.height == 2
+    assert sp.has_scroll
+    assert sp.scroll_offset == 5 && sp.scroll_max == 10 && sp.scroll_viewport == 2
+    assert sp.focused
+    assert !sp.mouse_reporting && !sp.alternate_screen_active
+    assert sp.pixel_width == 16 && sp.pixel_height == 32
+    assert s.surface.splits.len() == 1
+    let ss: client.endpoint.SurfaceSplit = s.surface.splits[0]
+    assert ss.horizontal
+    assert ss.pos == 2
+    assert ss.area.width == 4 && ss.area.height == 4
+    assert ss.hit_rect.x == 1 && ss.hit_rect.width == 2 && ss.hit_rect.height == 4
+    assert ss.path.len() == 2
+    assert ss.path[0] && !ss.path[1]
+    assert !s.popup.active
+    }
+}
+
+test "snapshot parsing extracts workspaces and tabs for the tab bar" {
+    provide { std.sys.SystemStdio } {
+        let data: str = "{\"revision\":8,\"focused_workspace_id\":\"w9\",\"focused_tab_id\":\"w9:t1\",\"focused_pane_id\":\"w9:p1Q\",\"workspaces\":[{\"workspace_id\":\"w6\",\"active_tab_id\":\"w6:t1\",\"number\":1,\"label\":\"EcoRay\",\"custom_label\":true,\"focused\":false,\"agent_status\":\"idle\"},{\"workspace_id\":\"w9\",\"active_tab_id\":\"w9:t1\",\"number\":2,\"label\":\"Personal\",\"custom_label\":true,\"focused\":true,\"agent_status\":\"working\"}],\"tabs\":[{\"tab_id\":\"w6:t1\",\"workspace_id\":\"w6\",\"number\":1,\"label\":\"EcoRay\",\"custom_label\":true,\"zoomed\":false,\"focused\":false,\"agent_status\":\"idle\"},{\"tab_id\":\"w9:t1\",\"workspace_id\":\"w9\",\"number\":1,\"label\":\"Personal\",\"custom_label\":true,\"zoomed\":false,\"focused\":true,\"agent_status\":\"working\"}],\"commands\":[]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.workspaces.len() == 2
+        assert s.snapshot.workspaces[0].workspace_id == "w6"
+        assert s.snapshot.workspaces[0].label == "EcoRay"
+        assert s.snapshot.workspaces[1].focused
+        assert s.snapshot.tabs.len() == 2
+        assert s.snapshot.tabs[0].tab_id == "w6:t1"
+        assert s.snapshot.tabs[0].label == "EcoRay"
+        assert !s.snapshot.tabs[0].focused
+        assert s.snapshot.tabs[1].label == "Personal"
+        assert s.snapshot.tabs[1].focused
+        assert !s.snapshot.tabs[1].zoomed
+        // Missing workspaces/tabs arrays degrade to empty (the tab bar then
+        // shows its placeholder — no crash, no stale rows).
+        let s2: Session = new_session()
+        let r2: Option<std.json.Bad> = try { { parse_snapshot("{\"focused_pane_id\":\"w1:p1\"}", mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        assert s2.snapshot.tabs.len() == 0
+        assert s2.snapshot.workspaces.len() == 0
     }
 }
 

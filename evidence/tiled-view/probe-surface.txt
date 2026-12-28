@@ -1,0 +1,23 @@
+PROBE connecting to /Users/lucasfreytorreshanson/.config/herdr/herdr-client.sock
+PROBE hello sent (surface 100x22): true
+PROBE after passive drain: surface.has=true snapshot.focused_pane=w9:p1Q
+SNAPSHOT focused: ws=w9 tab=w9:t1 pane=w9:p1Q
+SNAPSHOT workspaces (2):
+  ws w6 label=[1] ecoray focused=false active_tab=w6:t1 status=unknown
+  ws w9 label=[2] personal focused=true active_tab=w9:t1 status=working
+SNAPSHOT tabs (2):
+  tab w6:t1 ws=w6 label=EcoRay focused=false zoomed=false status=unknown
+  tab w9:t1 ws=w9 label=Personal focused=true zoomed=true status=working
+SURFACE has=true 100x22 boot=1672-1794303866384237000 proj_rev=2 surf_rev=93 cells=2200
+SURFACE panes (1):
+  pane w9:p1Q rect=(0,0,100,22) inner=(1,1,97,20) focused=true scroll=true/0/5729/63 sb=true alt=false mouse=false
+SURFACE splits (0):
+SURFACE first rows:
+  |┌ no i am only interested in the herdr tui and maybe rewritten in blood ───────────────────────────┐|
+  |│ - Next message (turn 2): the report (pure text → ends → Lucas gets control).                    ▕│|
+  |│                                                                                                 ▕│|
+  |│ Hmm — okay. But — hmm, the brief note in turn 1... ugh.                                         ▕│|
+  |│                                                                                                 ▕│|
+  |│ Hmm — okay, wait. Actually — let me reconsider. Let me reconsider that maybe I should reconsider▕│|
+  |│                                                                                                 ▕│|
+  |│ Hmm — the cleanup worker is running. A todo for it is nice-to-have tracking. Hmm. Let me reconsi▕│|

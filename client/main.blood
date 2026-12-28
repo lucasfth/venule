@@ -199,6 +199,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // P3b row 11: inline tab-rename prompt state.
         let rename_mode = false
         let rename_label = ""
+        // P6i item 4: prompt-editor cursor + single-entry kill ring
+        // (herdr TextEditor, text_editor.rs:6-11).
+        let rename_col: u64 = 0
+        let rename_killed = ""
         // P3b row 12: omni-style picker state (type-to-filter over panes).
         let picker_active = false
         let picker_filter = ""
@@ -318,6 +322,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let search_prompt_fwd = true
         let search_marker = "/"
         let search_typed = ""
+        // P6i item 4: prompt-editor cursor + kill ring (herdr TextEditor).
+        let search_col: u64 = 0
+        let search_killed = ""
         let search_query = ""
         let search_fwd = true
         let search_active = false
@@ -859,16 +866,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             note_ticks = 20
                         } else if label == "ctrl+c" {
                             quit = true
-                        } else if label == "bs" || label == "ctrl+h" {
-                            // Delete the last codepoint (UTF-8 safe).
-                            let ln = rename_label.len()
-                            if ln > 0 {
-                                let cut = ln - 1
-                                while cut > 0 && (rename_label.byte(cut) & 192) == 128 { cut = cut - 1 }
-                                rename_label = rename_label[0..cut].clone()
-                            }
-                        } else if client.keymaps.is_printable(label) {
-                            rename_label.push(label)
+                        } else {
+                            // P6i item 4: herdr's text_editor.rs handle_key table
+                            // (movement / kill / yank / insert at the cursor) —
+                            // render.prompt_edit_apply. enter/esc/ctrl+c are
+                            // handled above; unknown labels leave the edit unchanged.
+                            let (rnt, rnc, rnk) = client.render.prompt_edit_apply(rename_label, rename_col, rename_killed, label)
+                            rename_label = rnt
+                            rename_col = rnc
+                            rename_killed = rnk
                         }
                         continue
                     }
@@ -1223,16 +1229,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     search_run_fwd = search_prompt_fwd
                                     search_run_query = q
                                 }
-                            } else if label == "bs" || label == "ctrl+h" {
-                                // Delete the last codepoint (UTF-8 safe).
-                                let ln = search_typed.len()
-                                if ln > 0 {
-                                    let cut = ln - 1
-                                    while cut > 0 && (search_typed.byte(cut) & 192) == 128 { cut = cut - 1 }
-                                    search_typed = search_typed[0..cut].clone()
-                                }
-                            } else if client.keymaps.is_printable(label) {
-                                search_typed.push(label)
+                            } else {
+                                // P6i item 4: herdr's text_editor.rs handle_key table
+                                // (movement / kill / yank / insert at the cursor) —
+                                // render.prompt_edit_apply. enter/esc are handled
+                                // above; unknown labels leave the edit unchanged.
+                                let (snt, snc, snk) = client.render.prompt_edit_apply(search_typed, search_col, search_killed, label)
+                                search_typed = snt
+                                search_col = snc
+                                search_killed = snk
                             }
                         } else if label == "/" {
                             // P6d: forward search prompt (herdr
@@ -1241,6 +1246,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             search_prompt_fwd = true
                             search_marker = "/"
                             search_typed = ""
+                            search_col = 0
+                            search_killed = ""
                             note = ""
                             note_ticks = 0
                         } else if label == "?" {
@@ -1249,6 +1256,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             search_prompt_fwd = false
                             search_marker = "?"
                             search_typed = ""
+                            search_col = 0
+                            search_killed = ""
                             note = ""
                             note_ticks = 0
                         } else if label == "esc" {
@@ -1658,6 +1667,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     rename_mode = true
                                     rename_target = ""
                                     rename_label = ""
+                                    rename_col = 0
+                                    rename_killed = ""
                                     note = "rename tab: enter commits, esc cancels"
                                     note_ticks = 40
                                 }
@@ -2063,6 +2074,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     rename_mode = true
                                     rename_target = "workspace"
                                     rename_label = ""
+                                    rename_col = 0
+                                    rename_killed = ""
                                     note = "rename workspace: enter commits, esc cancels"
                                     note_ticks = 40
                                 }
@@ -2163,6 +2176,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         rename_mode = true
                                         rename_target = "pane"
                                         rename_label = panes[sel].label.clone()
+                                        rename_col = client.render.codepoint_count(panes[sel].label)
+                                        rename_killed = ""
                                         note = "rename pane: enter commits, esc cancels"
                                         note_ticks = 40
                                     }
@@ -2330,6 +2345,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     search_prompt: search_prompt,
                     search_marker: search_marker.clone(),
                     search_typed: search_typed.clone(),
+                    search_col: search_col,
                     search_active: search_active,
                     search_query: search_query.clone(),
                     search_matches: search_matches.clone(),
@@ -2426,7 +2442,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let mode_label = if prefix_active { "PREFIX" } else if resize_active { "RESIZE" } else { "" }
                 let hint = if rename_mode && !rename_label.is_empty() {
                     let rname = if rename_target.is_empty() { "tab" } else { rename_target.clone() }
-                    "rename ${rname}: ${rename_label}_"
+                    "rename ${rname}: ${client.render.pe_render_cursor(rename_label, rename_col)}"
                 } else if prefix_active {
                     if table.prefixes.len() > 0 {
                         "next key = command · ${table.prefixes[0]} again sends prefix"

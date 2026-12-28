@@ -341,6 +341,205 @@ pub fn copy_paragraph_motion(lines: Vec<str>, row: u64, col: u64, direction: i64
     return (r0, col)
 }
 
+// ---------------------------------------------------------------------------
+// P6i item 4: prompt editor (herdr text_editor.rs handle_key mirror).
+//
+// venule's prompts (rename, copy-mode search) were append-only; herdr edits
+// them with a TextEditor (client/shell/text_editor.rs) carrying a cursor, a
+// single-entry kill ring and a handle_key table. This mirrors that table over
+// a (text, codepoint-indexed cursor, killed) triple. enter/esc/ctrl+c belong
+// to the caller (herdr's handle_key returns None for Enter|Esc).
+//
+// Word-boundary classes follow herdr word_boundary (text_editor.rs:113-150):
+// 0 whitespace, 1 alphanumeric|'_', 2 other. venule approximates
+// "alphanumeric" with ASCII letters/digits (herdr uses Unicode
+// is_alphanumeric); a pure non-ASCII run still moves as one unit (all class
+// 2), so only mixed ASCII+non-ASCII runs diverge (documented).
+//
+// The cursor is a CODEPOINT index (0..=codepoint_count(text)); slicing goes
+// through pe_byte_at. ctrl+backspace is indistinguishable from ctrl+h in the
+// byte world (both 0x08), so venule maps it to one-char delete; alt+backspace
+// ("alt+bs") is the word-kill-back chord (herdr Backspace|alt).
+// ---------------------------------------------------------------------------
+
+// herdr TextEditor class: 0 whitespace, 1 alphanumeric|_, 2 other.
+priv fn pe_class(cp: u32) -> u64 {
+    if cp == 32 || cp == 9 || cp == 11 || cp == 12 || cp == 13 { return 0 }
+    if (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 95 { return 1 }
+    return 2
+}
+
+// Byte offset of the k-th codepoint (k in 0..=codepoint_count(text)).
+priv fn pe_byte_at(text: str, k: u64) -> u64 {
+    let n = text.len()
+    let idx: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if idx == k { return i }
+        idx = idx + 1
+        i = i + 1
+        while i < n && (text.byte(i) & 192) == 128 { i = i + 1 }
+    }
+    n
+}
+
+// herdr word_boundary (text_editor.rs:113-150) with the `run != 0` guard
+// reproduced: a whitespace first-grapheme leaves run==0 so the guard never
+// breaks there (whitespace is transparently skipped). backward: start of the
+// contiguous class run ending just before col; forward: end (exclusive) of
+// the run starting at col. Both return codepoint indices.
+priv fn pe_word_boundary(text: str, col: u64, backward: bool) -> u64 {
+    let cls: Vec<u64> = Vec.new()
+    for c in text.chars() { cls.push(pe_class(c)) }
+    let total = cls.len()
+    if backward {
+        if col == 0 { return 0 }
+        let boundary = col
+        let run: u64 = 0
+        let i = col
+        while i > 0 {
+            i = i - 1
+            let current = cls[i]
+            if run != 0 && current != run { break }
+            run = current
+            boundary = i
+        }
+        return boundary
+    }
+    let boundary = col
+    let run: u64 = 0
+    let i = col
+    while i < total {
+        let current = cls[i]
+        if run != 0 && current != run { break }
+        run = current
+        boundary = i + 1
+        i = i + 1
+    }
+    boundary
+}
+
+// Render `text` with a "_" cursor marker inserted at codepoint index `col`
+// (the prompt's visible caret; matches venule's trailing-underscore
+// convention when the cursor is at the end).
+pub fn pe_render_cursor(text: str, col: u64) -> str {
+    let cb = pe_byte_at(text, col)
+    let out = ""
+    out.push(text[0..cb])
+    out.push("_")
+    out.push(text[cb..])
+    out
+}
+
+// Apply one prompt-edit key label (herdr's handle_key table). Returns
+// (new_text, new_col, new_killed). enter/esc/ctrl+c are the caller's;
+// unknown labels leave the edit unchanged. The kill ring is single-entry
+// (herdr TextEditor.killed). The cursor is a codepoint index.
+pub fn prompt_edit_apply(text: str, col: u64, killed: str, label: str) -> (str, u64, str) {
+    let total = codepoint_count(text)
+    // --- movement (herdr movement match, text_editor.rs:186-197) ---
+    if label == "left" || label == "ctrl+b" {
+        return (text.clone(), if col > 0 { col - 1 } else { 0 }, killed.clone())
+    }
+    if label == "right" || label == "ctrl+f" {
+        return (text.clone(), if col < total { col + 1 } else { col }, killed.clone())
+    }
+    if label == "home" || label == "ctrl+a" {
+        return (text.clone(), 0, killed.clone())
+    }
+    if label == "end" || label == "ctrl+e" {
+        return (text.clone(), total, killed.clone())
+    }
+    if label == "alt+b" {
+        return (text.clone(), pe_word_boundary(text, col, true), killed.clone())
+    }
+    if label == "alt+f" {
+        return (text.clone(), pe_word_boundary(text, col, false), killed.clone())
+    }
+    // --- single-char deletes, no kill (text_editor.rs:200-217) ---
+    if label == "bs" || label == "ctrl+h" {
+        let s = if col > 0 { col - 1 } else { 0 }
+        let sb = pe_byte_at(text, s)
+        let cb = pe_byte_at(text, col)
+        let out = ""
+        out.push(text[0..sb])
+        out.push(text[cb..])
+        return (out, s, killed.clone())
+    }
+    if label == "delete" || label == "ctrl+d" {
+        let e = if col < total { col + 1 } else { total }
+        let cb = pe_byte_at(text, col)
+        let eb = pe_byte_at(text, e)
+        let out = ""
+        out.push(text[0..cb])
+        out.push(text[eb..])
+        return (out, col, killed.clone())
+    }
+    // --- kills (save to the single-entry kill ring) ---
+    if label == "ctrl+u" {
+        let cb = pe_byte_at(text, col)
+        let out = ""
+        out.push(text[cb..])
+        return (out, 0, text[0..cb].clone())
+    }
+    if label == "ctrl+k" {
+        let cb = pe_byte_at(text, col)
+        let out = ""
+        out.push(text[0..cb])
+        return (out, col, text[cb..].clone())
+    }
+    if label == "ctrl+w" || label == "alt+bs" {
+        let wb = pe_word_boundary(text, col, true)
+        let sb = pe_byte_at(text, wb)
+        let cb = pe_byte_at(text, col)
+        let killed_now = text[sb..cb].clone()
+        let out = ""
+        out.push(text[0..sb])
+        out.push(text[cb..])
+        return (out, wb, killed_now)
+    }
+    if label == "alt+d" {
+        let wb = pe_word_boundary(text, col, false)
+        let cb = pe_byte_at(text, col)
+        let eb = pe_byte_at(text, wb)
+        let killed_now = text[cb..eb].clone()
+        let out = ""
+        out.push(text[0..cb])
+        out.push(text[eb..])
+        return (out, col, killed_now)
+    }
+    // --- yank (text_editor.rs:228-230) ---
+    if label == "ctrl+y" {
+        if killed.len() == 0 { return (text.clone(), col, killed.clone()) }
+        let cb = pe_byte_at(text, col)
+        let add = codepoint_count(killed)
+        let out = ""
+        out.push(text[0..cb])
+        out.push(killed)
+        out.push(text[cb..])
+        return (out, col + add, killed.clone())
+    }
+    // --- printable -> insert at the cursor (single codepoint; mirrors
+    // client.keymaps.is_printable, herdr Char(_) arm text_editor.rs:231-236) ---
+    let lc: u64 = 0
+    let ln = label.len()
+    let li: u64 = 0
+    while li < ln {
+        if (label.byte(li) & 192) != 128 { lc = lc + 1 }
+        li = li + 1
+    }
+    if lc == 1 {
+        let cb = pe_byte_at(text, col)
+        let out = ""
+        out.push(text[0..cb])
+        out.push(label)
+        out.push(text[cb..])
+        return (out, col + 1, killed.clone())
+    }
+    // unknown label -> unchanged
+    (text.clone(), col, killed.clone())
+}
+
 // Order the selection into (ar,ac) <= (cr,cc). Linewise normalizes to whole
 // rows (ac=0; cc unused). Inactive selections yield active=false.
 pub fn order_selection(sel_active: bool, sel_linewise: bool, anchor_row: u64, anchor_col: u64, cursor_row: u64, cursor_col: u64) -> SelRange {
@@ -435,6 +634,7 @@ pub struct CopyFrameInput {
     pub search_prompt: bool // prompt open (the status line shows it)
     pub search_marker: str // "/" or "?" (prompt chrome)
     pub search_typed: str // prompt buffer (rendered while open)
+    pub search_col: u64 // P6i item 4: prompt cursor (codepoint index)
     pub search_active: bool // committed search state (query non-empty)
     pub search_query: str // committed query (status segment)
     pub search_matches: Vec<client.search.Match> // windowed matches
@@ -464,7 +664,7 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
         // P6d: the open prompt replaces the status line (herdr renders the
         // prompt in the mode bar with the footer "  enter search  esc
         // cancel", render.rs:126-145; venule keeps it on the status row).
-        "[COPY] ${input.search_marker}${input.search_typed}_  enter search · esc cancel"
+        "[COPY] ${input.search_marker}${pe_render_cursor(input.search_typed, input.search_col)}  enter search · esc cancel"
     } else {
         let base = "[COPY] r${input.cursor_row + 1}/${total}${sel_desc}"
         // herdr's match count (render.rs:167-170): " {current+1}/{total}";
@@ -629,7 +829,7 @@ test "copy_frame is a rows x cols grid with COPY chrome" {
     lines.push("alpha")
     lines.push("beta")
     lines.push("gamma")
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -657,7 +857,7 @@ test "copy_frame scrolls to top and marks the linewise selection" {
     lines.push("l4")
     lines.push("l5")
     // top=2: only l3..l5 are visible in a 3-row content area.
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(5, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 5
@@ -682,7 +882,7 @@ test "copy_frame renders search highlights and the match count" {
     matches.push(client.search.Match { row: 1, sc: 0, ec: 11 })
     matches.push(client.search.Match { row: 3, sc: 5, ec: 16 })
     // Post-search state: the cursor sits on the first (current) match.
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "SNIPER-ALPHA", search_matches: matches, search_total: 2, search_current: 0, search_has_current: true, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: true, search_query: "SNIPER-ALPHA", search_matches: matches, search_total: 2, search_current: 0, search_has_current: true, styles: Vec.new(), note: "" }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -706,7 +906,7 @@ test "copy_frame renders the search prompt line" {
     lines.push("l2 filler")
     // Cursor on row 1: row 0 renders plain so the contains() is exact
     // (the cursor cell is reverse-videoed, splitting its text).
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: true, search_marker: "/", search_typed: "SNIP", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: true, search_marker: "/", search_typed: "SNIP", search_col: 4, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -719,7 +919,7 @@ test "copy_frame renders the search prompt line" {
 test "copy_frame shows not found for a zero-match query" {
     let lines: Vec<str> = Vec.new()
     lines.push("l1 filler")
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "ZZZNOPE", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: true, search_query: "ZZZNOPE", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(5, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out[4].contains("ZZZNOPE not found")
@@ -753,7 +953,7 @@ test "selection_text slices per the documented convention" {
 test "copy_frame degrades on tiny sizes" {
     let lines: Vec<str> = Vec.new()
     lines.push("x")
-    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     assert copy_frame(0, 20, input) == ""
     assert copy_frame(1, 20, input) != ""
     assert copy_frame(2, 20, input).split("\r\n").len() == 2
@@ -764,7 +964,7 @@ test "copy_frame renders an empty snapshot without crashing" {
     // Empty copy_lines (failed read / empty pane): every content row is
     // blank and the status shows r1/0 — the router guards its own indexing,
     // but the frame itself must stay a valid rows x cols grid.
-    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(5, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 5
@@ -1002,7 +1202,7 @@ test "copy_frame composes pane colors with search highlights (P6f over P6d)" {
     matches.push(client.search.Match { row: 0, sc: 4, ec: 6 })
     // Cursor on row 1 so the cursor-cell highlight does not split the
     // colored row's runs (row 0 keeps pure pane + search styles).
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "lin", search_matches: matches, search_total: 1, search_current: 0, search_has_current: true, styles, note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: true, search_query: "lin", search_matches: matches, search_total: 1, search_current: 0, search_has_current: true, styles, note: "" }
     let f = copy_frame(4, 40, input)
     let lines_out = f.split("\r\n")
     // The invariant holds over colored content.
@@ -1034,7 +1234,7 @@ test "copy_frame linewise selection over colored content keeps REVERSED on pane 
     let i: u64 = 0
     while i < 11 { row.push(idx); i = i + 1 }
     styles.push(row)
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles, note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles, note: "" }
     let f = copy_frame(3, 40, input)
     let lines_out = f.split("\r\n")
     let ok = true
@@ -1094,7 +1294,7 @@ test "copy_frame keeps CJK content rows exactly content_w cells wide" {
     let lines: Vec<str> = Vec.new()
     lines.push("CJK:界界 EMO:🦀 END")
     lines.push("plain ascii row")
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(4, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 4
@@ -1118,7 +1318,7 @@ test "copy_frame truncates an over-wide CJK row in cells" {
     while i < 20 { long.push("界"); i = i + 1 }
     let lines: Vec<str> = Vec.new()
     lines.push(long)
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_col: 0, search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(3, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 3
@@ -1220,4 +1420,103 @@ test "copy_paragraph_motion jumps to blank lines preserving the column" {
     let (r, c) = copy_paragraph_motion(lines, 2, 1, 1)
     assert r == 2
     assert c == 1
+}
+
+test "prompt_edit_apply inserts at the cursor and moves" {
+    let (t, c, k) = prompt_edit_apply("", 0, "", "a")
+    assert t == "a"
+    assert c == 1
+    assert k == ""
+    let (t, c, k) = prompt_edit_apply(t, c, k, "b")
+    assert t == "ab"
+    assert c == 2
+    let (t, c, k) = prompt_edit_apply(t, c, k, "left")
+    assert t == "ab"
+    assert c == 1
+    // insert at the cursor, not the end
+    let (t, c, k) = prompt_edit_apply(t, c, k, "X")
+    assert t == "aXb"
+    assert c == 2
+    let (t, c, k) = prompt_edit_apply(t, c, k, "home")
+    assert c == 0
+    let (t, c, k) = prompt_edit_apply(t, c, k, "end")
+    assert c == 3
+    let (t, c, k) = prompt_edit_apply(t, c, k, "ctrl+a")
+    assert c == 0
+    let (t, c, k) = prompt_edit_apply(t, c, k, "ctrl+e")
+    assert c == 3
+    // ctrl+b/ctrl+f move by one codepoint
+    let (t, c, k) = prompt_edit_apply(t, c, k, "ctrl+b")
+    assert c == 2
+    let (t, c, k) = prompt_edit_apply(t, c, k, "ctrl+f")
+    assert c == 3
+}
+
+test "prompt_edit_apply word boundaries follow herdr classes" {
+    // "foo bar baz": foo=0-2, space=3, bar=4-6, space=7, baz=8-10.
+    // herdr word_boundary lands on the END of the current class run.
+    let (t, c, k) = prompt_edit_apply("foo bar baz", 0, "", "alt+f")
+    assert c == 3
+    let (t, c, k) = prompt_edit_apply("foo bar baz", 3, "", "alt+f")
+    assert c == 7
+    let (t, c, k) = prompt_edit_apply("foo bar baz", 11, "", "alt+b")
+    assert c == 8
+    let (t, c, k) = prompt_edit_apply("foo bar baz", 8, "", "alt+b")
+    assert c == 4
+}
+
+test "prompt_edit_apply deletes back and forward" {
+    let (t, c, k) = prompt_edit_apply("abc", 3, "", "bs")
+    assert t == "ab"
+    assert c == 2
+    let (t, c, k) = prompt_edit_apply("abc", 0, "", "delete")
+    assert t == "bc"
+    assert c == 0
+    let (t, c, k) = prompt_edit_apply("abc", 2, "", "ctrl+h")
+    assert t == "ac"
+    assert c == 1
+    let (t, c, k) = prompt_edit_apply("abc", 1, "", "ctrl+d")
+    assert t == "ac"
+    assert c == 1
+}
+
+test "prompt_edit_apply kills and yanks" {
+    let (t, c, k) = prompt_edit_apply("hello world", 5, "", "ctrl+u")
+    assert t == " world"
+    assert c == 0
+    assert k == "hello"
+    let (t, c, k) = prompt_edit_apply(t, c, k, "ctrl+y")
+    assert t == "hello world"
+    assert c == 5
+    let (t, c, k) = prompt_edit_apply("hello world", 11, "", "ctrl+w")
+    assert t == "hello "
+    assert c == 6
+    assert k == "world"
+    let (t, c, k) = prompt_edit_apply("abcdef", 3, "", "ctrl+k")
+    assert t == "abc"
+    assert c == 3
+    assert k == "def"
+    let (t, c, k) = prompt_edit_apply("foo bar", 0, "", "alt+d")
+    assert t == " bar"
+    assert c == 0
+    assert k == "foo"
+}
+
+test "prompt_edit_apply kill ring is single-entry; unknown labels are no-ops" {
+    let (t, c, k) = prompt_edit_apply("abcdef", 3, "", "ctrl+u")
+    assert k == "abc"
+    assert t == "def"
+    assert c == 0
+    // a second kill overwrites the ring (single entry, herdr TextEditor.killed)
+    let (t, c, k) = prompt_edit_apply(t, c, k, "ctrl+k")
+    assert k == "def"
+    assert t == ""
+    // unknown / non-edit labels leave the edit unchanged
+    let (t, c, k) = prompt_edit_apply("abc", 1, "xyz", "f1")
+    assert t == "abc"
+    assert c == 1
+    assert k == "xyz"
+    let (t, c, k) = prompt_edit_apply("abc", 1, "xyz", "tab")
+    assert t == "abc"
+    assert k == "xyz"
 }

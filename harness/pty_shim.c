@@ -80,6 +80,12 @@ long long venule_harness_spawn(int rows, int cols, const char *argv_blob, size_t
         int s = open(slave, O_RDWR);
         if (s >= 0) {
             ioctl(s, TIOCSCTTY, 0);
+            // Set the grid on the slave now that it is open: macOS only
+            // honours TIOCSWINSZ once the slave exists, and the parent's
+            // post-fork set races this open. Without it a child that queries
+            // its size immediately (e.g. herdr/crossterm) reads 0x0 and
+            // refuses to attach. Best-effort; the parent re-asserts on resize.
+            ioctl(s, TIOCSWINSZ, &ws);
             dup2(s, 0);
             dup2(s, 1);
             dup2(s, 2);

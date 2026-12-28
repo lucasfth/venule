@@ -311,8 +311,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let navigate_ws: u64 = 0
         let navigate_pane: u64 = 0
         let help_active = false
-        let help_scroll: u64 = 0
+        let help_query = ""
+        let help_search_focused = false
         let help_entries: Vec<str> = Vec.new()
+        let help_scroll: u64 = 0
         let settings_active = false
         let settings_section: u64 = 0
         let settings_theme_sel: u64 = 0
@@ -1327,7 +1329,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     settings_integrations = integ
                                 } else if code == "keybinds" {
                                     help_active = true
-                                    help_scroll = 0
                                     let entries: Vec<str> = Vec.new()
                                     let pfx = ""
                                     if table.prefixes.len() > 0 { pfx = table.prefixes[0].clone() }
@@ -1740,12 +1741,34 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         continue
                     }
 
-                    // --- P8: help overlay (UG5; herdr's Help overlay,
-                    // actions.rs:50-58 — minimal per the audit: a scrollable
-                    // keybind list, no search). ---
+                    // --- Searchable help overlay (herdr state.rs:373-377;
+                    // overlay_input.rs:783-880 stores query/focus/scroll). ---
                     if help_active {
-                        if label == "esc" || label == "q" || label == "?" {
+                        if help_search_focused {
+                            if label == "esc" {
+                                help_search_focused = false
+                            } else if label == "enter" {
+                                help_search_focused = false
+                            } else if label == "bs" || label == "ctrl+h" {
+                                if !help_query.is_empty() {
+                                    let ln = help_query.len()
+                                    let cut = ln - 1
+                                    while cut > 0 && (help_query.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                    help_query = help_query[0..cut].clone()
+                                }
+                                help_scroll = 0
+                            } else if label == "ctrl+u" {
+                                help_query = ""
+                                help_scroll = 0
+                            } else if client.keymaps.is_printable(label) {
+                                help_query.push(label)
+                                help_scroll = 0
+                            }
+                        } else if label == "/" {
+                            help_search_focused = true
+                        } else if label == "esc" || label == "q" || label == "?" {
                             help_active = false
+                            help_query = ""
                             note = ""
                             note_ticks = 0
                             need_clear = true
@@ -3179,7 +3202,6 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 }
                                 .Help => {
                                     help_active = true
-                                    help_scroll = 0
                                     let entries: Vec<str> = Vec.new()
                                     let pfx = ""
                                     if table.prefixes.len() > 0 { pfx = table.prefixes[0].clone() }
@@ -3497,12 +3519,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push(client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop))
                 let _: i64 = client.host.write(out)
             } else if help_active {
-                // P8 (UG5): the help overlay (minimal keybind list).
+                // Searchable keybind overlay; query filtering is case-insensitive.
                 let out = ""
                 out.push("\x1b[H")
-                out.push(client.overlays.help_frame(rows, cols, help_entries.clone(), help_scroll, "j/k scroll · esc close", active_palette))
+                out.push(client.overlays.help_frame(rows, cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette))
                 let _: i64 = client.host.write(out)
-            } else if settings_active {
                 // P8 (UG5): the settings overlay (minimal).
                 let cur_theme = client.config.theme_name(cfg)
                 let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicator_style: settings_indicator_style.clone(), sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close", palette: active_palette.clone() }

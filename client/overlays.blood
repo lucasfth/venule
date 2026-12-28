@@ -111,11 +111,22 @@ priv fn styled_line(st: str, text: str, inner: u64) -> str {
     line
 }
 
-pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, scroll: u64, hint: str, p: client.theme.Palette) -> str {
+priv fn help_lower(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i = 0
+    while i < n {
+        let b = s.byte(i)
+        std.text.push_scalar(mut out, (if b >= 65 && b <= 90 { b + 32 } else { b }).to_u32())
+        i = i + 1
+    }
+    out
+}
+
+pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, query: str, search_focused: bool, scroll: u64, hint: str, p: client.theme.Palette) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 { return client.render.cell(hint, cols, " ") }
-    // P9 (UG6): herdr's overlay panel (overlays.rs:116, 221-237) — accent
-    // border on panel_bg; the list text on panel_bg.
+    // P9 (UG6): herdr's overlay panel (overlays.rs:116, 221-237).
     let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
     let text_st = client.theme.style_span(p.text, p.panel_bg, 0)
     let body: Vec<str> = Vec.new()
@@ -123,6 +134,12 @@ pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, scroll: u64, hint: st
     top.push(border_st)
     top.push(client.render.border_row("┌", "┐", "venule · help", cols))
     body.push(top)
+    let filtered: Vec<str> = Vec.new()
+    let needle = help_lower(query)
+    for i in 0..entries.len() {
+        let candidate = help_lower(entries[i])
+        if needle.is_empty() || candidate.contains(needle) { filtered.push(entries[i].clone()) }
+    }
     if rows >= 3 {
         let inner = if cols >= 4 { cols - 3 } else { 0 }
         let item_rows = rows - 2
@@ -132,17 +149,16 @@ pub fn help_frame(rows: u64, cols: u64, entries: Vec<str>, scroll: u64, hint: st
             if cols >= 4 { row.push("│ ") }
             row.push(text_st)
             let idx = scroll + i
-            if idx < entries.len() { row.push(client.render.cell(entries[idx], inner, " ")) }
+            if filtered.len() == 0 && i == 0 { row.push(client.render.cell("no matches", inner, " ")) }
+            else if idx < filtered.len() { row.push(client.render.cell(filtered[idx], inner, " ")) }
             else { row.push(std.text.repeat(" ", inner)) }
-            if cols >= 4 {
-                row.push(border_st)
-                row.push("│")
-            }
+            if cols >= 4 { row.push(border_st); row.push("│") }
             body.push(row)
         }
     }
-    let total = entries.len()
-    let counter = "[${scroll + 1}/${total}] j/k scroll · esc close"
+    let total = filtered.len()
+    let indicator = if search_focused { "${hint}  /${query}_" } else { hint }
+    let counter = if total == 0 && !needle.is_empty() { "no matches · ${indicator}" } else { "[${scroll + 1}/${total}] ${indicator}" }
     let bot = ""
     bot.push(border_st)
     bot.push(client.render.border_row("└", "┘", client.render.cell(counter, if cols >= 40 { cols - 3 } else { 0 }, " "), cols))
@@ -476,7 +492,7 @@ test "help_frame scrolls and counts" {
     entries.push("ctrl+b n — next_tab")
     entries.push("ctrl+b p — previous_tab")
     entries.push("ctrl+b w — workspace_picker")
-    let f = help_frame(6, 40, entries, 1, "", client.theme.catppuccin())
+    let f = help_frame(6, 40, entries, "", false, 1, "j/k scroll · esc close", client.theme.catppuccin())
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true

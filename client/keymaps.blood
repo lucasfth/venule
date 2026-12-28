@@ -91,7 +91,8 @@ pub enum VenuleAction {
     Select(u64) // switch_tab/focus_agent digit 1-9 -> select pane (digit-1)
     ToggleSidebar
     RenameTab
-    Picker
+    Picker // P3b row 12: the built-in substring picker — P6g: FALLBACK path only (DESIGN-p6g §3.5)
+    Command { command: str, key: str } // P6g: [[keys.command]] -> command.invoke via the endpoint manifest (key = raw config key for matching)
     NewTab
     CloseTab
     ReloadConfig
@@ -631,16 +632,21 @@ pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
         }
     }
 
-    // 2. command bindings (user source).
+    // 2. command bindings (user source). P6g: EVERY [[keys.command]] binding
+    // yields .Command { command, key } — the raw config key string rides along
+    // for endpoint-manifest matching (client.endpoint.command_id_for). The
+    // P3b is_picker heuristic (omni/picker text -> built-in .Picker) is
+    // REMOVED from the table build: the command now EXECUTES via
+    // command.invoke (DESIGN-p6g §3.3); the built-in picker survives only as
+    // the dispatch-time fallback (client.main, DESIGN-p6g §3.5).
     for c in 0..cfg.commands.len() {
         let cb = cfg.commands[c]
-        let is_picker = cb.command.contains("omni") || cb.command.contains("picker")
         for r in 0..cb.keys.len() {
             let parsed = parse_binding_labels(cb.keys[r])
             for p in 0..parsed.len() {
                 let (label, pm) = parsed[p]
                 if unsafe_direct("command", label, pm) { continue }
-                let action: VenuleAction = if is_picker { .Picker } else { .Recognized { field: "command" } }
+                let action: VenuleAction = .Command { command: cb.command.clone(), key: cb.keys[r].clone() }
                 bindings.push(KeyBinding { field: "command", label: label.clone(), prefix_mode: pm, action })
             }
         }
@@ -919,7 +925,14 @@ test "build_table applies canonical config overrides and commands" {
     assert find_action(table, true, "7") is .Some(.Select(7)) // focus_agent digit
     assert find_action(table, true, "1") is .Some(.Select(1)) // switch_tab digit
     // goto = [] disables the default; the omni command binding takes over.
-    assert find_action(table, true, "g") is .Some(.Picker)
+    // P6g: the binding now yields .Command (executed via command.invoke).
+    match find_action(table, true, "g") {
+        .Some(.Command { command, key }) => {
+            assert command.contains("omni")
+            assert key == "prefix+g"
+        },
+        _ => assert false
+    }
     // P6e: zoom maps to its action (was Recognized in P3b); settings stays
     // the Recognized example (no venule action).
     match find_action(table, true, "z") {
@@ -1034,7 +1047,10 @@ test "P6c: terminal-mode direct dispatch (herdr parity)" {
         let table2 = build_table(cfg2)
         assert find_direct_action(table2, "ctrl+alt+]") is .Some(.CycleNext)
         match find_direct_action(table2, "ctrl+g") {
-            .Some(.Picker) => { },
+            .Some(.Command { command, key }) => {
+                assert command == "echo omni picker"
+                assert key == "ctrl+g"
+            },
             _ => assert false
         }
         // Prefix-scoped bindings are not direct.

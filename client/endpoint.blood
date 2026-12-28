@@ -1,0 +1,967 @@
+namespace client.endpoint
+
+// ---------------------------------------------------------------------------
+// client.endpoint — the herdr CLIENT-SHELL ENDPOINT (P6g).
+//
+// Grounding: DESIGN-p6g-command-bindings.md §1.4/§1.5 (herdr-src rev
+// 2ecf19a9) + the live probes evidence/command-bindings/probe_endpoint.py.
+//
+// Why this module exists: on venule's transport (the plain JSON API on
+// herdr.sock) a popup is WRITE-ONLY — openable (plugin.pane.open /
+// command.invoke), closable (popup.close), but NOT enumerable, readable or
+// addressable by pane id (popups live in state.popup_pane, outside every tab
+// layout — herdr-src app/creation.rs:163-198, app/ids.rs:107-145). The only
+// channel that exposes popup CONTENT and accepts popup INPUT is the endpoint
+// on the second socket (herdr-client.sock):
+//
+//   ClientMessage::EndpointControl {kind:"endpoint.hello.v1", data:JSON}
+//     -> ServerMessage::EndpointControl {kind:"endpoint.welcome.v1", JSON}
+//     -> pushed snapshots: EndpointControl {kind:"shell.snapshot.v1",
+//        data: <JSON ClientShellSnapshot>}  (endpoint.rs:112-118 — the JSON
+//        rides INSIDE the bincode envelope)
+//     -> pushed surfaces: ServerMessage::PaneSurface(bincode struct) whose
+//        7th field is popup: Option<ClientShellPopupSurface>
+//   ClientMessage::ClientShellPopupInput {terminal_id, events}
+//     -> the server delivers the events to the popup's terminal runtime
+//        (headless.rs:2458-2495) and drops them when terminal_id does not
+//        match the current popup.
+//
+// Wire format (herdr-src src/protocol/wire.rs:1656-1711 + bincode 2.0.1,
+// empirically characterized — DESIGN §1.5):
+//   frame = [u32LE length][bincode payload]
+//   bincode 2.0.1 standard config uses WIDTH-CLASSIFIED integers for every
+//   integer field, String/Vec length prefix and enum variant tag:
+//     v <= 250    -> [v]
+//     v <= 65535  -> [0xfb][u16 LE]
+//     v <= 2^32-1 -> [0xfc][u32 LE]
+//     else        -> [0xfd][u64 LE]
+//   bool = 1 byte; Option<T> = 1-byte tag (0/1) + T; String = width-classed
+//   byte length + UTF-8; char = raw UTF-8 (not needed here).
+//
+// Frozen variant tags (wire.rs frozen tests 2695-2775):
+//   ClientMessage: EndpointControl=20, ClientShellPopupInput=14
+//   ServerMessage: PaneSurface=13, EndpointControl=20
+//   ClientPaneInputEvent: Key=0, TextCommit=1, Mouse=2, Paste=3
+//   ClientKeyCode: Backspace=0, Enter=1, Left=2, Right=3, Up=4, Down=5,
+//     Home=6, End=7, PageUp=8, PageDown=9, Tab=10, BackTab=11, Delete=12,
+//     Insert=13, Esc=14, Char=15, F=16, Null=17
+//   ClientKeyKind: Press=0, Repeat=1, Release=2
+//   crossterm 0.29 modifier bits: SHIFT=0x01, CONTROL=0x02, ALT=0x04
+//
+// The snapshot JSON carries the command manifest venule needs for
+// command.invoke (herdr's own client-shell execution path — DESIGN §1.2/§2):
+//   commands: [{command_id, binding_label, binding_labels, action,
+//               description}] + focused_workspace_id/tab_id/pane_id.
+// command_id changes across server restart/reload (the registry is rebuilt —
+// custom_commands.rs:15-48, app/mod.rs:616,846); venule always uses the
+// LATEST pushed snapshot. A stale id surfaces as command_not_found and
+// main.blood falls back (DESIGN §3.4/§3.5).
+// ---------------------------------------------------------------------------
+
+// --- width-classed bincode reader ------------------------------------------
+
+// Cursor over one message payload. Reads assume the server's well-formed
+// output (frames are length-delimited by the transport); an overrun yields
+// 0/"" instead of trapping (defensive, matching client.api's json style).
+pub struct Cur {
+    pub b: Vec<u8>
+    pub i: u64
+}
+
+priv fn cur_byte(c: Cur) -> u64 {
+    if c.i >= c.b.len() { 0 } else { c.b[c.i].to_u64() }
+}
+
+// One width-classed integer (also: String/Vec lengths, enum tags).
+pub fn cur_int(mut c: Cur) -> u64 {
+    let first: u64 = cur_byte(c)
+    c.i = c.i + 1
+    if first < 0xfb { return first }
+    if first == 0xfb {
+        let lo: u64 = cur_byte(c)
+        c.i = c.i + 1
+        let hi: u64 = cur_byte(c)
+        c.i = c.i + 1
+        return lo | (hi << 8)
+    }
+    if first == 0xfc {
+        let v: u64 = 0
+        let sh: u64 = 0
+        while sh < 32 {
+            v = v | (cur_byte(c) << sh)
+            c.i = c.i + 1
+            sh = sh + 8
+        }
+        return v
+    }
+    // 0xfd — u64 LE (8 bytes); values above 2^32 never occur in this
+    // protocol's surfaces, but decode for completeness.
+    let v: u64 = 0
+    let sh: u64 = 0
+    while sh < 64 {
+        v = v | (cur_byte(c) << sh)
+        c.i = c.i + 1
+        sh = sh + 8
+    }
+    v
+}
+
+// One 1-byte raw field: bool or Option tag.
+pub fn cur_flag(mut c: Cur) -> bool {
+    let v: u64 = cur_byte(c)
+    c.i = c.i + 1
+    v != 0
+}
+
+// One String: width-classed byte length + UTF-8.
+pub fn cur_str(mut c: Cur) -> str {
+    let n: u64 = cur_int(mut c)
+    if c.i + n > c.b.len() {
+        // Truncated: take what is there (defensive).
+        n = c.b.len() - c.i
+    }
+    let slice: Vec<u8> = c.b.slice(c.i, c.i + n)
+    c.i = c.i + n
+    std.text.from_utf8(slice) ?? ""
+}
+
+// --- width-classed writer ---------------------------------------------------
+
+pub fn wc_push(mut out: std.bytes.Bytes, v: u64) {
+    if v <= 250 {
+        out.push_byte(v.to_u8())
+        return
+    }
+    if v <= 65535 {
+        out.push_byte(0xfb)
+        out.push_byte((v & 255).to_u8())
+        out.push_byte(((v >> 8) & 255).to_u8())
+        return
+    }
+    if v <= 4294967295 {
+        out.push_byte(0xfc)
+        out.push_byte((v & 255).to_u8())
+        out.push_byte(((v >> 8) & 255).to_u8())
+        out.push_byte(((v >> 16) & 255).to_u8())
+        out.push_byte(((v >> 24) & 255).to_u8())
+        return
+    }
+    out.push_byte(0xfd)
+    let sh: u64 = 0
+    while sh < 64 {
+        out.push_byte(((v >> sh) & 255).to_u8())
+        sh = sh + 8
+    }
+}
+
+pub fn wc_str(mut out: std.bytes.Bytes, s: str) {
+    let b: Vec<u8> = std.bytes.of_str(s)
+    wc_push(mut out, b.len())
+    out.push_bytes(std.bytes.Bytes.view_of(std.bytes.Bytes.from_vec(move b)))
+}
+
+// A complete frame: [u32LE length][payload].
+pub fn framed(payload: std.bytes.Bytes) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = payload.len()
+    out.push_byte((n & 255).to_u8())
+    out.push_byte(((n >> 8) & 255).to_u8())
+    out.push_byte(((n >> 16) & 255).to_u8())
+    out.push_byte(((n >> 24) & 255).to_u8())
+    out.push_bytes(payload.view_of())
+    out
+}
+
+// --- endpoint state ----------------------------------------------------------
+
+// One [[keys.command]] manifest entry (ClientShellCommand, wire.rs:1006-1013).
+pub struct ManifestEntry {
+    pub command_id: str
+    pub binding_label: str
+    pub binding_labels: Vec<str>
+    pub action: str // "Shell" | "Pane" | "Popup" | "PluginAction" | "Unknown"
+    pub description: str
+}
+
+// The projection fields venule consumes (ClientShellSnapshot, wire.rs:916-952).
+pub struct Snapshot {
+    pub focused_workspace_id: str
+    pub focused_tab_id: str
+    pub focused_pane_id: str
+    pub commands: Vec<ManifestEntry>
+}
+
+// One popup cell (CellData, wire.rs:697-709). fg/bg/modifier use the SAME
+// packing venule's P6f client.ansi.CellStyle already models (DESIGN §1.4),
+// so a CellData maps onto a CellStyle field-for-field.
+pub struct PopupCell {
+    pub symbol: str
+    pub fg: u64
+    pub bg: u64
+    pub modifier: u64
+    pub skip: bool
+}
+
+// The latest popup surface (ClientShellPopupSurface, wire.rs:1312-1322).
+// `active` is false when no popup is open (or before the first surface).
+pub struct PopupState {
+    pub active: bool
+    pub terminal_id: str
+    pub title: str
+    pub width: u64
+    pub height: u64
+    pub cells: Vec<PopupCell> // row-major, len = width * height
+}
+
+// Persistent endpoint session. rx holds partial-frame leftovers between
+// drains; main.blood owns the fd (from_raw/close_quiet linear pattern).
+pub struct Session {
+    pub rx: std.bytes.Bytes
+    pub snapshot: Snapshot
+    pub popup: PopupState
+    // Set when a surface shows the popup CLOSED after venule last saw it
+    // open — main.blood uses it to refresh the pane snapshot once (the
+    // omni selection may have moved the server focus).
+    pub popup_closed: bool
+}
+
+pub fn empty_snapshot() -> Snapshot {
+    Snapshot {
+        focused_workspace_id: "",
+        focused_tab_id: "",
+        focused_pane_id: "",
+        commands: Vec.new()
+    }
+}
+
+pub fn empty_popup() -> PopupState {
+    PopupState {
+        active: false,
+        terminal_id: "",
+        title: "",
+        width: 0,
+        height: 0,
+        cells: Vec.new()
+    }
+}
+
+pub fn new_session() -> Session {
+    Session {
+        rx: std.bytes.Bytes.new(),
+        snapshot: empty_snapshot(),
+        popup: empty_popup(),
+        popup_closed: false
+    }
+}
+
+// --- connection --------------------------------------------------------------
+
+// venule's API socket (client.api hardcodes the same path — herdr-src
+// api::socket_path default) with the client-socket derivation applied:
+// insert "-client" before ".sock" (herdr-src server/socket_paths.rs:36-50).
+pub fn client_socket_path() -> str {
+    "/Users/lucasfreytorreshanson/.config/herdr/herdr-client.sock"
+}
+
+// Connect; returns the raw fd. Fails IoError (no socket / nothing
+// listening) — main.blood keeps that error and wraps the success with
+// from_raw; -1 becomes the "endpoint unavailable" sentinel there.
+pub fn connect_raw(path: str) -> i32 needs { std.sys.Unix } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Unix.connect(path)?
+    std.os.into_raw(fd)
+}
+
+// The endpoint hello: ClientMessage::EndpointControl { kind:
+// "endpoint.hello.v1", data: JSON } (ClientMessage tag 20, wire.rs). It
+// negotiates the codecs and declares the surface — WITHOUT it the server
+// pushes NOTHING to the connection (no welcome, no shell.snapshot.v1,
+// no PaneSurface); verified live: a bare connect leaves the snapshot
+// empty and command bindings fall back (DESIGN §1.4; probe_endpoint.py
+// is the proven shape). surface_size is venule's real host grid; herdr
+// sizes popups at 90% of it minus chrome.
+pub fn hello_frame(rows: u64, cols: u64) -> std.bytes.Bytes {
+    let hello: str = "{\"generation\":1,\"cell_width_px\":8,\"cell_height_px\":16,\"surface_size\":{\"cols\":${cols},\"rows\":${rows}},\"pixel_mouse\":false,\"direct_graphics\":false,\"endpoint_keybindings\":false,\"mouse_capture\":false,\"surface_active\":true,\"surface_reuse\":false,\"surface_delta\":false,\"surface_scroll\":false,\"snapshot_codecs\":[\"shell.snapshot.v1\"],\"surface_codecs\":[\"shell.surface.v1\"],\"input_codecs\":[\"shell.input.semantic.v1\"],\"blob_codecs\":[\"shell.blob.v1\"]}"
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 20) // ClientMessage::EndpointControl
+    wc_str(mut body, "endpoint.hello.v1")
+    wc_str(mut body, hello)
+    framed(body)
+}
+
+// Send the hello. IoError (server gone) propagates; main treats false as
+// "endpoint degraded" (command bindings fall back, DESIGN-p6g §3.5).
+pub fn send_hello(ep_fd: std.os.Fd, rows: u64, cols: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, hello_frame(rows, cols))?
+    true
+}
+
+// --- snapshot JSON parsing ---------------------------------------------------
+
+priv fn collect_labels(e: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = Vec.new()
+    match e.get_field("binding_labels")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..64 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        let s: str = x.as_str()?
+                        out.push(s)
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    out
+}
+
+// Parse the ClientShellSnapshot JSON (the `data` of a shell.snapshot.v1
+// EndpointControl). Replaces the session snapshot wholesale — the manifest
+// is endpoint-owned and refreshes with every push.
+pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
+    let raw: Vec<u8> = std.bytes.of_str(data)
+    let cur0: std.json.Cursor = std.json.Cursor.new(raw)
+    let cmds: Vec<ManifestEntry> = Vec.new()
+    match cur0.get_field("commands")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..4096 {
+                match arr.next_elem()? {
+                    .Some(e) => {
+                        cmds.push(ManifestEntry {
+                            command_id: e.str_or("command_id", "")?,
+                            binding_label: e.str_or("binding_label", "")?,
+                            binding_labels: collect_labels(e)?,
+                            action: e.str_or("action", "")?,
+                            description: e.str_or("description", "")?
+                        })
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    s.snapshot = Snapshot {
+        focused_workspace_id: cur0.str_or("focused_workspace_id", "")?,
+        focused_tab_id: cur0.str_or("focused_tab_id", "")?,
+        focused_pane_id: cur0.str_or("focused_pane_id", "")?,
+        commands: cmds
+    }
+}
+
+// --- PaneSurface decode (sequentially up to the popup field) -----------------
+
+// CellData (wire.rs:697-709): symbol String, fg u32, bg u32, modifier u16,
+// skip bool, hyperlink Option<u32>.
+priv fn decode_cell(mut c: Cur) -> PopupCell {
+    let symbol: str = cur_str(mut c)
+    let fg: u64 = cur_int(mut c)
+    let bg: u64 = cur_int(mut c)
+    let modifier: u64 = cur_int(mut c)
+    let skip: bool = cur_flag(mut c)
+    if cur_flag(mut c) {
+        // hyperlink: Option<u32> — Some: consume the value.
+        let _hl: u64 = cur_int(mut c)
+    }
+    PopupCell { symbol, fg, bg, modifier, skip }
+}
+
+// FrameData (wire.rs:763-777): cells, width, height, cursor Option,
+// hyperlinks Vec<String>, graphics Vec<u8>.
+priv fn decode_framedata(mut c: Cur, keep: bool, mut out: Vec<PopupCell>) -> (u64, u64) {
+    let ncell: u64 = cur_int(mut c)
+    let i: u64 = 0
+    while i < ncell {
+        let cell: PopupCell = decode_cell(mut c)
+        if keep { out.push(cell) }
+        i = i + 1
+    }
+    let w: u64 = cur_int(mut c)
+    let h: u64 = cur_int(mut c)
+    // cursor: Option<CursorState{x u16, y u16, visible bool, shape u8}>
+    if cur_flag(mut c) {
+        let _x: u64 = cur_int(mut c)
+        let _y: u64 = cur_int(mut c)
+        let _v: bool = cur_flag(mut c)
+        let _s: u64 = cur_int(mut c)
+    }
+    let nhl: u64 = cur_int(mut c)
+    let k: u64 = 0
+    while k < nhl {
+        let _hl: str = cur_str(mut c)
+        k = k + 1
+    }
+    // graphics: Vec<u8> — width-classed length + raw bytes.
+    let gn: u64 = cur_int(mut c)
+    c.i = c.i + gn
+    (w, h)
+}
+
+// PaneSurfaceFrame (wire.rs:1268-1281): boot_id, projection_revision,
+// surface_revision, frame, panes, splits, popup, graphics. venule decodes
+// sequentially up to `popup` (7th field) and ignores `graphics` (the message
+// is length-delimited, so the tail needs no parse).
+pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
+    let _boot: str = cur_str(mut c)
+    let _proj_rev: u64 = cur_int(mut c)
+    let _surf_rev: u64 = cur_int(mut c)
+    // Main frame: walk (and discard) — venule renders panes from pane.read,
+    // not from the surface.
+    let empty: Vec<PopupCell> = Vec.new()
+    let (_w, _h) = decode_framedata(mut c, false, mut empty)
+    // panes: Vec<PaneSurfacePane> (wire.rs:1090-1111) — walk.
+    let np: u64 = cur_int(mut c)
+    let pi: u64 = 0
+    while pi < np {
+        let _pane_id: str = cur_str(mut c)
+        let _content_rev: u64 = cur_int(mut c)
+        // rect + inner_rect: SurfaceRect{x,y,width,height} (wire.rs:1137-1142)
+        let _rx: u64 = cur_int(mut c); let _ry: u64 = cur_int(mut c)
+        let _rw: u64 = cur_int(mut c); let _rh: u64 = cur_int(mut c)
+        let _ix: u64 = cur_int(mut c); let _iy: u64 = cur_int(mut c)
+        let _iw: u64 = cur_int(mut c); let _ih: u64 = cur_int(mut c)
+        // scrollbar_rect: Option<SurfaceRect>
+        if cur_flag(mut c) {
+            let _sx: u64 = cur_int(mut c); let _sy: u64 = cur_int(mut c)
+            let _sw: u64 = cur_int(mut c); let _sh: u64 = cur_int(mut c)
+        }
+        // scroll: Option<PaneSurfaceScrollMetrics{3 u64}> (wire.rs:1116-1121)
+        if cur_flag(mut c) {
+            let _o: u64 = cur_int(mut c); let _m: u64 = cur_int(mut c)
+            let _v: u64 = cur_int(mut c)
+        }
+        let _focused: bool = cur_flag(mut c)
+        let _mr: bool = cur_flag(mut c)
+        let _sgr: bool = cur_flag(mut c)
+        let _alt: bool = cur_flag(mut c)
+        let _pw: u64 = cur_int(mut c)
+        let _ph: u64 = cur_int(mut c)
+        pi = pi + 1
+    }
+    // splits: Vec<PaneSurfaceSplit> (wire.rs:1124-1132) — walk.
+    let ns: u64 = cur_int(mut c)
+    let si: u64 = 0
+    while si < ns {
+        let _dir: u64 = cur_int(mut c) // enum tag (Horizontal=0/Vertical=1)
+        let _pos: u64 = cur_int(mut c)
+        let _ax: u64 = cur_int(mut c); let _ay: u64 = cur_int(mut c)
+        let _aw: u64 = cur_int(mut c); let _ah: u64 = cur_int(mut c)
+        let _hx: u64 = cur_int(mut c); let _hy: u64 = cur_int(mut c)
+        let _hw: u64 = cur_int(mut c); let _hh: u64 = cur_int(mut c)
+        let npath: u64 = cur_int(mut c)
+        let pj: u64 = 0
+        while pj < npath {
+            let _b: bool = cur_flag(mut c)
+            pj = pj + 1
+        }
+        si = si + 1
+    }
+    // popup: Option<ClientShellPopupSurface> (wire.rs:1312-1322).
+    let was_active: bool = s.popup.active
+    if cur_flag(mut c) {
+        let terminal_id: str = cur_str(mut c)
+        let title: str = cur_str(mut c)
+        // width/height: Option<PopupSize> — enum Cells(u16)=0/Percent(u8)=1.
+        let width: u64 = 0
+        let height: u64 = 0
+        if cur_flag(mut c) {
+            let tag: u64 = cur_int(mut c)
+            if tag == 0 { width = cur_int(mut c) } else { height = 0; let _p: u64 = cur_int(mut c) }
+        }
+        if cur_flag(mut c) {
+            let tag: u64 = cur_int(mut c)
+            if tag == 0 { height = cur_int(mut c) } else { let _p: u64 = cur_int(mut c) }
+        }
+        let cells_out: Vec<PopupCell> = Vec.new()
+        let (fw, fh) = decode_framedata(mut c, true, mut cells_out)
+        let _mr: bool = cur_flag(mut c)
+        let _sgr: bool = cur_flag(mut c)
+        let _pw: u64 = cur_int(mut c)
+        let _ph: u64 = cur_int(mut c)
+        // The popup frame carries its own width/height; the size hints above
+        // are only used when the frame is degenerate.
+        let pw: u64 = if fw > 0 { fw } else { width }
+        let ph: u64 = if fh > 0 { fh } else { height }
+        s.popup = PopupState {
+            active: true,
+            terminal_id,
+            title,
+            width: pw,
+            height: ph,
+            cells: cells_out
+        }
+        s.popup_closed = false
+    } else {
+        s.popup = empty_popup()
+        if was_active { s.popup_closed = true }
+    }
+}
+
+// --- server message dispatch --------------------------------------------------
+
+// One length-delimited ServerMessage payload (frame header already stripped).
+pub fn process_message(move payload: Vec<u8>, mut s: Session) {
+    let c: Cur = Cur { b: payload, i: 0 }
+    if c.b.len() == 0 { return }
+    let tag: u64 = cur_int(mut c)
+    if tag == 20 {
+        // EndpointControl { kind: String, data: String }
+        let kind: str = cur_str(mut c)
+        let data: str = cur_str(mut c)
+        if kind == "shell.snapshot.v1" {
+            // A malformed snapshot push is skipped (the last good manifest
+            // stands); the catch keeps the error (lint: no silent drops).
+            let _: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        }
+        // endpoint.welcome.v1 and every other kind: ignored (the client
+        // shell's named controls are optional unless negotiated — endpoint.rs:8-14).
+    } else if tag == 13 {
+        // PaneSurface — decode up to the popup field.
+        decode_pane_surface(mut c, mut s)
+    }
+    // Every other tag (6 WindowTitle, 8 MouseCapture, 12 legacy
+    // ClientShellSnapshot, 17 KeyboardReportAll, 19 PaneSurfacePatch, ...)
+    // is skipped by frame length — observed live, DESIGN §1.4.
+}
+
+// --- per-tick drain ------------------------------------------------------------
+
+// Read whatever the server pushed and update the session. Gate on
+// readable() (FIONREAD — "how many bytes a recv would return without
+// waiting"), recv_upto APPENDS at the buffer end (std docs), leftovers stay
+// in s.rx across ticks. IoError (server gone) propagates; main swallows.
+pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std.sys.IoError } {
+    let rd: u64 = std.sys.Net.readable(ep_fd)?
+    if rd == 0 { return }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let n: u64 = std.sys.Net.recv_upto(ep_fd, mut buf, 65536)?
+        if n == 0 { break }
+        let more: u64 = std.sys.Net.readable(ep_fd)?
+        if more == 0 { break }
+        if buf.len() > 4194304 { break }
+    }
+    if buf.len() == 0 { return }
+    // Merge into the session rx and extract complete frames.
+    s.rx.push_bytes(buf.view_of())
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move s.rx)
+    s.rx = std.bytes.Bytes.new()
+    let total: u64 = all.len()
+    let i: u64 = 0
+    while total - i >= 4 {
+        let flen: u64 = all[i].to_u64() | ((all[i + 1].to_u64()) << 8)
+            | ((all[i + 2].to_u64()) << 16) | ((all[i + 3].to_u64()) << 24)
+        if flen > 16777216 { i = total; break } // oversized guard
+        if total - i - 4 < flen { break } // incomplete frame — keep as leftover
+        let payload: Vec<u8> = all.slice(i + 4, i + 4 + flen)
+        process_message(move payload, mut s)
+        i = i + 4 + flen
+    }
+    if i < total {
+        s.rx = std.bytes.Bytes.from_vec(move all.slice(i, total))
+    }
+}
+
+// --- command manifest resolution ------------------------------------------------
+
+// Fold ASCII uppercase to lowercase (byte-wise; UTF-8 safe — continuation
+// bytes are >= 128 and never in the A-Z range). Same helper shape as
+// client.main's picker filter.
+priv fn lower_ascii(s: str) -> str {
+    let out: str = ""
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s.byte(i)
+        let f: u8 = if b >= 65 && b <= 90 { b + 32 } else { b }
+        std.text.push_scalar(mut out, f.to_u32())
+        i = i + 1
+    }
+    out
+}
+
+// Resolve a [[keys.command]] binding (the RAW config key string, e.g.
+// "prefix+g") to its command_id via the latest snapshot manifest: match the
+// case-folded key against the entry's binding_label / binding_labels
+// (herdr's client-shell fallback resolution, actions.rs:193-205 — venule
+// takes the FIRST match instead of requiring uniqueness; DESIGN §3.1).
+pub fn command_id_for(snap: Snapshot, key: str) -> Option<str> {
+    let want: str = lower_ascii(key.trim())
+    if want.is_empty() { return Option.None }
+    for e in 0..snap.commands.len() {
+        let m: ManifestEntry = snap.commands[e]
+        if lower_ascii(m.binding_label.trim()) == want {
+            return Option.Some(m.command_id.clone())
+        }
+        let j: u64 = 0
+        while j < m.binding_labels.len() {
+            if lower_ascii(m.binding_labels[j].trim()) == want {
+                return Option.Some(m.command_id.clone())
+            }
+            j = j + 1
+        }
+    }
+    Option.None
+}
+
+// --- popup input ---------------------------------------------------------------
+
+// Encode one ClientPaneInputEvent::Key (wire.rs:162-173 field order: code,
+// modifiers, kind, repeat_count, shifted_codepoint, generated_text,
+// tracks_release, physical_key_id, windows_record). venule sends Press with
+// tracks_release=false — no release tracking (herdr's TextCommit path has
+// no key tracking either; DESIGN §3.1).
+// The seven fields every Key event shares after code tag + payload
+// (wire.rs:166-173): modifiers, kind, repeat_count, then four Nones/false.
+priv fn push_key_tail(mut out: std.bytes.Bytes, mods: u64) {
+    wc_push(mut out, mods) // crossterm modifier bits (SHIFT=1/CONTROL=2/ALT=4)
+    wc_push(mut out, 0) // ClientKeyKind::Press = 0
+    wc_push(mut out, 1) // repeat_count = 1
+    wc_push(mut out, 0) // shifted_codepoint: None
+    wc_push(mut out, 0) // generated_text: None
+    wc_push(mut out, 0) // tracks_release: false (no release tracking — DESIGN §3.1)
+    wc_push(mut out, 0) // physical_key_id: None
+    wc_push(mut out, 0) // windows_record: None
+}
+
+// Unit ClientKeyCode variant (Backspace=0 .. Esc=14, Null=17).
+priv fn push_key_unit(mut out: std.bytes.Bytes, code_tag: u64, mods: u64) {
+    wc_push(mut out, 0) // ClientPaneInputEvent::Key = 0
+    wc_push(mut out, code_tag)
+    push_key_tail(mut out, mods)
+}
+
+// Char(c) (tag 15): raw UTF-8 WITHOUT a length prefix (empirical — DESIGN §1.5).
+priv fn push_key_char(mut out: std.bytes.Bytes, ch: str, mods: u64) {
+    wc_push(mut out, 0) // ClientPaneInputEvent::Key = 0
+    wc_push(mut out, 15) // ClientKeyCode::Char = 15
+    let b: Vec<u8> = std.bytes.of_str(ch)
+    out.push_bytes(std.bytes.Bytes.view_of(std.bytes.Bytes.from_vec(move b)))
+    push_key_tail(mut out, mods)
+}
+
+// F(n) (tag 16): width-classed u8 payload (F1=1 .. ).
+priv fn push_key_f(mut out: std.bytes.Bytes, n: u64, mods: u64) {
+    wc_push(mut out, 0) // ClientPaneInputEvent::Key = 0
+    wc_push(mut out, 16) // ClientKeyCode::F = 16
+    wc_push(mut out, n)
+    push_key_tail(mut out, mods)
+}
+
+// Map one of venule's decoder labels (client.keymaps decode_keys space) onto
+// a ClientPaneInputEvent and send it as one ClientShellPopupInput frame.
+// Printable single-codepoint labels go as TextCommit — herdr's text path
+// (client/shell/input.rs:265-277); named keys and modifier combos go as Key
+// events. Unknown labels are skipped (documented, DESIGN §3.1).
+pub fn popup_send_label(ep_fd: std.os.Fd, terminal_id: str, label: str) -> bool needs { std.sys.Net } {
+    if label.is_empty() { return true }
+    if client.keymaps.is_printable(label) {
+        return popup_send_text(ep_fd, terminal_id, label) ?? false
+    }
+    // shift+tab is crossterm BackTab (the shift is implicit in the code).
+    if label == "shift+tab" {
+        return popup_send_key_unit(ep_fd, terminal_id, 11, 0) ?? false
+    }
+    // Modifier combos: ctrl+/alt+/shift+ prefixes over a base key. crossterm
+    // bits (crossterm-0.29.0 event.rs:841-846): SHIFT=0x01, CONTROL=0x02, ALT=0x04.
+    let toks: Vec<str> = label.split("+")
+    let mods: u64 = 0
+    let base: str = ""
+    let ti: u64 = 0
+    while ti < toks.len() {
+        let t: str = toks[ti]
+        if t == "ctrl" { mods = mods | 2 }
+        else if t == "alt" { mods = mods | 4 }
+        else if t == "shift" { mods = mods | 1 }
+        else { base = t; break }
+        ti = ti + 1
+    }
+    if base.len() > 0 {
+        if client.keymaps.is_printable(base) {
+            return popup_send_key_char(ep_fd, terminal_id, base, mods) ?? false
+        }
+        match named_code(base) {
+            .Some(code) => { return popup_send_key_unit(ep_fd, terminal_id, code, mods) ?? false }
+            .None => { }
+        }
+        if base.starts_with("f") && base.len() > 1 {
+            // Unparseable F-number -> 0 -> skipped as an unknown label
+            // (documented divergence); `?? 0` follows the initial_selection
+            // precedent (main.blood).
+            let n: u64 = std.num.parse_u64(base[1..base.len()].clone()) ?? 0
+            if n > 0 {
+                return popup_send_key_f(ep_fd, terminal_id, n, mods) ?? false
+            }
+        }
+    }
+    true // unknown label: skipped (documented divergence)
+}
+
+// Named unit-key tags (ClientKeyCode, wire.rs frozen order); None = unknown.
+priv fn named_code(base: str) -> Option<u64> {
+    if base == "bs" { return Option.Some(0) }
+    if base == "enter" { return Option.Some(1) }
+    if base == "left" { return Option.Some(2) }
+    if base == "right" { return Option.Some(3) }
+    if base == "up" { return Option.Some(4) }
+    if base == "down" { return Option.Some(5) }
+    if base == "home" { return Option.Some(6) }
+    if base == "end" { return Option.Some(7) }
+    if base == "pageup" { return Option.Some(8) }
+    if base == "pagedown" { return Option.Some(9) }
+    if base == "tab" { return Option.Some(10) }
+    if base == "delete" { return Option.Some(12) }
+    if base == "insert" { return Option.Some(13) }
+    if base == "esc" { return Option.Some(14) }
+    Option.None
+}
+
+// Send one frame. std.sys.Net.send returns () — a single write: venule's
+// frames are small (hello ~500B, popup input <100B) and the unix socket
+// buffer is far larger, so one blocking send completes (the same exposure
+// client.api's per-request sends already carry).
+priv fn send_frame(ep_fd: std.os.Fd, frame: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(ep_fd, frame.view_of())?
+    true
+}
+
+// TextCommit event (tag 1): printable text to the popup.
+pub fn popup_send_text(ep_fd: std.os.Fd, terminal_id: str, text: str) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut events, 1) // ClientPaneInputEvent::TextCommit = 1
+    wc_str(mut events, text)
+    let frame: std.bytes.Bytes = popup_input_frame(terminal_id, events, 1)
+    send_frame(ep_fd, frame)?
+}
+
+pub fn popup_send_key_unit(ep_fd: std.os.Fd, terminal_id: str, code: u64, mods: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_key_unit(mut events, code, mods)
+    let frame: std.bytes.Bytes = popup_input_frame(terminal_id, events, 1)
+    send_frame(ep_fd, frame)?
+}
+
+pub fn popup_send_key_char(ep_fd: std.os.Fd, terminal_id: str, ch: str, mods: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_key_char(mut events, ch, mods)
+    let frame: std.bytes.Bytes = popup_input_frame(terminal_id, events, 1)
+    send_frame(ep_fd, frame)?
+}
+
+pub fn popup_send_key_f(ep_fd: std.os.Fd, terminal_id: str, n: u64, mods: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_key_f(mut events, n, mods)
+    let frame: std.bytes.Bytes = popup_input_frame(terminal_id, events, 1)
+    send_frame(ep_fd, frame)?
+}
+
+
+// One ClientShellPopupInput frame: terminal_id + events Vec (tag 14).
+pub fn popup_input_frame(terminal_id: str, events: std.bytes.Bytes, nevents: u64) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 14) // ClientMessage::ClientShellPopupInput = 14
+    wc_str(mut body, terminal_id)
+    wc_push(mut body, nevents)
+    body.push_bytes(events.view_of())
+    framed(body)
+}
+
+
+// --- fixtures ------------------------------------------------------------------
+
+test "width-classed integers round-trip across every class" {
+    for v in [0u64, 1, 127, 250, 251, 255, 256, 322, 65535, 65536, 100000, 4294967295] {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        wc_push(mut buf, v)
+        let bytes: Vec<u8> = std.bytes.Bytes.into_vec(move buf)
+        let blen: u64 = bytes.len()
+        let c: Cur = Cur { b: bytes, i: 0 }
+        let got: u64 = cur_int(mut c)
+        assert got == v
+        assert c.i == blen
+    }
+}
+
+test "framed() emits [u32LE len][payload] and drain-style extraction finds whole frames" {
+    let payload: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut payload, 20)
+    wc_str(mut payload, "endpoint.welcome.v1")
+    let f: std.bytes.Bytes = framed(payload)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    // header check
+    let n: u64 = all[0].to_u64() | ((all[1].to_u64()) << 8) | ((all[2].to_u64()) << 16) | ((all[3].to_u64()) << 24)
+    assert n == all.len() - 4
+    assert all[4] == 20 // the tag survived
+}
+
+test "a synthetic PaneSurface decodes up to the popup" {
+    provide { std.sys.SystemStdio } {
+    // Build a minimal PaneSurfaceFrame with the same encoder: boot_id,
+    // revs, empty main frame, no panes, no splits, popup Some{...}, and a
+    // trailing graphics field the decoder must NOT need to parse.
+    let p: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p, 13) // ServerMessage::PaneSurface tag
+    wc_str(mut p, "boot-1") // boot_id
+    wc_push(mut p, 1) // projection_revision
+    wc_push(mut p, 2) // surface_revision
+    // main FrameData: 0 cells, 0x0, no cursor, no hyperlinks, no graphics
+    wc_push(mut p, 0) // cells len
+    wc_push(mut p, 0) // width
+    wc_push(mut p, 0) // height
+    wc_push(mut p, 0) // cursor None
+    wc_push(mut p, 0) // hyperlinks len
+    wc_push(mut p, 0) // graphics len
+    // panes: empty; splits: empty
+    wc_push(mut p, 0)
+    wc_push(mut p, 0)
+    // popup: Some
+    wc_push(mut p, 1)
+    wc_str(mut p, "term_x1") // terminal_id
+    wc_str(mut p, "Herdr Omni") // title
+    wc_push(mut p, 1) // width Some: Cells(69)
+    wc_push(mut p, 0) // PopupSize::Cells = 0
+    wc_push(mut p, 69)
+    wc_push(mut p, 1) // height Some: Percent(90)
+    wc_push(mut p, 1) // PopupSize::Percent = 1
+    wc_push(mut p, 90)
+    // popup FrameData: 2x1 frame, cells "H","i"
+    wc_push(mut p, 2) // cells len
+    wc_str(mut p, "H") // cell 0 symbol
+    wc_push(mut p, 0x02A6A5C8) // fg (RGB class)
+    wc_push(mut p, 0) // bg
+    wc_push(mut p, 1) // modifier (bold)
+    wc_push(mut p, 0) // skip false
+    wc_push(mut p, 0) // hyperlink None
+    wc_str(mut p, "i") // cell 1 symbol
+    wc_push(mut p, 0) // fg
+    wc_push(mut p, 0) // bg
+    wc_push(mut p, 0) // modifier
+    wc_push(mut p, 0) // skip
+    wc_push(mut p, 0) // hyperlink None
+    wc_push(mut p, 2) // width
+    wc_push(mut p, 1) // height
+    wc_push(mut p, 0) // cursor None
+    wc_push(mut p, 0) // hyperlinks len
+    wc_push(mut p, 0) // graphics len
+    wc_push(mut p, 0) // mouse_reporting
+    wc_push(mut p, 0) // sgr_pixel_mouse
+    wc_push(mut p, 16) // pixel_width
+    wc_push(mut p, 32) // pixel_height
+    // trailing graphics field (after popup) — the decoder stops at popup.
+    wc_push(mut p, 0) // SurfaceGraphicsScene assets len (not decoded)
+    let f: std.bytes.Bytes = framed(p)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    let payload: Vec<u8> = all.slice(4, all.len())
+    let s: Session = new_session()
+    process_message(move payload, mut s)
+    assert s.popup.active
+    assert s.popup.terminal_id == "term_x1"
+    assert s.popup.title == "Herdr Omni"
+    assert s.popup.width == 2
+    assert s.popup.height == 1
+    assert s.popup.cells.len() == 2
+    assert s.popup.cells[0].symbol == "H"
+    assert s.popup.cells[0].fg == 0x02A6A5C8
+    assert s.popup.cells[0].modifier == 1
+    assert s.popup.cells[1].symbol == "i"
+    // popup closed on the next surface: active false + popup_closed flag.
+    let p2: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p2, 13) // ServerMessage::PaneSurface tag
+    wc_str(mut p2, "boot-1")
+    wc_push(mut p2, 1)
+    wc_push(mut p2, 3)
+    wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0)
+    wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0)
+    wc_push(mut p2, 0); wc_push(mut p2, 0)
+    wc_push(mut p2, 0) // popup None
+    let f2: std.bytes.Bytes = framed(p2)
+    let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+    let payload2: Vec<u8> = all2.slice(4, all2.len())
+    process_message(move payload2, mut s)
+    assert !s.popup.active
+    assert s.popup_closed
+    }
+}
+
+test "snapshot JSON parsing extracts the command manifest and focused ids" {
+    provide { std.sys.SystemStdio } {
+        let data: str = "{\"revision\":7,\"focused_workspace_id\":\"w9\",\"focused_tab_id\":\"w9:t1\",\"focused_pane_id\":\"w9:p1Q\",\"commands\":[{\"command_id\":\"cmd_x_0\",\"binding_label\":\"prefix+g\",\"binding_labels\":[\"prefix+g\"],\"action\":\"Shell\",\"description\":\"Open Herdr Omni\"}]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.focused_workspace_id == "w9"
+        assert s.snapshot.focused_pane_id == "w9:p1Q"
+        assert s.snapshot.commands.len() == 1
+        assert s.snapshot.commands[0].command_id == "cmd_x_0"
+        assert s.snapshot.commands[0].binding_label == "prefix+g"
+        assert s.snapshot.commands[0].binding_labels.len() == 1
+        assert s.snapshot.commands[0].action == "Shell"
+        // command_id_for: exact, case-folded, and via binding_labels.
+        assert command_id_for(s.snapshot, "prefix+g") is .Some("cmd_x_0")
+        assert command_id_for(s.snapshot, "PREFIX+G") is .Some("cmd_x_0")
+        assert command_id_for(s.snapshot, "prefix+z") is .None
+        assert command_id_for(s.snapshot, "") is .None
+    }
+}
+
+test "popup input frames encode TextCommit and Key events" {
+    // TextCommit frame: tag 14, terminal_id, vec len 1, event tag 1 + str.
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut events, 1)
+    wc_str(mut events, "p4")
+    let f: std.bytes.Bytes = popup_input_frame("term_x1", events, 1)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    // [u32LE len][payload]; payload starts with tag 14 (0x0e).
+    let n: u64 = all[0].to_u64() | ((all[1].to_u64()) << 8) | ((all[2].to_u64()) << 16) | ((all[3].to_u64()) << 24)
+    assert n == all.len() - 4
+    assert all[4] == 14
+    // A Key frame for Enter (code tag 1) carries the full 10-field event.
+    let ke: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_key_unit(mut ke, 1, 0)
+    let f2: std.bytes.Bytes = popup_input_frame("term_x1", ke, 1)
+    let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+    // decode the payload with the reader instead of indexing blindly:
+    let c: Cur = Cur { b: all2.slice(4, all2.len()), i: 0 }
+    let tag: u64 = cur_int(mut c)
+    assert tag == 14
+    let tid: str = cur_str(mut c)
+    assert tid == "term_x1"
+    let nevents: u64 = cur_int(mut c)
+    assert nevents == 1
+    let ev: u64 = cur_int(mut c)
+    assert ev == 0 // Key
+    let code: u64 = cur_int(mut c)
+    assert code == 1 // Enter
+    let mods: u64 = cur_int(mut c)
+    assert mods == 0
+    let kind: u64 = cur_int(mut c)
+    assert kind == 0 // Press
+    let repeat: u64 = cur_int(mut c)
+    assert repeat == 1
+    assert cur_flag(mut c) == false // shifted_codepoint None
+    assert cur_flag(mut c) == false // generated_text None
+    assert cur_flag(mut c) == false // tracks_release false
+    assert cur_flag(mut c) == false // physical_key_id None
+    assert cur_flag(mut c) == false // windows_record None
+}
+
+test "hello_frame encodes endpoint.hello.v1 with the live surface size" {
+    let f: std.bytes.Bytes = hello_frame(24, 80)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    // frame header: [u32LE len], then the payload.
+    let n: u64 = all[0].to_u64() | ((all[1].to_u64()) << 8) | ((all[2].to_u64()) << 16) | ((all[3].to_u64()) << 24)
+    assert n == all.len() - 4
+    let c: Cur = Cur { b: all.slice(4, all.len()), i: 0 }
+    assert cur_int(mut c) == 20 // ClientMessage::EndpointControl
+    assert cur_str(mut c) == "endpoint.hello.v1"
+    let data: str = cur_str(mut c)
+    // the data JSON declares the surface + the codecs (the exact fields
+    // the server needs to start pushing — probe_endpoint.py's shape).
+    assert data.contains("\"surface_size\":{\"cols\":80,\"rows\":24}")
+    assert data.contains("\"surface_active\":true")
+    assert data.contains("\"snapshot_codecs\":[\"shell.snapshot.v1\"]")
+    assert data.contains("\"input_codecs\":[\"shell.input.semantic.v1\"]")
+}

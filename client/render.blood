@@ -601,6 +601,102 @@ pub fn picker_frame(filter: str, items: Vec<str>, rows: u64, cols: u64) -> str {
     std.text.join(body, "\r\n")
 }
 
+// ---------------------------------------------------------------------------
+// P6g: the omni popup view (DESIGN-p6g-command-bindings.md §3.4).
+//
+// Renders the client-shell popup surface (client.endpoint.PopupState —
+// title + row-major CellData cells) as a rows x cols bordered panel under
+// the same overlay contract as frame()/picker_frame(): the popup view
+// replaces the grid while it is open. Documented divergences:
+//   - herdr FLOATS the popup over the grid (the client shell composites
+//     ClientShellPopupSurface onto the pane surface); venule renders it
+//     full-view (the picker/copy view contract).
+//   - cell colors ride the P6f CellStyle path: herdr's wire CellData
+//     fg/bg/modifier packing is IDENTICAL to client.ansi.CellStyle
+//     (DESIGN §1.4), so a PopupCell maps field-for-field.
+//   - the popup's cursor and graphics fields are not rendered (omni's TUI
+//     paints its own cursor affordances).
+//   - width is venule's codepoint approximation (CJK/emoji misalign until
+//     display-width handling lands — same as every other venule view).
+// ---------------------------------------------------------------------------
+
+pub fn popup_frame(title: str, cells: Vec<client.endpoint.PopupCell>, pw: u64, ph: u64, rows: u64, cols: u64) -> str {
+    if rows == 0 || cols == 0 { return "" }
+    let content_rows = if rows >= 3 { rows - 2 } else { 0 }
+    let inner_w = if cols >= 4 { cols - 2 } else { cols }
+    let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
+    let body: Vec<str> = Vec.new()
+    body.push(border_row("┌", "┐", title, cols))
+    let i: u64 = 0
+    while i < content_rows {
+        let row = ""
+        if cols >= 4 { row.push("│ ") }
+        let chars: Vec<u32> = Vec.new()
+        let styles: Vec<client.ansi.CellStyle> = Vec.new()
+        let hls: Vec<u64> = Vec.new()
+        if i < ph {
+            let base: u64 = i * pw
+            let j: u64 = 0
+            while j < pw {
+                let idx: u64 = base + j
+                if idx >= cells.len() { break }
+                let cell: client.endpoint.PopupCell = cells[idx]
+                let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
+                for cp: u32 in cell.symbol.chars() {
+                    if chars.len() >= content_w { break }
+                    chars.push(cp)
+                    styles.push(style)
+                }
+                j = j + 1
+            }
+        }
+        while chars.len() < content_w {
+            chars.push(32)
+            styles.push(client.ansi.default_style())
+        }
+        row.push(client.ansi.emit_styled_row(chars, styles, hls))
+        if cols >= 4 { row.push("│") }
+        body.push(row)
+        i = i + 1
+    }
+    body.push(border_row("└", "┘", "keys go to omni · popup closes on select/cancel", cols))
+    std.text.join(body, "\r\n")
+}
+
+test "popup frame is a rows x cols panel carrying the popup's cells" {
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    cells.push(client.endpoint.PopupCell { symbol: "H", fg: 0, bg: 0, modifier: 0, skip: false })
+    cells.push(client.endpoint.PopupCell { symbol: "i", fg: 2, bg: 0, modifier: 1, skip: false })
+    let f = popup_frame("Herdr Omni", cells, 2, 1, 6, 40)
+    let lines = f.split("\r\n")
+    assert lines.len() == 6
+    // Border rows are plain: exactly cols codepoints wide.
+    let n0: u64 = 0
+    for _ in lines[0].chars() { n0 = n0 + 1 }
+    let n5: u64 = 0
+    for _ in lines[5].chars() { n5 = n5 + 1 }
+    assert n0 == 40
+    assert n5 == 40
+    assert lines[0].starts_with("┌")
+    assert lines[0].contains("Herdr Omni")
+    assert lines[5].starts_with("└")
+    assert lines[5].contains("keys go to omni")
+    // The first content row carries the popup's cells: "H" plain, "i" styled
+    // (fg 2 = indexed -> 38;5;2, bold -> 1 — the P6f SGR path).
+    let c1 = lines[1]
+    assert c1.starts_with("│")
+    assert c1.ends_with("│")
+    assert c1.contains("H")
+    assert c1.contains("i")
+    assert c1.contains("\x1b[")
+    // An empty popup still yields the exact rows x cols shape.
+    let f2 = popup_frame("t", Vec.new(), 0, 0, 6, 40)
+    assert f2.split("\r\n").len() == 6
+    // Degenerate sizes.
+    assert popup_frame("t", cells, 2, 1, 1, 20) != ""
+    assert popup_frame("t", cells, 2, 1, 0, 20) == ""
+}
+
 test "picker frame is a rows x cols panel with prompt and items" {
     let items: Vec<str> = Vec.new()
     items.push("▸ [1/2] w9:p42 · w9:t1 · bash")

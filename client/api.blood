@@ -637,6 +637,39 @@ priv fn pane_focus(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fai
     check_error(cursor)?
     true
 }
+// P6g: command.invoke {command_id, workspace_id?, tab_id?, pane_id?}
+// (CommandInvokeParams, herdr-src api/schema/commands.rs:4-17) — herdr's
+// client-shell execution path for [[keys.command]] bindings (actions.rs:
+// 244-250 passes the snapshot's focused ids). The server resolves the id
+// against its live EndpointCommandRegistry, focuses the target, and runs the
+// binding (Shell -> `/bin/sh -lc` detached with HERDR_BIN_PATH etc. —
+// DESIGN-p6g §1.2). Returns (ok, error text); command_not_found /
+// command_failed / transport failures become venule notes at the caller.
+// All-or-nothing ids: an empty focused id would trip the parent validation
+// (command_target_mismatch, custom_commands.rs:171-207), so empty ids omit
+// the whole targeting tail (the command runs in the server's active context).
+pub fn command_invoke(command_id: str, workspace_id: str, tab_id: str, pane_id: str) -> (bool, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let id_json = json_escape(command_id)
+    let params = if pane_id.is_empty() || workspace_id.is_empty() || tab_id.is_empty() {
+        "{\"command_id\":\"${id_json}\"}"
+    } else {
+        let ws_json = json_escape(workspace_id)
+        let tab_json = json_escape(tab_id)
+        let pane_json = json_escape(pane_id)
+        "{\"command_id\":\"${id_json}\",\"workspace_id\":\"${ws_json}\",\"tab_id\":\"${tab_json}\",\"pane_id\":\"${pane_json}\"}"
+    }
+    let req = "{\"id\":\"venule-command-invoke\",\"method\":\"command.invoke\",\"params\":${params}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    if cursor.get_field("error")? is .Some(err) {
+        let code: str = err.str_or("code", "?")?
+        let message: str = err.str_or("message", "?")?
+        return (false, "${code}: ${message}")
+    }
+    (true, "")
+}
+
 // A venule scratch label prefix. The live lifecycle tests create focus:false
 // scratch with "venule-" labels; because they run concurrently, one test's
 // `before` snapshot can capture the other's scratch tab, which is then closed.

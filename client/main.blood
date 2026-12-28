@@ -192,6 +192,39 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let picker_active = false
         let picker_filter = ""
         let picker_sel: u64 = 0
+
+        // P6g: the client-shell endpoint connection (herdr-client.sock) —
+        // the command manifest, popup surface and popup input live there
+        // (DESIGN-p6g §1.4/§3.1). Best effort: raw -1 = unavailable; ep_fd
+        // wraps it through from_raw, and command bindings degrade to the
+        // built-in picker (DESIGN-p6g §3.5).
+        let ep_raw: i32 = -1
+        let _ep_err: Option<std.sys.IoError> = try {
+            {
+                let raw_fd: i32 = client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                ep_raw = raw_fd
+                Option.None
+            }
+        } catch {
+            e => Option.Some(e),
+        };
+        let ep_fd: std.os.Fd = std.os.from_raw(ep_raw)
+        defer std.sys.Net.close_quiet(move ep_fd)
+        let ep_session: client.endpoint.Session = client.endpoint.new_session()
+        if ep_raw < 0 {
+            note = "endpoint unavailable — command bindings degrade"
+            note_ticks = 40
+        } else {
+            // Negotiate the codecs + declare the surface: WITHOUT the hello
+            // the server pushes NOTHING to this connection (no snapshot ->
+            // no command_ids -> every command binding falls back; the
+            // probe proved the bare connect stays silent, DESIGN-p6g §3.1).
+            let hello_ok = client.endpoint.send_hello(ep_fd, rows, cols) ?? false
+            if !hello_ok {
+                note = "endpoint hello failed — command bindings degrade"
+                note_ticks = 40
+            }
+        }
         // P6b copy-mode state (DESIGN-p6b-copy-mode.md §3): a scrollback
         // snapshot + the selection being navigated. copy_active gates the
         // copy-mode key router (P6c, herdr parity: overlays and prefix mode
@@ -256,6 +289,27 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     need_clear = true
                 }
             }
+
+            // P6g: drain the client-shell endpoint — snapshot manifest
+            // updates, popup surface updates and close detection
+            // (DESIGN-p6g §3.1/§3.4). IoError (server gone) is swallowed:
+            // the session state simply freezes; command bindings keep
+            // their last known manifest and fall back to the built-in
+            // picker when a command cannot be resolved (DESIGN-p6g §3.5).
+            let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut ep_session)?; Option.None } } catch { e => Option.Some(e) }
+            // The omni selection may have moved the server focus — refresh
+            // the pane snapshot once after the popup closes (DESIGN-p6g §3.4).
+            if ep_session.popup_closed {
+                ep_session.popup_closed = false
+                let rp = client.api.pane_list() ?? Vec.new()
+                if rp.len() > 0 {
+                    panes = rp
+                    workspaces = client.api.workspace_list() ?? Vec.new()
+                    groups = client.sidebar.build_groups(panes, workspaces, machine)
+                    total = panes.len()
+                    if total > 0 && sel >= total { sel = total - 1 }
+                }
+            }
             // Non-blocking key poll; the 33ms timeout doubles as the tick
             // (P6a: ~30Hz redraw so forwarded echoes are instant).
             let n = client.host.HostTerm.term_poll_key(mut key_buf, 33)
@@ -265,14 +319,27 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 for label in labels {
                     // --- P6c: herdr's dispatch order (route_key_press,
                     // src/client/shell/input.rs:610-739; DESIGN-p6c-dispatch.md
-                    // §3). Overlays first (herdr gives overlays precedence over
-                    // modes, input.rs:638-641), then prefix mode, then copy
-                    // mode, then terminal-mode dispatch: (1) direct config
-                    // bindings fire, (2) the prefix key enters prefix mode,
-                    // (3) everything else passes through to the pane (the P6a
-                    // path). Prefix-mode commands and direct-binding actions
-                    // share the single dispatch match at the bottom.
+                    // §3). P6g adds herdr's popup gate at the TOP of that
+                    // order (input.rs:632-634): while an omni popup is open
+                    // EVERY key goes to it — before overlays, modes and the
+                    // terminal dispatch. Then overlays (herdr gives them
+                    // precedence over modes, input.rs:638-641), then prefix
+                    // mode, then copy mode, then terminal-mode dispatch:
+                    // (1) direct config bindings fire, (2) the prefix key
+                    // enters prefix mode, (3) everything else passes through
+                    // to the pane (the P6a path). Prefix-mode commands and
+                    // direct-binding actions share the single dispatch match
+                    // at the bottom.
                     let action: Option<client.keymaps.VenuleAction> = .None
+
+                    // --- P6g popup gate: every key reaches the popup (herdr
+                    // input.rs:632-634). Keys are encoded as client-shell
+                    // PopupInput events (TextCommit/Key) — DESIGN-p6g §3.4. ---
+                    if ep_session.popup.active {
+                        let pok = client.endpoint.popup_send_label(ep_fd, ep_session.popup.terminal_id, label)
+                        if !pok { note = "popup input failed"; note_ticks = 20 }
+                        continue
+                    }
 
                     // --- picker mode (row 12): type-to-filter pane list ---
                     if picker_active {
@@ -803,6 +870,47 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note = ""
                                     note_ticks = 0
                                 }
+                                .Command { command, key } => {
+                                    // P6g: execute the [[keys.command]] binding
+                                    // through herdr's own client-shell path:
+                                    // resolve the command_id from the endpoint
+                                    // snapshot manifest, then command.invoke —
+                                    // the SERVER runs the shell command (with
+                                    // HERDR_BIN_PATH, HERDR_ACTIVE_* ids, the
+                                    // focused pane's cwd) — DESIGN-p6g
+                                    // §1.2/§3.4. The command text itself never
+                                    // runs inside venule. Fallback
+                                    // (DESIGN-p6g §3.5): an omni/picker-ish
+                                    // command that cannot be resolved or fails
+                                    // to invoke falls back to the built-in
+                                    // picker; the built-in picker NEVER fires
+                                    // while the command executes.
+                                    let cid: Option<str> = client.endpoint.command_id_for(ep_session.snapshot, key)
+                                    let fired = false
+                                    match cid {
+                                        .Some(id) => {
+                                            let res = client.api.command_invoke(id, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.focused_tab_id, ep_session.snapshot.focused_pane_id) ?? (false, "")
+                                            if res.0 {
+                                                note = "command invoked (${key})"
+                                                fired = true
+                                            } else {
+                                                note = "command.invoke failed: ${res.1}"
+                                            }
+                                            note_ticks = 30
+                                        }
+                                        .None => {
+                                            note = "no command_id for ${key} (endpoint manifest)"
+                                            note_ticks = 30
+                                        }
+                                    }
+                                    if !fired && (command.contains("omni") || command.contains("picker")) {
+                                        picker_active = true
+                                        picker_filter = ""
+                                        picker_sel = 0
+                                        note = "command unresolved — built-in picker"
+                                        note_ticks = 30
+                                    }
+                                }
                                 .NewTab => {
                                     let ids = client.api.tab_create("venule", false) ?? ("", "")
                                     if ids.0.is_empty() {
@@ -1060,11 +1168,19 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 client.host.write("\x1b[2J")
                 need_clear = false
             }
+            // P6g: while an omni popup is open its surface replaces the
+            // grid/sidebar (DESIGN-p6g §3.4 — herdr FLOATS the popup over
+            // the grid; venule renders it full-view, documented divergence).
             // P6b copy-mode view replaces the grid/sidebar while active (like
             // the picker); its status chrome lives inside the frame. Otherwise
             // the picker view (row 12); otherwise the status hint: rename
             // prompt (while typing) > prefix indicator > transient notes.
-            if copy_active {
+            if ep_session.popup.active {
+                let pout = ""
+                pout.push("\x1b[H")
+                pout.push(client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols))
+                let _: i64 = client.host.write(pout)
+            } else if copy_active {
                 let cinput = client.render.CopyFrameInput {
                     pane_id: panes[sel].pane_id.clone(),
                     lines: copy_lines.clone(),

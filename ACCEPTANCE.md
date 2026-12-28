@@ -31,10 +31,13 @@ closed, and verified gone (`pane.list` counts match before/after).
 
 ## P2 evidence (rows 1–5) — proven 2026-12-27
 
-Staged PTY harness run against the LIVE herdr server (0.9.5), python
-`pty.fork` pattern: keys fed after render starts, alarm-guarded, resize via
-TIOCSWINSZ + SIGWINCH. The client is read-only (pane.list + pane.read), so
-the preservation rule is verified by before/after inventory.
+Staged PTY harness run against the LIVE herdr server (0.9.5): keys fed
+after render starts, alarm-guarded, resize via TIOCSWINSZ + SIGWINCH. The
+capture ran on the Python `pty.fork`-pattern tool; its Blood port
+(`harness/pty_harness.blood` + `harness/pty_shim.c`) is parity-proven on
+the same streams — `evidence/harness-parity/`. The client is read-only
+(pane.list + pane.read), so the preservation rule is verified by
+before/after inventory.
 
 - `evidence/attach-session.log` — timestamped harness log: grid render,
   navigation keys (n/n/p), resize 80x24→110x34, quit `q`, child exit 0.
@@ -53,12 +56,14 @@ the preservation rule is verified by before/after inventory.
 Reproduce:
 
 ```
+# harness binaries are tracked; rebuild after harness changes:
+#   cd harness && ~/.blood/bin/blood build && ~/.blood/bin/blood build harness.render_capture -o render_capture
 cd client && ~/.blood/bin/blood build
-python3 ../harness/pty_harness.py --timeout 12 \
+../harness/pty_harness --timeout 12 \
   --log ../evidence/attach-session.log --raw ../evidence/attach-session.raw \
   --at 1.8:key:n --at 2.6:key:n --at 3.4:key:p --at 4.4:resize:110x34 --at 5.4:key:q \
   -- ./client
-python3 ../harness/render_capture.py --raw ../evidence/attach-session.raw \
+../harness/render_capture --raw ../evidence/attach-session.raw \
   --rows 40 --cols 120 --out ../evidence/frames --prefix attach
 ```
 ## P3a evidence (rows 6–8) — proven 2026-12-27
@@ -128,7 +133,7 @@ Reproduce:
 
 ```
 cd client && ~/.blood/bin/blood test           # 18/18
-python3 ../harness/pty_harness.py --rows 30 --cols 100 --timeout 22 \
+../harness/pty_harness --rows 30 --cols 100 --timeout 22 \
   --log ../evidence/keymap-session.log --raw ../evidence/keymap-session.raw \
   --at 1.6:key:$'\x02' --at 2.4:key:n --at 3.2:key:$'\x02' --at 4.0:key:p \
   --at 4.8:key:$'\x02' --at 5.6:key:b --at 6.4:key:n --at 7.2:key:$'\x02' \
@@ -136,7 +141,7 @@ python3 ../harness/pty_harness.py --rows 30 --cols 100 --timeout 22 \
   --at 11.2:key:$'\x1b' --at 12.0:key:$'\x02' --at 12.8:key:c \
   --at 14.0:key:$'\x02' --at 14.8:key:9 --at 15.6:key:$'\x02' --at 16.4:key:X \
   --at 17.6:key:q -- ./client
-python3 ../harness/render_capture.py --raw ../evidence/keymap-session.raw \
+../harness/render_capture --raw ../evidence/keymap-session.raw \
   --rows 30 --cols 100 --out ../evidence/frames --prefix keymap
 ```
 
@@ -200,7 +205,7 @@ Reproduce:
 
 ```
 herdr tab create --label venule-rename-probe   # focus:false by default
-cd client && python3 ../harness/pty_harness.py --rows 30 --cols 100 --timeout 12 \
+cd client && ../harness/pty_harness --rows 30 --cols 100 --timeout 12 \
   --log ../evidence/rename-session.log --raw ../evidence/rename-session.raw \
   --at 1.5:key:$'\x02' --at 2.3:key:T --at 3.1:key:venule-tui-renamed \
   --at 4.1:key:$'\r' --at 5.5:key:q -- ./client <scratch-pane-id>
@@ -238,11 +243,11 @@ Reproduce:
 
 ```
 cd client && ~/.blood/bin/blood test           # 21/21
-python3 ../harness/pty_harness.py --rows 30 --cols 100 --timeout 12 \
+../harness/pty_harness --rows 30 --cols 100 --timeout 12 \
   --log ../evidence/picker-session.log --raw ../evidence/picker-session.raw \
   --at 1.5:key:$'\x02' --at 2.3:key:g --at 3.1:key:p4 --at 3.9:key:$'\x1b[B' \
   --at 4.7:key:$'\r' --at 6.0:key:q -- ./client
-python3 ../harness/render_capture.py --raw ../evidence/picker-session.raw \
+../harness/render_capture --raw ../evidence/picker-session.raw \
   --rows 30 --cols 100 --out ../evidence/frames --prefix picker
 ```
 
@@ -283,7 +288,7 @@ Reproduce:
 ```
 cd client && ~/.blood/bin/blood test           # 23/23 (incl. the P4
                                                 # integration smoke tests)
-cd .. && python3 harness/pty_harness.py --rows 30 --cols 100 --timeout 30 \
+cd .. && harness/pty_harness --rows 30 --cols 100 --timeout 30 \
   --log evidence/integration/integration-session.log \
   --raw evidence/integration/integration-session.raw \
   --at 1.2:key:n --at 2.0:key:n --at 2.8:key:p --at 3.6:key:s --at 4.4:key:n --at 5.2:key:s \
@@ -294,7 +299,7 @@ cd .. && python3 harness/pty_harness.py --rows 30 --cols 100 --timeout 30 \
   --at 15.2:key:$'\x02' --at 16.0:key:X \
   --at 17.2:key:$'\x02' --at 18.0:key:g --at 18.8:key:p4 --at 20.0:key:$'\x1b[B' --at 21.2:key:$'\r' \
   --at 22.6:key:q -- ./client/client
-python3 harness/render_capture.py --raw evidence/integration/integration-session.raw \
+harness/render_capture --raw evidence/integration/integration-session.raw \
   --rows 40 --cols 120 --out evidence/integration/frames --prefix integration
 ```
 
@@ -314,7 +319,8 @@ python3 harness/render_capture.py --raw evidence/integration/integration-session
   final build in both modes (bare + `--sidebar`), each exit 0 —
   `evidence/acceptance/`. Lucas's own on-screen confirmation remains
   available as follow-up; it does not block the tag.
-  → tag `v0.1.0` (applied on the acceptance commit).
+  → tag `v2026.0.0-beta` (applied on the acceptance commit; renamed from
+  `v0.1.0` on 2026-12-28).
 
 ## Toolchain-upgrade rule
 

@@ -5,7 +5,7 @@ A Blood rewrite of the Herdr terminal client — same wire contract, same TUI, s
 ![Blood 0.0.25](https://img.shields.io/badge/blood-0.0.25-cba6f7)
 ![herdr 0.9.5](https://img.shields.io/badge/herdr-0.9.5-89b4fa)
 
-**Status: all 12 parity rows proven against the live herdr server (2026-12-27).** Phase 0 probes green; P2 client runtime proven (rows 1–5: attach, pane grid, raw mode + quit, resize, navigation — `evidence/`); P3a agent sidebar proven (rows 6–8 — `evidence/sidebar-evidence.md`); P3b proven (rows 9–12: Ctrl+B key tables + config.toml parity, tab rename, omni-style picker). P4 integration proof: ONE end-to-end harness session exercised the full feature surface against the live server and the preservation audit re-verified every evidence pair — `evidence/integration/`. Test suite 23/23 green, `blood lint` clean. **Pending: Lucas's visual acceptance (the final gate) → tag `v0.1.0`.**
+**Status: all 12 parity rows proven against the live herdr server (2026-12-27).** Phase 0 probes green; P2 client runtime proven (rows 1–5: attach, pane grid, raw mode + quit, resize, navigation — `evidence/`); P3a agent sidebar proven (rows 6–8 — `evidence/sidebar-evidence.md`); P3b proven (rows 9–12: Ctrl+B key tables + config.toml parity, tab rename, omni-style picker). P4 integration proof: ONE end-to-end harness session exercised the full feature surface against the live server and the preservation audit re-verified every evidence pair — `evidence/integration/`. Test suite 23/23 green, `blood lint` clean. **Tag: `v2026.0.0-beta` (applied on the acceptance commit; the visual-acceptance gate closed via delegation — ACCEPTANCE.md; Lucas's own on-screen confirmation remains available as follow-up).**
 
 venule replaces only the herdr **client (TUI)**. The herdr server stays Rust, pinned at 0.9.5 plus the local agent-sidebar patch. The client is written in Blood (pre-alpha language, toolchain pinned at 0.0.25) and runs on macOS arm64 today.
 
@@ -30,7 +30,13 @@ cd client && ~/.blood/bin/blood build && ~/.blood/bin/blood test   # 23/23
 ./client --sidebar    # machine-grouped agent sidebar; s toggles sidebar/grid
 # Ctrl+B prefix (live config): n/p next/prev tab, c/X create/close tab,
 # Shift+T rename tab, g omni picker (type-to-filter, enter selects),
-# b sidebar toggle, r reload config. Integration proof: evidence/integration/.
+# b sidebar toggle, r reload config. Integration proof: evidence/integration/
+
+# Harness tools (Blood ports of the retired Python tools — parity-proven,
+# evidence/harness-parity/). Binaries are tracked; rebuild after changes:
+cd harness && ~/.blood/bin/blood build && ~/.blood/bin/blood build harness.render_capture -o render_capture
+./pty_harness --rows 30 --cols 100 --timeout 12 --at 1.5:key:n --at 2.5:key:q -- ../client/client   # staged PTY run
+./render_capture --raw ../evidence/attach-session.raw --rows 40 --cols 120 --out /tmp/frames --prefix attach   # replay raw -> frames
 
 ## References
 

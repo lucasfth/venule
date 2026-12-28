@@ -27,7 +27,7 @@ namespace client.sidebar
 // Lucas's P4 acceptance gate (documented in the evidence note).
 //
 // Status colors follow the README (working blue, blocked/input amber,
-// done green, idle/unknown/stale muted) as ANSI SGR. render_capture.py
+// done green, idle/unknown/stale muted) as ANSI SGR. render_capture
 // ignores SGR sequences, so evidence frames stay plain text.
 // ---------------------------------------------------------------------------
 
@@ -170,7 +170,7 @@ fn cp_len(s: str) -> u64 {
 }
 
 // Visible text with SGR sequences removed (test helper: SGR is zero-width
-// in terminals and ignored by harness/render_capture.py).
+// in terminals and ignored by harness/render_capture).
 priv fn visible(s: str) -> str {
     let out = ""
     let esc = false

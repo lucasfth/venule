@@ -87,8 +87,9 @@ reuses `build_groups` unchanged.
   startup (same semantics as the P2 grid); no polling of pane.list.
 - **Status colors:** README colors emitted as ANSI SGR (working blue,
   blocked/input amber+bold title, done green, idle/unknown/stale muted,
-  unknown/stale dimmed). harness/render_capture.py ignores SGR sequences,
-  so evidence frames stay plain text; real terminals show the colors.
+  unknown/stale dimmed). The render_capture tool (Python original and its
+  Blood port alike) ignores SGR sequences, so evidence frames stay plain
+  text; real terminals show the colors.
 
 ## Fixture tests (label/icon mapping evidence)
 
@@ -116,11 +117,11 @@ parameters mirror client.patch's title chain) and `bool_param_flag`
 
 ```
 cd client && ~/.blood/bin/blood check && ~/.blood/bin/blood test && ~/.blood/bin/blood build
-python3 ../harness/pty_harness.py --rows 30 --cols 100 --timeout 15 \
+../harness/pty_harness --rows 30 --cols 100 --timeout 15 \
   --log ../evidence/sidebar-session.log --raw ../evidence/sidebar-session.raw \
   --at 1.5:key:n --at 2.5:key:n --at 3.5:key:p --at 4.5:key:s --at 5.5:key:s --at 7.0:key:q \
   -- ./client --sidebar
-python3 ../harness/render_capture.py --raw ../evidence/sidebar-session.raw \
+../harness/render_capture --raw ../evidence/sidebar-session.raw \
   --rows 40 --cols 120 --out ../evidence/frames --prefix sidebar
 ```
 
@@ -128,9 +129,8 @@ Icon codepoint check on a frame (expects U+EDEA on agent rows, U+F120 on
 shell rows):
 
 ```
-python3 -c "
-import io
-l = io.open('../evidence/frames/sidebar-01-100x30.txt', encoding='utf-8').read()
-print('raven U+EDEA:', l.count(chr(0xEDEA)), ' terminal U+F120:', l.count(chr(0xF120)))
-"
+# Byte-pattern counts (UTF-8): U+EDEA = ee b7 aa, U+F120 = ef 84 a0.
+# Verified equal to the Python count() check at the port (3 and 5).
+LC_ALL=C grep -o $'\xee\xb7\xaa' ../evidence/frames/sidebar-01-100x30.txt | wc -l   # raven U+EDEA
+LC_ALL=C grep -o $'\xef\x84\xa0' ../evidence/frames/sidebar-01-100x30.txt | wc -l   # terminal U+F120
 ```

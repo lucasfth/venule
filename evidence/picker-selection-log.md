@@ -1,7 +1,8 @@
 # Row 12 — scripted picker selection log (2026-12-27)
 
-Scripted run (staged PTY, `harness/pty_harness.py`, 100x30, `./client`,
-exit 0). Raw session: `evidence/picker-session.raw` / `.log`; distinct
+Scripted run (staged PTY, `harness/pty_harness.py` — the Python tool at
+capture time; the Blood port `harness/pty_harness.blood` is parity-proven,
+`evidence/harness-parity/` — 100x30, `./client`, exit 0). Raw session: `evidence/picker-session.raw` / `.log`; distinct
 frames: `evidence/frames/picker-01..07`. The omni binding is the LIVE
 config's `[[keys.command]]` (`prefix+g` → herdr-omni picker command),
 which `client/keymaps.blood` maps to the internal Picker action

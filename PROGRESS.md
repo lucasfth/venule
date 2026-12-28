@@ -47,10 +47,16 @@ New Blood 0.0.25 gaps found and worked around:
   the column), so each line started at the previous line's end column; join
   frame rows with CRLF (verified with a minimal xterm-model emulator).
 
-Tooling: `harness/pty_harness.py` (staged PTY run: feed keys after render,
-alarm guard, TIOCSWINSZ+SIGWINCH resize, `--raw` capture) and
-`harness/render_capture.py` (replay raw PTY bytes into cell grids, emit
-distinct frames + manifest for readable evidence).
+Tooling (P5 — ported to Blood; the Python originals were deleted after a
+byte-identical parity proof, `evidence/harness-parity/`):
+`harness/pty_harness.blood` + `harness/ptyrun.blood` + `harness/pty_shim.c`
+(staged PTY run: feed keys after render, alarm guard, TIOCSWINSZ+SIGWINCH
+resize, `--raw` capture; the C shim covers the forkpty/poll/TIOCSWINSZ
+stdlib gaps per the host_term.c pattern) and `harness/render_capture.blood`
++ `harness/vt.blood` (replay raw PTY bytes into cell grids, emit distinct
+frames + manifest for readable evidence). Shared CPython-parity helpers
+(repr escaping, timestamps, the argparse option model) live in
+`harness/pyargs.blood`.
 
 ## P3a status — agent sidebar implemented and proven, 2026-12-27
 
@@ -253,10 +259,11 @@ Tag readiness: clean rebuild from scratch (built binaries removed,
 `blood build`), exit-0 smoke re-run, no secrets and no `.refs/`
 leakage in tracked files (`.refs/` gitignored; verified via
 `git ls-files`). Gate: Lucas's visual acceptance of the running TUI.
-Tag command (NOT run — supervisor tags after Lucas's confirmation):
+Tag (applied on the acceptance commit; renamed from `v0.1.0` to
+`v2026.0.0-beta` on 2026-12-28):
 
 ```
-git tag -a v0.1.0 -m "venule v0.1.0 — Blood herdr client parity (all 12 acceptance rows proven against the live server)"
+git tag -a v2026.0.0-beta -m "venule v2026.0.0-beta — Blood herdr client parity (all 12 acceptance rows proven against the live server)"
 ```
 
 ## Toolchain

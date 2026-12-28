@@ -188,6 +188,7 @@ pub struct ManifestEntry {
 // feed the tiled desktop's tab bar (DESIGN-p7 — herdr renders the tab bar
 // client-side from the same snapshot, tabs.rs/render_tab_bar).
 pub struct Snapshot {
+    pub boot_id: str // P6i/UG18: the server boot id — the surface-lease request carries it
     pub focused_workspace_id: str
     pub focused_tab_id: str
     pub focused_pane_id: str
@@ -328,6 +329,7 @@ pub struct Session {
 
 pub fn empty_snapshot() -> Snapshot {
     Snapshot {
+        boot_id: "",
         focused_workspace_id: "",
         focused_tab_id: "",
         focused_pane_id: "",
@@ -443,6 +445,38 @@ pub fn send_resize(ep_fd: std.os.Fd, cols: u64, rows: u64) -> bool needs { std.s
     true
 }
 
+// P6i/UG18: the SURFACE LEASE — ClientShellEndpointRequest { boot_id,
+// request } (tag 15, wire.rs:592) carrying a client_shell.surface.set
+// request (the herdr API method name, api/schema.rs:74-75). The real herdr
+// client sends this from its activation subsystem
+// (client/endpoint/activation/protocol.rs surface_interest_request); the
+// server's claim path (set_client_shell_surface_active ->
+// claim_shell_tab_geometry, surface_interest.rs:75-90) runs ONLY from that
+// request — the hello's surface_active flag merely sets the connection
+// flag (headless.rs ClientShellConnected). Without the lease, venule's
+// ClientShellResize never reflows the pane PTYs while another client shell
+// owns the tab (grounding: client.controller_probe — the scratch pane's
+// viewport_rows stays 65 through hello+resize, 65->22 after the lease,
+// 22->20 after the next resize). The request JSON shape follows the
+// wire.rs client_shell_endpoint_messages_roundtrip test verbatim.
+pub fn surface_set_request_frame(boot_id: str, active: bool) -> std.bytes.Bytes {
+    let act = if active { "true" } else { "false" }
+    let req: str = "{\"id\":\"venule-surface-set\",\"method\":\"client_shell.surface.set\",\"params\":{\"active\":${act}}}"
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 15) // ClientMessage::ClientShellEndpointRequest
+    wc_str(mut body, boot_id)
+    wc_str(mut body, req)
+    framed(body)
+}
+
+// Send the lease (or release). IoError (server gone) propagates; main
+// swallows (the session freezes exactly like every other endpoint failure,
+// P6g §3.5).
+pub fn send_surface_set(ep_fd: std.os.Fd, boot_id: str, active: bool) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, surface_set_request_frame(boot_id, active))?
+    true
+}
+
 // --- snapshot JSON parsing ---------------------------------------------------
 
 priv fn collect_labels(e: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
@@ -543,6 +577,7 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         .None => { }
     }
     s.snapshot = Snapshot {
+        boot_id: cur0.str_or("boot_id", "")?,
         focused_workspace_id: cur0.str_or("focused_workspace_id", "")?,
         focused_tab_id: cur0.str_or("focused_tab_id", "")?,
         focused_pane_id: cur0.str_or("focused_pane_id", "")?,
@@ -1335,4 +1370,51 @@ test "hello_frame encodes endpoint.hello.v1 with the live surface size" {
     assert data.contains("\"surface_active\":true")
     assert data.contains("\"snapshot_codecs\":[\"shell.snapshot.v1\"]")
     assert data.contains("\"input_codecs\":[\"shell.input.semantic.v1\"]")
+}
+
+test "surface_set_request_frame encodes the ClientShellEndpointRequest lease" {
+    provide { std.sys.SystemStdio } {
+        // P6i/UG18: tag 15 (ClientShellEndpointRequest, wire.rs:592) +
+        // boot_id + the request JSON — the herdr API method name and the
+        // {"active":bool} params verbatim (api/schema.rs:74-75; the
+        // wire.rs client_shell_endpoint_messages_roundtrip test shape).
+        let f: std.bytes.Bytes = surface_set_request_frame("boot-9", true)
+        let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+        let n: u64 = all[0].to_u64() | ((all[1].to_u64()) << 8) | ((all[2].to_u64()) << 16) | ((all[3].to_u64()) << 24)
+        assert n == all.len() - 4
+        let c: Cur = Cur { b: all.slice(4, all.len()), i: 0 }
+        assert cur_int(mut c) == 15 // ClientMessage::ClientShellEndpointRequest
+        assert cur_str(mut c) == "boot-9"
+        let req: str = cur_str(mut c)
+        assert req.contains("\"method\":\"client_shell.surface.set\"")
+        assert req.contains("\"active\":true}")
+        // The release form flips the flag.
+        let f2: std.bytes.Bytes = surface_set_request_frame("boot-9", false)
+        let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+        let c2: Cur = Cur { b: all2.slice(4, all2.len()), i: 0 }
+        assert cur_int(mut c2) == 15
+        assert cur_str(mut c2) == "boot-9"
+        let req2: str = cur_str(mut c2)
+        assert req2.contains("\"active\":false}")
+    }
+}
+
+test "snapshot parsing extracts the boot id for the surface lease" {
+    provide { std.sys.SystemStdio } {
+        // The live snapshot carries boot_id first (tokens_probe evidence);
+        // the lease request must carry exactly that id (stale_boot guard,
+        // endpoint_requests.rs).
+        let data: str = "{\"boot_id\":\"1672-1794303866384237000\",\"revision\":1,\"focused_workspace_id\":\"w9\",\"focused_tab_id\":\"w9:t1\",\"focused_pane_id\":\"w9:p1Q\",\"commands\":[]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.boot_id == "1672-1794303866384237000"
+        // A snapshot without boot_id degrades to the empty sentinel (the
+        // lease path then waits for the next push).
+        let s2: Session = new_session()
+        let data2: str = "{\"revision\":1,\"focused_workspace_id\":\"w9\",\"commands\":[]}"
+        let r2: Option<std.json.Bad> = try { { parse_snapshot(data2, mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        assert s2.snapshot.boot_id.is_empty()
+    }
 }

@@ -265,6 +265,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // split dividers to grab (herdr mouse.rs:2205-2218).
         let ep_tiled = false
         let last_sync_focus = ""
+        // P6i/UG18: the surface-lease boot id (the client_shell.surface.set
+        // request carries it; re-sent when the server restarts and reports
+        // a new boot id). Empty = no lease sent yet.
+        let lease_boot = ""
         let mouse_split_drag = false
         let mouse_split_idx: u64 = 0
         let mouse_split_grab: u64 = 0
@@ -385,6 +389,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // their last known manifest and fall back to the built-in
             // picker when a command cannot be resolved (DESIGN-p6g §3.5).
             let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut ep_session)?; Option.None } } catch { e => Option.Some(e) }
+            // P6i/UG18: the SURFACE LEASE — the real herdr client sends
+            // client_shell.surface.set{active:true} from its activation
+            // subsystem (endpoint/activation/protocol.rs); the server's
+            // geometry-claim path (set_client_shell_surface_active ->
+            // claim_shell_tab_geometry) runs ONLY from that request, never
+            // from the hello's surface_active flag. Without it, venule's
+            // ClientShellResize never reflows the pane PTYs while another
+            // client shell owns the tab (controller_probe grounding). Sent
+            // once per boot id; the claim itself is server-gated (a
+            // focused other viewer keeps ownership — herdr semantics).
+            if ep_raw >= 0 && !ep_session.snapshot.boot_id.is_empty() && ep_session.snapshot.boot_id != lease_boot {
+                lease_boot = ep_session.snapshot.boot_id.clone()
+                let _: Option<std.sys.IoError> = try { { client.endpoint.send_surface_set(ep_fd, lease_boot, true)?; Option.None } } catch { e => Option.Some(e) }
+            }
             // The omni selection may have moved the server focus — refresh
             // the pane snapshot once after the popup closes (DESIGN-p6g §3.4).
             if ep_session.popup_closed {

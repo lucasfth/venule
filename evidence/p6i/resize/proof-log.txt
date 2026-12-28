@@ -1,0 +1,53 @@
+=== P6i UG18 RESIZE-REFLOW PROOF (surface lease + ClientShellResize) ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+host grid: starts 100x30 (winsize race — 80x24 possible), staged resize to 120x34
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p42 server_pid=1672
+  ok   — baseline pane count 8
+  ok   — baseline focus captured
+
+--- scratch tab ---
+  scratch tab=w9:tGN pane=w9:pMG
+  ok   — scratch tab created
+
+--- PTY proof run (harness/pty_harness, backgrounded) ---
+  QUERY #1 (pre-resize): viewport_rows=23 rect=80x23
+  QUERY #2 (post-resize): viewport_rows=33 rect=120x33
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit cleanly via prefix+d)
+[  5.001] key 'stty size'
+[  5.201] key '\r'
+[  6.501] resize 120x34 + SIGWINCH
+[  9.001] key 'stty size'
+[  9.201] key '\r'
+[ 10.001] sigwinch
+[ 11.501] key '\x02d'
+
+--- server-side geometry differential ---
+  ok   — both mid-run queries read a viewport_rows
+  ok   — post-resize viewport_rows == 33 (the declared surface) — got 33
+  ok   — post-resize rect width == 120 — got 120
+  ok   — DIFFERENTIAL: pre-resize (23) != post-resize (33) — the reflow changed the pane PTY
+  ok   — pre-resize geometry is venule's (not the other client's 65) — the lease claim applied
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 10
+  ok   — at least 3 distinct frames replayed
+
+--- frame content checks ---
+  ok   — client rendered at the resized grid 120x34 (4 frames)
+  stty dimension lines in frames: 23 79 |33 119 
+  soft-ok   — post-resize stty size present in a frame (33 rows) — client-side agreement
+  ok   — tiled tab bar survives (P7) (8 hits)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p42 server_pid=1672 scratch-label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p42 -> w9:p42)
+  ok   — server never restarted (pid 1672 -> 1672)
+  ok   — zero scratch leaks (no venule-p6i-resize label)
+
+soft checks missed: 0 (informational — the server-side differential is the proof)
+RESULT: PASS — UG18 resize reflow proven: the surface lease claims the tab geometry and the staged resize reflows the pane PTY (server-side viewport_rows differential 23 -> 33 == 33, rect 120x33); preservation holds.

@@ -1,0 +1,115 @@
+namespace client.controller_probe
+
+// ---------------------------------------------------------------------------
+// client.controller_probe — P6i UG18 grounding: the server's tab-geometry
+// CONTROLLER semantics (client_views.rs resize_shell_tab_if_controller).
+//
+// The live server has a second client shell connected (Lucas's persistent
+// herdr TUI, pid 25951 on ttys000, 196x65) — it may own the tab geometry,
+// in which case a venule ClientShellResize would not reflow the pane PTYs.
+// This probe answers, against the live server:
+//   1. does a newly connected endpoint client (hello surface_active) CLAIM
+//      the focused tab's geometry when it creates/focuses a scratch tab?
+//      (signal: the scratch pane's viewport_rows vs the declared surface)
+//   2. does its ClientShellResize then reflow the pane (viewport change)?
+//
+// Scratch-only: a focus:true scratch tab, closed at the end; the pre-run
+// focus is restored. Read-only elsewhere.
+// Usage: blood run client.controller_probe
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        // 0. the pre-run focus + a scratch tab (focus:true).
+        let pl = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        for i in 0..pl.len() {
+            if pl[i].focused { focus_before = pl[i].pane_id.clone() }
+        }
+        let ids = client.api.tab_create("venule-ctrl-probe", true) ?? ("", "")
+        let tab_id = ids.0
+        let pane_id = ids.1
+        std.sys.Stdio.eprintln("PROBE focus_before=${focus_before} scratch=${tab_id}/${pane_id}")
+        if tab_id.is_empty() { return 2 }
+        let si0 = client.api.pane_get_scroll(pane_id) ?? client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+        std.sys.Stdio.eprintln("PROBE scratch PTY before connect: found=${si0.found} viewport_rows=${si0.viewport}")
+
+        // 1. connect an endpoint client and declare a small surface.
+        let raw: i32 = -1
+        let _conn_err: Option<std.sys.IoError> = try {
+            {
+                let fd: i32 = client.endpoint.connect_raw(client.endpoint.client_socket_path())?
+                raw = fd
+                Option.None
+            }
+        } catch { e => Option.Some(e) }
+        if raw < 0 {
+            std.sys.Stdio.eprintln("PROBE connect failed")
+            client.api.tab_close(tab_id) ?? false
+            return 2
+        }
+        let ep_fd: std.os.Fd = std.os.from_raw(raw)
+        let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100) ?? false
+        std.sys.Stdio.eprintln("PROBE hello(100x22)=${hello_ok}")
+        let session: client.endpoint.Session = client.endpoint.new_session()
+        let timer = std.time.Timer.start()
+        loop {
+            let now_ns = timer.elapsed_ns()
+            if now_ns > 1_500_000_000 { break }
+            let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+        }
+        std.sys.Stdio.eprintln("PROBE after drain: surface.has=${session.surface.has} ${session.surface.width}x${session.surface.height} focused_pane=${session.snapshot.focused_pane_id}")
+        let si1 = client.api.pane_get_scroll(pane_id) ?? client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+        std.sys.Stdio.eprintln("PROBE scratch PTY after connect (hello 100x22): found=${si1.found} viewport_rows=${si1.viewport}")
+
+        // 1b. the SURFACE LEASE: the real herdr client sends
+        // ClientShellEndpointRequest{boot_id, request:"{...client_shell.surface.set...}"}
+        // (activation/protocol.rs surface_interest_request) — the server's
+        // set_client_shell_surface_active claim path runs ONLY from that
+        // request, not from the hello's surface_active flag (headless.rs sets
+        // the flag directly at connect). Test whether the lease makes this
+        // client the tab's geometry controller.
+        let boot = session.surface.boot_id.clone()
+        std.sys.Stdio.eprintln("PROBE boot_id=${boot}")
+        let req_body: std.bytes.Bytes = std.bytes.Bytes.new()
+        client.endpoint.wc_push(mut req_body, 15) // ClientMessage::ClientShellEndpointRequest
+        client.endpoint.wc_str(mut req_body, boot)
+        client.endpoint.wc_str(mut req_body, "{\"id\":\"venule-ctrl-probe-surface-set\",\"method\":\"client_shell.surface.set\",\"params\":{\"active\":true}}")
+        let req_frame = client.endpoint.framed(req_body)
+        let send_err: Option<std.sys.IoError> = try { { std.sys.Net.send(ep_fd, req_frame.view_of())?; Option.None } } catch { e => Option.Some(e) }
+        std.sys.Stdio.eprintln("PROBE surface-set sent: ${send_err.is_none()}")
+        let timer1b = std.time.Timer.start()
+        loop {
+            let now_ns = timer1b.elapsed_ns()
+            if now_ns > 1_000_000_000 { break }
+            let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+        }
+        let si1b = client.api.pane_get_scroll(pane_id) ?? client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+        std.sys.Stdio.eprintln("PROBE scratch PTY after surface-set lease (hello 100x22): found=${si1b.found} viewport_rows=${si1b.viewport}")
+
+        // 2. resize the declared surface (ClientShellResize 90x20).
+        let rz_ok = client.endpoint.send_resize(ep_fd, 90, 20) ?? false
+        std.sys.Stdio.eprintln("PROBE send_resize(90x20)=${rz_ok}")
+        let timer2 = std.time.Timer.start()
+        loop {
+            let now_ns = timer2.elapsed_ns()
+            if now_ns > 1_500_000_000 { break }
+            let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+        }
+        std.sys.Stdio.eprintln("PROBE after resize drain: surface=${session.surface.width}x${session.surface.height}")
+        let si2 = client.api.pane_get_scroll(pane_id) ?? client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+        std.sys.Stdio.eprintln("PROBE scratch PTY after resize (90x20): found=${si2.found} viewport_rows=${si2.viewport}")
+
+        // 3. cleanup: restore focus, close the scratch tab, drop the connection.
+        std.sys.Net.close_quiet(move ep_fd)
+        if !focus_before.is_empty() {
+            let fok = client.api.pane_focus(focus_before) ?? false
+            std.sys.Stdio.eprintln("PROBE focus restored=${fok} -> ${focus_before}")
+        }
+        let closed = client.api.tab_close(tab_id) ?? false
+        std.sys.Stdio.eprintln("PROBE scratch closed=${closed}")
+        let pl2 = client.api.pane_list() ?? Vec.new()
+        std.sys.Stdio.eprintln("PROBE panes after cleanup=${pl2.len()}")
+        return 0
+    }
+}

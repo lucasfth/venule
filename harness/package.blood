@@ -1,0 +1,8 @@
+Package {
+    name: "harness"
+    entry: "harness.pty_harness"
+    ffi: Ffi {
+        symbols: ["venule_harness_*"]
+        common: Link { c_sources: ["pty_shim.c"] }
+    }
+}

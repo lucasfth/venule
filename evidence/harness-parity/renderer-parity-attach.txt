@@ -1,0 +1,26 @@
+# renderer parity — evidence/attach stream
+# date: 2026-12-28T08:54:03Z
+
+commands:
+  cd harness
+  python3 render_capture.py --raw ../evidence/attach-session.raw --out /tmp/venule-parity/py-attach
+  ~/.blood/bin/blood run harness.render_capture -- --raw ../evidence/attach-session.raw --out /tmp/venule-parity/blood-attach
+  diff -r /tmp/venule-parity/py-attach /tmp/venule-parity/blood-attach
+
+diff -r exit: 0 (no output above = byte-identical)
+
+sha256 — python side:
+573c925492a47fc708b7276016df10d1384f1ace6329c387b5a7881d61da85a2  frame-01-80x24.txt
+b4b83beae2ff5a72d96669825d7b65032a8543e3fa469431e7e5382fa6ab9f80  frame-02-80x24.txt
+d834d6ca124ff6da7c29cfe68caf89f382055344f7a7bf9341351362bf071837  frame-03-80x24.txt
+b4b83beae2ff5a72d96669825d7b65032a8543e3fa469431e7e5382fa6ab9f80  frame-04-80x24.txt
+87684d1b9d97f50bb2543dfe3f0d43bee2b20cd782d068898cccbbc24a319f84  frame-05-110x34.txt
+aa611cddb060c5316c404f51f4ca0ea32e2d6c07d5a017796f34b3c11ee9ce6b  manifest.txt
+
+sha256 — blood side:
+573c925492a47fc708b7276016df10d1384f1ace6329c387b5a7881d61da85a2  frame-01-80x24.txt
+b4b83beae2ff5a72d96669825d7b65032a8543e3fa469431e7e5382fa6ab9f80  frame-02-80x24.txt
+d834d6ca124ff6da7c29cfe68caf89f382055344f7a7bf9341351362bf071837  frame-03-80x24.txt
+b4b83beae2ff5a72d96669825d7b65032a8543e3fa469431e7e5382fa6ab9f80  frame-04-80x24.txt
+87684d1b9d97f50bb2543dfe3f0d43bee2b20cd782d068898cccbbc24a319f84  frame-05-110x34.txt
+aa611cddb060c5316c404f51f4ca0ea32e2d6c07d5a017796f34b3c11ee9ce6b  manifest.txt

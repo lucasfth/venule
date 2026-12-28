@@ -1,0 +1,453 @@
+namespace harness.vt
+
+// ---------------------------------------------------------------------------
+// harness.vt — the xterm-model cell-grid engine shared by the harness tools
+// (P5 port of the replay/frame logic from harness/render_capture.py).
+//
+// harness.render_capture (the CLI around it) keeps the documented contract:
+// --raw required, --rows default 40, --cols default 120, --out required,
+// --prefix default "frame"; this module holds the pure grid logic.
+//
+// Minimal xterm-model VT handling, mirroring the Python tool codepoint for
+// codepoint: \x1b[H home (snapshots the frame for params "", "1;1", ";1"),
+// \x1b[2J clear, CR, LF, deferred auto-wrap, printable codepoints; other
+// escapes skipped. Each render_once writes home + one full-screen frame, so
+// \x1b[H delimits frames: the grid is snapshotted at every \x1b[H (holding
+// the previous frame) and at EOF. Consecutive identical frames are deduped
+// and all-blank frames dropped.
+//
+// Each frame's size is detected from its bottom-border status line ("WxH")
+// and the grid trimmed to it; Selection ("[i/n]") is read for the manifest.
+//
+// Documented divergences from the Python original (parity-proven
+// byte-identical on evidence/attach-session.raw and
+// evidence/integration/integration-session.raw; see evidence/harness-parity/):
+//   - \d in the status/selection scanners is ASCII-only (the client emits
+//     ASCII digits; CPython's re also matches other Unicode Nd).
+//   - The CSI final-byte scan uses std.text.is_alphabetic (Unicode alpha
+//     property) instead of CPython str.isalpha; identical on ASCII.
+//   - rows/cols <= 0 is not refused (Python's grid[-1] quirks aside).
+// ---------------------------------------------------------------------------
+
+priv fn is_digit_byte(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn fresh_grid(rows: u64, cols: u64) -> Vec<Vec<u32>> {
+    let grid: Vec<Vec<u32>> = Vec.new()
+    let r: u64 = 0
+    while r < rows {
+        let row: Vec<u32> = Vec.filled(cols, 32u32)
+        grid.push(row)
+        r = r + 1u64
+    }
+    grid
+}
+
+priv fn copy_grid(grid: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+    let cp: Vec<Vec<u32>> = Vec.new()
+    for row in grid.view_of() {
+        let nr: Vec<u32> = Vec.new()
+        for ch in row.view_of() {
+            nr.push(ch)
+        }
+        cp.push(nr)
+    }
+    cp
+}
+
+// The Python replay(), transcribed: codepoint-indexed stream, cell grid of
+// single codepoints, snapshots appended on home-CSI and at EOF.
+pub fn replay(stream: str, rows: u64, cols: u64) -> Vec<Vec<Vec<u32>>> {
+    let snapshots: Vec<Vec<Vec<u32>>> = Vec.new()
+    let grid: Vec<Vec<u32>> = fresh_grid(rows, cols)
+    let x: u64 = 0
+    let y: u64 = 0
+    let pending: bool = false
+    let n: u64 = stream.len()
+    let i: u64 = 0
+    while i < n {
+        let d = std.text.decode_char(stream, i)
+        let ch: u32 = d.c
+        i = i + d.len
+        if ch == 27u32 {
+            // ESC
+            if i < n {
+                let d2 = std.text.decode_char(stream, i)
+                if d2.c == 91u32 {
+                    // CSI: scan parameters to the first alpha or '~' final.
+                    i = i + d2.len
+                    let j: u64 = i
+                    while j < n {
+                        let dj = std.text.decode_char(stream, j)
+                        if std.text.is_alphabetic(dj.c) || dj.c == 126u32 {
+                            break
+                        }
+                        j = j + dj.len
+                    }
+                    let p_start: u64 = i
+                    i = j
+                    let params: str = if j > p_start { stream[p_start..j].clone() } else { "" }
+                    let seq: u32 = 0
+                    let have_seq: bool = false
+                    if j < n {
+                        let df = std.text.decode_char(stream, j)
+                        let seq_c: u32 = df.c
+                        seq = seq_c
+                        i = j + df.len
+                        have_seq = true
+                    }
+                    if have_seq && (seq == 72u32 || seq == 102u32) {
+                        // 'H' or 'f' home
+                        if params == "" || params == "1;1" || params == ";1" {
+                            snapshots.push(copy_grid(grid))
+                        }
+                        x = 0
+                        y = 0
+                        pending = false
+                    } else if have_seq && seq == 74u32 {
+                        // 'J' erase display (cursor and wrap state untouched)
+                        grid = fresh_grid(rows, cols)
+                    }
+                    // other CSI sequences: ignored
+                } else if d2.c == 93u32 {
+                    // OSC ... terminated by BEL or ESC \
+                    i = i + d2.len
+                    let sb: [u8] = stream
+                    while i < n {
+                        let b: u8 = sb[i]
+                        if b == 7u8 || b == 27u8 {
+                            break
+                        }
+                        i = i + 1u64
+                    }
+                    if i < n && sb[i] == 27u8 {
+                        i = i + 2u64
+                    }
+                } else {
+                    // ESC + one codepoint skipped
+                    i = i + d2.len
+                }
+            }
+            continue
+        }
+        if ch == 13u32 {
+            // CR
+            x = 0
+            pending = false
+            continue
+        }
+        if ch == 10u32 {
+            // LF (column preserved — the deferred-wrap model)
+            y = y + 1u64
+            if y >= rows {
+                y = rows - 1u64
+            }
+            pending = false
+            continue
+        }
+        // printable codepoint (any other character lands in the grid too,
+        // exactly like the Python tool)
+        if pending {
+            y = y + 1u64
+            if y >= rows {
+                y = rows - 1u64
+            }
+            x = 0
+            pending = false
+        }
+        if x < cols {
+            grid[y][x] = ch
+        }
+        if x == cols - 1u64 {
+            pending = true
+        } else {
+            x = x + 1u64
+        }
+    }
+    snapshots.push(copy_grid(grid))
+    snapshots
+}
+
+// Leftmost (\d+)x(\d+) match in s (ASCII digits), as (W, H).
+priv fn find_wxh(s: str) -> Option<(u64, u64)> {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n {
+        if is_digit_byte(b[i]) {
+            let d1_start: u64 = i
+            while i < n && is_digit_byte(b[i]) {
+                i = i + 1u64
+            }
+            let d1_end: u64 = i
+            if i < n && b[i] == 120u8 {
+                // 'x'
+                i = i + 1u64
+                let d2_start: u64 = i
+                while i < n && is_digit_byte(b[i]) {
+                    i = i + 1u64
+                }
+                let d2_end: u64 = i
+                if d2_end > d2_start {
+                    let w: u64 = std.num.parse_u64(s[d1_start..d1_end].clone()) ?? 0u64
+                    let h: u64 = std.num.parse_u64(s[d2_start..d2_end].clone()) ?? 0u64
+                    return .Some((w, h))
+                }
+            }
+            continue
+        }
+        i = i + 1u64
+    }
+    Option<(u64, u64)>.None
+}
+
+// Detect (rows, cols) from the bottom-border status line; else used region.
+// Mirrors the Python frame_size(): the first "└"-starting line carrying a
+// WxH pair decides; otherwise trim to the used region; (0, 0) when blank.
+pub fn frame_size(grid: Vec<Vec<u32>>) -> (u64, u64) {
+    for row in grid.view_of() {
+        let line: str = row_text(row)
+        if line.starts_with("└") {
+            let m = find_wxh(line)
+            match m {
+                .Some(p) => {
+                    return (p.1, p.0) // (rows, cols) from WxH
+                }
+                .None => {}
+            }
+        }
+    }
+    let last_row: i64 = -1
+    let last_col: i64 = -1
+    let ri: u64 = 0
+    for row in grid.view_of() {
+        let ci: u64 = 0
+        for ch in row.view_of() {
+            if ch != 32u32 {
+                let ri64: i64 = ri.to_i64()
+                let ci64: i64 = ci.to_i64()
+                if ri64 > last_row {
+                    last_row = ri64
+                }
+                if ci64 > last_col {
+                    last_col = ci64
+                }
+            }
+            ci = ci + 1u64
+        }
+        ri = ri + 1u64
+    }
+    if last_row < 0 {
+        return (0u64, 0u64)
+    }
+    ((last_row + 1).to_u64(), (last_col + 1).to_u64())
+}
+
+priv fn row_text(row: Vec<u32>) -> str {
+    let out: str = std.text.with_capacity(row.len() * 4u64)
+    for ch in row.view_of() {
+        std.text.push_scalar(mut out, ch)
+    }
+    out
+}
+
+pub fn grid_to_text(grid: Vec<Vec<u32>>) -> str {
+    let out: str = std.text.with_capacity(4096u64)
+    let nrows: u64 = grid.len()
+    let r: u64 = 0
+    while r < nrows {
+        if r > 0 {
+            out.push("\n")
+        }
+        let row = grid[r]
+        let t: str = row_text(row)
+        out.push(t)
+        r = r + 1u64
+    }
+    out
+}
+
+pub fn all_blank(grid: Vec<Vec<u32>>) -> bool {
+    for row in grid.view_of() {
+        for ch in row.view_of() {
+            if ch != 32u32 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn trim_grid(grid: Vec<Vec<u32>>, rows: u64, cols: u64) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = Vec.new()
+    let glen: u64 = grid.len()
+    let r: u64 = 0
+    while r < rows && r < glen {
+        let row = grid[r]
+        let nr: Vec<u32> = Vec.new()
+        let rlen: u64 = row.len()
+        let c: u64 = 0
+        while c < cols {
+            if c < rlen {
+                nr.push(row[c])
+            } else {
+                nr.push(32u32)
+            }
+            c = c + 1u64
+        }
+        out.push(nr)
+        r = r + 1u64
+    }
+    out
+}
+
+// The manifest's " sel=[i/n]" suffix (empty when no selection marker).
+// Mirrors Python's SEL_RE.search over the frame text.
+pub fn find_sel(text: str) -> str {
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n {
+        if b[i] == 91u8 {
+            // '['
+            let j: u64 = i + 1u64
+            let d1: u64 = 0u64
+            while j < n && is_digit_byte(b[j]) {
+                d1 = d1 + 1u64
+                j = j + 1u64
+            }
+            if d1 > 0u64 && j < n && b[j] == 47u8 {
+                j = j + 1u64
+                let d2: u64 = 0u64
+                while j < n && is_digit_byte(b[j]) {
+                    d2 = d2 + 1u64
+                    j = j + 1u64
+                }
+                if d2 > 0u64 && j < n && b[j] == 93u8 {
+                    let m: str = text[i..j + 1u64].clone()
+                    return " sel=${m}"
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    ""
+}
+
+pub fn fmt_idx2(n: u64) -> str {
+    if n < 10u64 {
+        return "0${n}"
+    }
+    std.text.show(n)
+}
+
+// --- tests -------------------------------------------------------------------
+
+test "replay mirrors the Python xterm model on a small stream" {
+    // home (blank snapshot, dropped), clear, Hello/World, home (snapshot),
+    // clear, Second, EOF snapshot.
+    let stream: str = "\x1b[H\x1b[2JHello\r\nWorld\x1b[H\x1b[2JSecond"
+    let snaps: Vec<Vec<Vec<u32>>> = replay(stream, 5u64, 10u64)
+    assert snaps.len() == 3u64
+    // First snapshot: all blank.
+    let blank: bool = true
+    for row in snaps[0].view_of() {
+        for ch in row.view_of() {
+            if ch != 32u32 {
+                blank = false
+            }
+        }
+    }
+    assert blank
+    // Second snapshot: the Hello/World frame (CRLF keeps columns; the
+    // Python tool leaves trailing spaces in the row — verified against it).
+    let t2: str = grid_to_text(snaps[1])
+    let l2: Vec<str> = t2.lines()
+    assert l2[0].trim() == "Hello" && l2[1].trim() == "World"
+    // Third snapshot: the Second frame after the clear.
+    let t3: str = grid_to_text(snaps[2])
+    assert t3.starts_with("Second")
+}
+
+test "replay handles deferred wrap, ESC-ignored sequences and OSC" {
+    // 5 columns: write 6 chars -> deferred wrap puts the 6th on row 2.
+    let stream1: str = "ABCDEF"
+    let snaps: Vec<Vec<Vec<u32>>> = replay(stream1, 3u64, 5u64)
+    let t: str = grid_to_text(snaps[0])
+    assert t.starts_with("ABCDE\nF")
+    // ESC 7 (ignored pair), CSI m (ignored), OSC terminated by BEL and by ST.
+    let stream2: str = "\x1b7\x1b[0mx\x1b]0;title\x07y\x1b]1;other\x1b\\z"
+    let snaps2: Vec<Vec<Vec<u32>>> = replay(stream2, 3u64, 10u64)
+    let t2: str = grid_to_text(snaps2[0])
+    // The BEL terminator stays in the grid as a printable cell (the Python
+    // tool behaves identically — verified against it).
+    assert t2.starts_with("x\x07yz")
+    // Python's minimal model: every H/f homes the cursor; only params
+    // "", "1;1" or ";1" snapshot. "A", home+snapshot, "B" overwrites,
+    // "\x1b[10;20H" homes without snapshotting, "C" overwrites, EOF snapshot.
+    let stream3: str = "A\x1b[1;1HB\x1b[10;20HC"
+    let snaps3: Vec<Vec<Vec<u32>>> = replay(stream3, 15u64, 25u64)
+    assert snaps3.len() == 2u64
+    let t3a: str = grid_to_text(snaps3[0])
+    assert t3a.starts_with("A")
+    let t3: str = grid_to_text(snaps3[1])
+    assert t3.starts_with("C")
+}
+
+test "frame_size detects the status-line WxH and falls back to the used region" {
+    let grid: Vec<Vec<u32>> = fresh_grid(10u64, 20u64)
+    let corner: str = "└ 80x24 ─────┘"
+    // Build the status line cell by cell (truncated/padded to 20 cols).
+    let cb: [u8] = corner
+    let c: u64 = 0
+    let at: u64 = 0
+    while c < 20u64 && at < cb.len() {
+        let d = std.text.decode_char(corner, at)
+        let chc: u32 = d.c
+        grid[9][c] = chc
+        at = at + d.len
+        c = c + 1u64
+    }
+    let (r, cc) = frame_size(grid)
+    assert r == 24u64 && cc == 80u64
+    // Fallback: no status line -> used region.
+    let grid2: Vec<Vec<u32>> = fresh_grid(10u64, 20u64)
+    grid2[2][4] = 65u32 // 'A'
+    let (r2, c2) = frame_size(grid2)
+    assert r2 == 3u64 && c2 == 5u64
+    // Blank grid -> (0, 0).
+    let grid3: Vec<Vec<u32>> = fresh_grid(4u64, 4u64)
+    let (r3, c3) = frame_size(grid3)
+    assert r3 == 0u64 && c3 == 0u64
+}
+
+test "trim_grid pads and cuts like the Python list comprehension" {
+    let grid: Vec<Vec<u32>> = Vec.new()
+    let r1: Vec<u32> = Vec.new()
+    r1.push(65u32)
+    r1.push(66u32)
+    grid.push(r1)
+    let r2: Vec<u32> = Vec.filled(5u64, 67u32)
+    grid.push(r2)
+    let trimmed: Vec<Vec<u32>> = trim_grid(grid, 5u64, 3u64)
+    assert trimmed.len() == 2u64
+    let t0: str = row_text(trimmed[0])
+    assert t0 == "AB "
+    let t1: str = row_text(trimmed[1])
+    assert t1 == "CCC"
+}
+
+test "find_sel extracts the leftmost [i/n] marker" {
+    assert find_sel("x [7/8] y [1/9] z") == " sel=[7/8]"
+    assert find_sel("no selection here") == ""
+    assert find_sel("[3/4]") == " sel=[3/4]"
+    assert find_sel("[12/]/3]") == ""
+}
+
+test "fmt_idx2 zero-pads to two digits" {
+    assert fmt_idx2(0u64) == "00"
+    assert fmt_idx2(7u64) == "07"
+    assert fmt_idx2(26u64) == "26"
+    assert fmt_idx2(100u64) == "100"
+}

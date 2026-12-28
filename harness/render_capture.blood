@@ -1,0 +1,106 @@
+namespace harness.render_capture
+
+// ---------------------------------------------------------------------------
+// harness.render_capture — replay a raw PTY capture into cell grids and emit
+// each distinct frame (P5 port of harness/render_capture.py; same CLI
+// contract: --raw required, --rows default 40, --cols default 120, --out
+// required, --prefix default "frame"). The pure xterm-model logic lives in
+// harness.vt (one top-level decl per entry module keeps the build entry
+// unique — the client config_dump/term_check pattern).
+//
+// Documented divergences from the Python original (parity-proven
+// byte-identical on evidence/attach-session.raw and
+// evidence/integration/integration-session.raw; see evidence/harness-parity/):
+//   - \d in the status/selection scanners is ASCII-only (the client emits
+//     ASCII digits; CPython's re also matches other Unicode Nd).
+//   - The CSI final-byte scan uses std.text.is_alphabetic (Unicode alpha
+//     property) instead of CPython str.isalpha; identical on ASCII.
+//   - rows/cols <= 0 is not refused (Python's grid[-1] quirks aside).
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let argv: Vec<str> = std.os.args()
+        let names: Vec<str> = ["raw", "rows", "cols", "out", "prefix"]
+        let multi: Vec<str> = Vec.new()
+        let (parsed, perr) = harness.pyargs.parse_args(argv, names, multi)
+        if !perr.is_empty() {
+            std.sys.Stdio.eprintln("render_capture: error: ${perr}")
+            return 2
+        }
+        let raw_path: str = harness.pyargs.get_str(parsed, "raw", "")
+        let out_dir: str = harness.pyargs.get_str(parsed, "out", "")
+        let prefix: str = harness.pyargs.get_str(parsed, "prefix", "frame")
+        if raw_path.is_empty() {
+            std.sys.Stdio.eprintln("render_capture: error: the following arguments are required: --raw")
+            return 2
+        }
+        if out_dir.is_empty() {
+            std.sys.Stdio.eprintln("render_capture: error: the following arguments are required: --out")
+            return 2
+        }
+        let (rows_i, rerr) = harness.pyargs.get_int(parsed, "rows", 40)
+        if !rerr.is_empty() {
+            std.sys.Stdio.eprintln("render_capture: error: ${rerr}")
+            return 2
+        }
+        let (cols_i, cerr) = harness.pyargs.get_int(parsed, "cols", 120)
+        if !cerr.is_empty() {
+            std.sys.Stdio.eprintln("render_capture: error: ${cerr}")
+            return 2
+        }
+        let rows: u64 = rows_i.to_u64()
+        let cols: u64 = cols_i.to_u64()
+
+        let bytes: Vec<u8> = std.sys.Fs.read(raw_path)?
+        let stream: str = std.text.from_utf8_lossy(bytes)
+        let snapshots: Vec<Vec<Vec<u32>>> = harness.vt.replay(stream, rows, cols)
+        std.sys.Fs.make_dir_all(out_dir)?
+
+        let manifest: Vec<str> = Vec.new()
+        let prev: str = ""
+        let have_prev: bool = false
+        let idx: u64 = 0
+        for grid in snapshots.view_of() {
+            if harness.vt.all_blank(grid) {
+                continue
+            }
+            let (frows, fcols) = harness.vt.frame_size(grid)
+            if frows == 0u64 || fcols == 0u64 {
+                continue
+            }
+            let trimmed: Vec<Vec<u32>> = harness.vt.trim_grid(grid, frows, fcols)
+            let text: str = harness.vt.grid_to_text(trimmed)
+            if have_prev && text == prev {
+                continue // dedupe consecutive identical frames
+            }
+            prev = text.clone()
+            have_prev = true
+            idx = idx + 1u64
+            let sel: str = harness.vt.find_sel(text)
+            let idx_s: str = harness.vt.fmt_idx2(idx)
+            let fname: str = "${prefix}-${idx_s}-${fcols}x${frows}.txt"
+            let body: str = "${text}\n"
+            std.sys.write_text(std.path.join(out_dir, fname), body)?
+            let entry: str = "${fname}${sel} size=${fcols}x${frows}"
+            manifest.push(entry)
+        }
+
+        // manifest.txt (Python: "\n".join(manifest) + "\n" — a lone newline
+        // when there are no frames).
+        let joined: str = std.text.join(manifest, "\n")
+        let mbody: str = "${joined}\n"
+        std.sys.write_text(std.path.join(out_dir, "manifest.txt"), mbody)?
+
+        let head: str = "emitted ${idx} distinct frame(s) to ${out_dir}"
+        std.sys.Stdio.write_out(std.bytes.of_str("${head}\n"))?
+        let line_no: u64 = 0
+        while line_no < manifest.len() {
+            let entry: str = manifest[line_no].clone()
+            std.sys.Stdio.write_out(std.bytes.of_str("  ${entry}\n"))?
+            line_no = line_no + 1u64
+        }
+        return 0
+    }
+}
+

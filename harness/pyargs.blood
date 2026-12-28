@@ -1,0 +1,556 @@
+namespace harness.pyargs
+
+// ---------------------------------------------------------------------------
+// harness.pyargs — Python-parity helpers shared by the two harness tools
+// (P5 port of harness/pty_harness.py + harness/render_capture.py).
+//
+// The Blood tools keep the Python tools' user-facing behavior:
+//   - CPython str/list repr() escaping (py_repr_str / py_repr_list),
+//   - the "[%7.3f] message" log timestamp format (fmt_ts),
+//   - the argparse option model verified against CPython 3 argparse:
+//     long options (--name value, --name=value, unique prefixes), a bare
+//     "--" starts the remainder (and lands in it), the first non-option
+//     argument starts the remainder, negative-number-looking args are
+//     positionals, everything else unrecognized is an exit-2 error.
+//
+// Documented approximations (Python tools deleted after parity passed;
+// see evidence/harness-parity/):
+//   - repr printability mirrors CPython's Cc/Cf/Cs/Co/Zs/Zl/Zp escaping;
+//     unassigned codepoints (Cn) are treated as printable.
+//   - int/float validation uses std.num.parse_i64/parse_f64 (no
+//     whitespace/underscore tolerance like CPython's int()/float()).
+//   - fmt_ts rounds elapsed nanoseconds to milliseconds; CPython's
+//     f"{x:7.3f}" rounds the full-precision float (<= 1ms display drift,
+//     normalized away in parity comparisons).
+// ---------------------------------------------------------------------------
+
+// --- repr helpers ----------------------------------------------------------
+
+priv fn hex_n(c: u32, width: u64) -> str {
+    let s: str = std.text.with_capacity(width)
+    let i: u64 = 0
+    while i < width {
+        let shift: u32 = ((width - i - 1u64) * 4u64).to_u32()
+        let d: u32 = (c >> shift) & 15u32
+        let cp: u32 = if d < 10u32 { 48u32 + d } else { 87u32 + d } // lowercase a-f
+        std.text.push_scalar(mut s, cp)
+        i = i + 1u64
+    }
+    s
+}
+
+priv fn in_flat(c: u64, flat: Vec<u64>) -> bool {
+    let i: u64 = 0
+    while i + 1u64 < flat.len() {
+        if c >= flat[i] && c <= flat[i + 1u64] {
+            return true
+        }
+        i = i + 2u64
+    }
+    false
+}
+
+// CPython's str.isprintable()-based repr escaping: non-printable are the
+// Cc/Cf/Cs/Co/Zl/Zp/Zs(except U+0020) categories. Cn (unassigned) is
+// approximated as printable.
+pub fn py_printable(c: u32) -> bool {
+    let w: u64 = c.to_u64()
+    if w < 32u64 {
+        return false // Cc
+    }
+    if w >= 127u64 && w <= 159u64 {
+        return false // Cc (DEL + C1)
+    }
+    if w == 32u64 {
+        return true
+    }
+    // Zs (except ASCII space), Zl, Zp
+    let zs: Vec<u64> = [160u64, 5760u64, 8192u64, 8202u64, 8232u64, 8233u64, 8239u64, 8287u64, 12288u64]
+    if in_flat(w, zs) {
+        return false
+    }
+    // Cf (format)
+    let cf: Vec<u64> = [173u64, 1536u64, 1541u64, 1564u64, 1757u64, 1807u64, 2274u64, 6158u64, 8203u64, 8207u64, 8234u64, 8238u64, 8288u64, 8292u64, 8294u64, 8303u64, 65279u64, 65529u64, 65531u64, 69821u64, 69837u64, 78896u64, 78911u64, 113824u64, 113827u64, 119155u64, 119162u64, 917505u64, 917536u64, 917631u64, 917760u64, 917999u64]
+    if in_flat(w, cf) {
+        return false
+    }
+    if w >= 55296u64 && w <= 57343u64 {
+        return false // Cs surrogates (cannot appear after lossy decode; kept for completeness)
+    }
+    // Co private use
+    let co: Vec<u64> = [57344u64, 63743u64, 983040u64, 1048573u64, 1048576u64, 1114109u64]
+    if in_flat(w, co) {
+        return false
+    }
+    true
+}
+
+// CPython repr() for a str: the same quote choice, the same escapes for
+// the characters that occur in PTY streams (\\, the chosen quote, \n \r \t,
+// and non-printables as \xHH / \uHHHH / \UHHHHHHHH, lowercase hex).
+pub fn py_repr_str(s: str) -> str {
+    let has_single: bool = s.contains("'")
+    let has_double: bool = s.contains("\"")
+    let quote: str = if has_single && !has_double { "\"" } else { "'" }
+    let n: u64 = s.len()
+    let out: str = std.text.with_capacity(n + 8u64)
+    out.push(quote)
+    let at: u64 = 0
+    while at < n {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        at = at + d.len
+        if c == 92u32 {
+            out.push("\\\\")
+        } else if c == 10u32 {
+            out.push("\\n")
+        } else if c == 13u32 {
+            out.push("\\r")
+        } else if c == 9u32 {
+            out.push("\\t")
+        } else if std.text.from_scalar(c) == quote {
+            out.push("\\")
+            out.push(quote)
+        } else if !py_printable(c) {
+            if c < 256u32 {
+                out.push("\\x")
+                out.push(hex_n(c, 2u64))
+            } else if c < 65536u32 {
+                out.push("\\u")
+                out.push(hex_n(c, 4u64))
+            } else {
+                out.push("\\U")
+                out.push(hex_n(c, 8u64))
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push(quote)
+    out
+}
+
+// CPython repr() for a list of strs: "[a, b, c]" with per-item repr().
+pub fn py_repr_list(items: Vec<str>) -> str {
+    let out: str = "["
+    let n: u64 = items.len()
+    let i: u64 = 0
+    while i < n {
+        if i > 0u64 {
+            out.push(", ")
+        }
+        let item: str = items[i].clone()
+        out.push(py_repr_str(item))
+        i = i + 1u64
+    }
+    out.push("]")
+    out
+}
+
+// --- log timestamp formatting ----------------------------------------------
+
+// f"{ms/1000:7.3f}" for a millisecond value: right-justified, 3 decimals.
+pub fn fmt_ts(ms: u64) -> str {
+    let secs: u64 = ms / 1000u64
+    let frac: u64 = ms % 1000u64
+    let core: str = std.text.with_capacity(16u64)
+    std.text.push_u64(mut core, secs)
+    core.push(".")
+    if frac < 10u64 {
+        core.push("00")
+    } else if frac < 100u64 {
+        core.push("0")
+    }
+    std.text.push_u64(mut core, frac)
+    let cl: u64 = core.len()
+    if cl >= 7u64 {
+        return core
+    }
+    let out: str = std.text.with_capacity(8u64)
+    let p: u64 = 0
+    while p < 7u64 - cl {
+        out.push(" ")
+        p = p + 1u64
+    }
+    out.push(core)
+    out
+}
+
+// --- argparse-model argument parsing ---------------------------------------
+
+pub struct ParsedArgs {
+    pub vals: std.Map<str, str>        // canonical option name -> value (last wins)
+    pub multi: std.Map<str, Vec<str>>  // repeatable option name -> values in order
+    pub rest: Vec<str>                 // positional remainder (includes a leading "--")
+}
+
+// argparse's negative-number matcher: ^-\d+$ or ^-\d*\.\d+$.
+priv fn is_negative_number(a: str) -> bool {
+    let b: [u8] = a
+    if b.len() == 0u64 || b[0] != 45u64 {
+        return false
+    }
+    let i: u64 = 1u64
+    let digits: u64 = 0u64
+    while i < b.len() && b[i] >= 48u64 && b[i] <= 57u64 {
+        digits = digits + 1u64
+        i = i + 1u64
+    }
+    if i == b.len() {
+        return digits > 0u64
+    }
+    if b[i] != 46u64 {
+        return false
+    }
+    i = i + 1u64
+    let frac: u64 = 0u64
+    while i < b.len() && b[i] >= 48u64 && b[i] <= 57u64 {
+        frac = frac + 1u64
+        i = i + 1u64
+    }
+    i == b.len() && frac > 0u64
+}
+
+priv fn is_multi(resolved: str, multi: Vec<str>) -> bool {
+    for nm in multi.view_of() {
+        if nm == resolved {
+            return true
+        }
+    }
+    false
+}
+
+// Resolve a (possibly abbreviated) option name: exact match wins; otherwise
+// exactly one known name may share the prefix. Returns "" when unknown.
+priv fn resolve_name(name: str, names: Vec<str>, multi: Vec<str>) -> str {
+    let all: Vec<str> = Vec.new()
+    for nm in names.view_of() {
+        all.push(nm.clone())
+    }
+    for nm in multi.view_of() {
+        all.push(nm.clone())
+    }
+    let n: u64 = all.len()
+    let i: u64 = 0
+    while i < n {
+        if all[i] == name {
+            return all[i].clone()
+        }
+        i = i + 1u64
+    }
+    let found: str = ""
+    let count: u64 = 0
+    i = 0
+    while i < n {
+        if all[i].starts_with(name) {
+            found = all[i].clone()
+            count = count + 1u64
+        }
+        i = i + 1u64
+    }
+    if count == 1u64 {
+        return found
+    }
+    ""
+}
+
+// Parses argv under the argparse model documented above. `names` are the
+// single-shot option names, `multi` the repeatable ones. The returned str is
+// the argparse-style error message ("" = success); the caller prints
+// "${prog}: error: ${msg}" and exits 2 on a non-empty message.
+pub fn parse_args(argv: Vec<str>, names: Vec<str>, multi: Vec<str>) -> (ParsedArgs, str) {
+    let parsed: ParsedArgs = ParsedArgs { vals: std.Map.new(), multi: std.Map.new(), rest: Vec.new() }
+    let n: u64 = argv.len()
+    let i: u64 = 0
+    let in_rest: bool = false
+    let err: str = ""
+    while i < n && err.is_empty() {
+        let a: str = argv[i].clone()
+        i = i + 1u64
+        if in_rest {
+            parsed.rest.push(a)
+            continue
+        }
+        if a == "--" {
+            in_rest = true
+            parsed.rest.push(a)
+            continue
+        }
+        if a.len() > 2u64 && a.starts_with("--") {
+            // Split --name[=value].
+            let ab: [u8] = a
+            let eq: u64 = 0u64
+            let has_eq: bool = false
+            let k: u64 = 2u64
+            while k < ab.len() {
+                if ab[k] == 61u64 {
+                    eq = k
+                    has_eq = true
+                    break
+                }
+                k = k + 1u64
+            }
+            let name_part: str = if has_eq { a[2u64..eq].clone() } else { a[2u64..].clone() }
+            let resolved: str = resolve_name(name_part, names, multi)
+            if resolved.is_empty() {
+                err = "unrecognized arguments: --${name_part}"
+                break
+            }
+            let val: str = ""
+            if has_eq {
+                val = a[eq + 1u64..].clone()
+            } else {
+                if i >= n {
+                    err = "argument --${resolved}: expected one argument"
+                    break
+                }
+                val = argv[i].clone()
+                i = i + 1u64
+            }
+            if is_multi(resolved, multi) {
+                let existing: Option<Vec<str>> = parsed.multi.lookup(resolved)
+                let v: Vec<str> = match existing {
+                    .Some(e) => e,
+                    .None => Vec.new(),
+                }
+                v.push(val)
+                parsed.multi.insert(resolved, v)
+            } else {
+                parsed.vals.insert(resolved, val)
+            }
+            continue
+        }
+        if a.len() > 1u64 && a.starts_with("-") {
+            if is_negative_number(a) {
+                in_rest = true
+                parsed.rest.push(a)
+                continue
+            }
+            err = "unrecognized arguments: ${a}"
+            break
+        }
+        // A plain positional starts the remainder (argparse REMAINDER).
+        in_rest = true
+        parsed.rest.push(a)
+    }
+    (parsed, err)
+}
+
+// --- typed accessors with argparse-style error messages ---------------------
+
+pub fn get_str(parsed: ParsedArgs, name: str, default: str) -> str {
+    let v = parsed.vals.lookup(name)
+    match v {
+        .Some(s) => s,
+        .None => default,
+    }
+}
+
+// Sentinel on invalid: std.i64.MIN (never produced by real CLI input).
+pub fn get_int(parsed: ParsedArgs, name: str, default: i64) -> (i64, str) {
+    let v = parsed.vals.lookup(name)
+    let raw: str = match v {
+        .Some(s) => s,
+        .None => {
+            return (default, "")
+        }
+    }
+    let n: i64 = std.num.parse_i64(raw) ?? std.i64.MIN
+    if n == std.i64.MIN {
+        return (std.i64.MIN, "argument --${name}: invalid int value: '${raw}'")
+    }
+    (n, "")
+}
+
+// Sentinel on invalid: std.f64.MIN (never produced by real CLI input).
+pub fn get_float(parsed: ParsedArgs, name: str, default: f64) -> (f64, str) {
+    let v = parsed.vals.lookup(name)
+    let raw: str = match v {
+        .Some(s) => s,
+        .None => {
+            return (default, "")
+        }
+    }
+    let f: f64 = std.num.parse_f64(raw) ?? std.f64.MIN
+    if f == std.f64.MIN {
+        return (std.f64.MIN, "argument --${name}: invalid float value: '${raw}'")
+    }
+    (f, "")
+}
+
+pub fn get_multi(parsed: ParsedArgs, name: str) -> Vec<str> {
+    let v = parsed.multi.lookup(name)
+    match v {
+        .Some(s) => s,
+        .None => Vec.new(),
+    }
+}
+
+// --- --at spec parsing (pty_harness only) -----------------------------------
+
+pub struct AtSpec {
+    pub delay_s: f64
+    pub kind: str
+    pub payload: str
+}
+
+// Mirrors Python's `spec.split(":", 2)`: fewer than two fields is an
+// argparse-style error (exit 2); an unparseable delay is a value error
+// (CPython raises ValueError, exit 1). Returns (spec, error_code) where
+// error_code is 0 ok, 2 bad-spec, 1 bad-float.
+pub fn parse_at_spec(spec: str) -> (AtSpec, u8) {
+    let sb: [u8] = spec
+    let n: u64 = sb.len()
+    let first: u64 = 0u64
+    let has_first: bool = false
+    let i: u64 = 0
+    while i < n {
+        if sb[i] == 58u64 {
+            first = i
+            has_first = true
+            break
+        }
+        i = i + 1u64
+    }
+    if !has_first {
+        return (AtSpec { delay_s: 0.0, kind: "", payload: "" }, 2u8)
+    }
+    let delay_s_str: str = spec[0..first].clone()
+    let rest: str = spec[first + 1u64..].clone()
+    let rb: [u8] = rest
+    let second: u64 = 0u64
+    let has_second: bool = false
+    i = 0
+    while i < rb.len() {
+        if rb[i] == 58u64 {
+            second = i
+            has_second = true
+            break
+        }
+        i = i + 1u64
+    }
+    let kind: str = if has_second { rest[0..second].clone() } else { rest.clone() }
+    let payload: str = if has_second { rest[second + 1u64..].clone() } else { "" }
+    let delay: f64 = std.num.parse_f64(delay_s_str) ?? std.f64.NAN
+    // NAN doubles as the bad-float sentinel (CPython's float("nan") would
+    // also parse; a literal "nan" delay is vanishingly rare — documented).
+    if std.f64.is_nan(delay) {
+        return (AtSpec { delay_s: delay, kind, payload }, 1u8)
+    }
+    (AtSpec { delay_s: delay, kind, payload }, 0u8)
+}
+
+// --- tests -------------------------------------------------------------------
+
+test "py_repr_str matches CPython repr for stream characters" {
+    // Controls, quote rules, backslash, escapes.
+    assert py_repr_str("q") == "'q'"
+    assert py_repr_str("\x1b[H") == "'\\x1b[H'"
+    assert py_repr_str("a\nb") == "'a\\nb'"
+    assert py_repr_str("a\rb\tc\\d") == "'a\\rb\\tc\\\\d'"
+    assert py_repr_str("it's") == "\"it's\""
+    assert py_repr_str("say \"hi\"") == "'say \"hi\"'"
+    assert py_repr_str("both ' and \"") == "'both \\' and \"'"
+    // Co private-use glyphs escape as \\uXXXX (the powerline/nerd-font set
+    // from the evidence streams).
+    assert py_repr_str(std.text.from_scalar(0xE0B6u32)) == "'\\ue0b6'"
+    assert py_repr_str(std.text.from_scalar(0xF408u32)) == "'\\uf408'"
+    // Printable punctuation and box drawing stay literal.
+    assert py_repr_str("─└│") == "'─└│'"
+    // C0/C1 controls and the Zs/Cf set escape.
+    assert py_repr_str(std.text.from_scalar(0x7u32)) == "'\\x07'"
+    assert py_repr_str(std.text.from_scalar(0x80u32)) == "'\\x80'"
+    assert py_repr_str(std.text.from_scalar(0xA0u32)) == "'\\xa0'"
+    assert py_repr_str(std.text.from_scalar(0xADu32)) == "'\\xad'"
+    // Non-BMP private use escapes as \\Uxxxxxxxx (lowercase hex).
+    assert py_repr_str(std.text.from_scalar(0xF0000u32)) == "'\\U000f0000'"
+}
+
+test "py_repr_list matches CPython list repr" {
+    let cmd: Vec<str> = ["./client/client"]
+    assert py_repr_list(cmd) == "['./client/client']"
+    let two: Vec<str> = ["a", "b'c"]
+    assert py_repr_list(two) == "['a', \"b'c\"]"
+    let empty: Vec<str> = Vec.new()
+    assert py_repr_list(empty) == "[]"
+}
+
+test "fmt_ts matches CPython f'{x:7.3f}' padding" {
+    assert fmt_ts(0u64) == "  0.000"
+    assert fmt_ts(175u64) == "  0.175"
+    assert fmt_ts(12345u64) == " 12.345"
+    assert fmt_ts(123456u64) == "123.456"
+    assert fmt_ts(1234567u64) == "1234.567"
+}
+
+test "parse_args mirrors the argparse model verified against CPython" {
+    let names: Vec<str> = ["rows", "cols", "timeout", "log", "raw"]
+    let multi: Vec<str> = ["at"]
+    // Options then "--" remainder: "--" lands in rest (the tool strips it).
+    let argv: Vec<str> = ["--rows", "24", "--", "./client", "q"]
+    let (p, e) = parse_args(argv, names, multi)
+    assert e == ""
+    assert get_str(p, "rows", "40") == "24"
+    assert p.rest.len() == 3u64 && p.rest[0] == "--"
+    // "--name=value" form.
+    let argv2: Vec<str> = ["--rows=30", "--", "./c"]
+    let (p2, e2) = parse_args(argv2, names, multi)
+    assert e2 == "" && get_str(p2, "rows", "40") == "30"
+    // Unique prefix abbreviation.
+    let argv3: Vec<str> = ["--ro", "30", "--", "./c"]
+    let (p3, e3) = parse_args(argv3, names, multi)
+    assert e3 == "" && get_str(p3, "rows", "40") == "30"
+    // Unknown option -> exit-2 style error.
+    let argv4: Vec<str> = ["--bogus", "1", "--", "./c"]
+    let (_, e4) = parse_args(argv4, names, multi)
+    assert e4.starts_with("unrecognized arguments")
+    // Missing value -> error.
+    let argv5: Vec<str> = ["--rows"]
+    let (_, e5) = parse_args(argv5, names, multi)
+    assert e5.starts_with("argument --rows: expected one argument")
+    // Positional first: everything after it is remainder, options unparsed.
+    let argv6: Vec<str> = ["./client", "--rows", "24"]
+    let (p6, e6) = parse_args(argv6, names, multi)
+    assert e6 == "" && p6.rest.len() == 3u64 && get_str(p6, "rows", "40") == "40"
+    // Negative-number-looking arg is a positional, not an option.
+    let argv7: Vec<str> = ["-5", "--", "./c"]
+    let (p7, e7) = parse_args(argv7, names, multi)
+    assert e7 == "" && p7.rest.len() == 3u64 && p7.rest[0] == "-5"
+    // Repeatable --at accumulates in order.
+    let argv8: Vec<str> = ["--at", "1.0:key:n", "--at", "2.0:key:q", "--", "./c"]
+    let (p8, e8) = parse_args(argv8, names, multi)
+    assert e8 == ""
+    let ats: Vec<str> = get_multi(p8, "at")
+    assert ats.len() == 2u64 && ats[0] == "1.0:key:n" && ats[1] == "2.0:key:q"
+}
+
+test "get_int/get_float report argparse-style invalid-value errors" {
+    let names: Vec<str> = ["rows", "timeout"]
+    let multi: Vec<str> = Vec.new()
+    let argv: Vec<str> = ["--rows", "abc", "--timeout", "22", "--", "./c"]
+    let (p, e) = parse_args(argv, names, multi)
+    assert e == ""
+    let (r, rerr) = get_int(p, "rows", 24)
+    assert r == std.i64.MIN && rerr == "argument --rows: invalid int value: 'abc'"
+    let (t, terr) = get_float(p, "timeout", 20.0)
+    assert terr == "" && t == 22.0
+}
+
+test "parse_at_spec splits like Python str.split(':', 2)" {
+    let (s, c) = parse_at_spec("1.5:key:n")
+    assert c == 0u8 && s.kind == "key" && s.payload == "n" && s.delay_s == 1.5
+    let (s2, c2) = parse_at_spec("2.0:resize:100x30")
+    assert c2 == 0u8 && s2.kind == "resize" && s2.payload == "100x30"
+    // Payload keeps colons (split with maxsplit 2).
+    let (s3, c3) = parse_at_spec("1.0:key:a:b")
+    assert c3 == 0u8 && s3.payload == "a:b"
+    // No payload field.
+    let (s4, c4) = parse_at_spec("1.0:sigwinch")
+    assert c4 == 0u8 && s4.kind == "sigwinch" && s4.payload == ""
+    // Fewer than two fields -> argparse-style error (exit 2).
+    let (_, c5) = parse_at_spec("1.0")
+    assert c5 == 2u8
+    // Unparseable delay -> value error (exit 1).
+    let (_, c6) = parse_at_spec("abc:key:n")
+    assert c6 == 1u8
+}

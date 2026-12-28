@@ -1,0 +1,328 @@
+namespace harness.ptyrun
+
+// ---------------------------------------------------------------------------
+// harness.ptyrun — support layer for the staged PTY harness (P5 port of
+// harness/pty_harness.py). The C shim (pty_shim.c, pattern: client's
+// host_term.c / terminal-probe's pty_probe.c) exposes the OS primitives
+// Blood 0.0.25's stdlib lacks (PROGRESS.md "Blood gaps"); everything here
+// is the scheduling/logging/raw-capture logic the Python tool owned.
+//
+// Signal numbers are macOS (Darwin): SIGKILL 9, SIGWINCH 28.
+// ---------------------------------------------------------------------------
+
+pub extern service PtyShim {
+    // Returns (master << 32) | pid, or -1 on failure. argv_blob: NUL-separated argv.
+    fn spawn(rows: i32, cols: i32, argv_blob: [u8]) -> i64 = "venule_harness_spawn"
+    fn set_winsize(master: i32, rows: i32, cols: i32) -> i64 = "venule_harness_set_winsize"
+    fn kill_pid(pid: i32, sig: i32) -> i64 = "venule_harness_kill"
+    fn close_fd(fd: i32) -> i64 = "venule_harness_close"
+    // Plain write(2) on any fd (master, log, raw capture).
+    fn write_fd(fd: i32, data: [u8]) -> i64 = "venule_harness_write"
+    // poll(POLLIN, timeout_ms) + one read: >0 bytes, 0 timeout-or-EOF, -1 error.
+    fn read_master(master: i32, mut buf: [u8], timeout_ms: i32) -> i64 = "venule_harness_read"
+    // waitpid WNOHANG (blocking=0) or blocking: -1 not-reaped/ECHILD; else
+    // (1<<32)|code, (2<<32)|sig, (3<<32) stopped.
+    fn reap(pid: i32, blocking: i32) -> i64 = "venule_harness_reap"
+}
+
+pub const SIGKILL: i32 = 9
+pub const SIGWINCH: i32 = 28
+
+pub struct Event {
+    pub delay_ns: u64
+    pub kind: u8 // 0=key 1=resize 2=sigwinch (other values ignored, as Python)
+    pub payload: str
+}
+
+// Rounding elapsed-ms for the [%7.3f] log timestamps (CPython prints the
+// full-precision float; <= 1ms display drift, normalized in parity runs).
+pub fn now_ms(timer: std.time.Timer) -> u64 needs { std.sys.Clock } {
+    let ns: u64 = timer.elapsed_ns()
+    (ns + 500_000) / 1_000_000
+}
+
+// One harness log line: "[ ts ] msg" to the log fd (append, unbuffered —
+// the Python tool flushes per line) and to stderr, in that order.
+pub fn log_line(log_fd: i32, timer: std.time.Timer, msg: str) needs { PtyShim, std.sys.Stdio, std.sys.Clock } {
+    let ms: u64 = now_ms(timer)
+    let ts: str = harness.pyargs.fmt_ts(ms)
+    let line: str = "[${ts}] ${msg}"
+    let bytes: Vec<u8> = std.bytes.of_str("${line}\n")
+    let _: i64 = PtyShim.write_fd(log_fd, bytes)
+    std.sys.Stdio.eprintln(line)
+}
+
+// The argv blob for spawn: each argument NUL-terminated (no extra trailing
+// NUL; the C side walks NUL-separated segments).
+pub fn argv_blob(cmd: Vec<str>) -> Vec<u8> {
+    let blob: Vec<u8> = Vec.new()
+    for c in cmd.view_of() {
+        let cb: [u8] = c
+        for b in cb {
+            blob.push(b)
+        }
+        blob.push(0u8)
+    }
+    blob
+}
+
+// forkpty-equivalent spawn; returns the packed (master<<32)|pid or -1.
+pub fn spawn(rows: i32, cols: i32, cmd: Vec<str>) -> i64 needs { PtyShim } {
+    let blob: Vec<u8> = argv_blob(cmd)
+    PtyShim.spawn(rows, cols, blob)
+}
+
+pub fn master_of(packed: i64) -> i32 {
+    (packed / 4294967296).to_i32()
+}
+
+pub fn pid_of(packed: i64) -> i32 {
+    (packed % 4294967296).to_i32()
+}
+
+// f64 seconds -> nanoseconds, clamped (negative delays fire immediately,
+// like the Python float comparison; inf saturates).
+pub fn secs_to_ns(s: f64) -> u64 {
+    if std.f64.is_nan(s) || s <= 0.0 {
+        return 0
+    }
+    if s > 9_000_000_000.0 {
+        return 9_000_000_000_000_000_000 // saturate; the conversion below is then safe
+    }
+    let ns: i64 = (s * 1_000_000_000.0).to_i64()
+    if ns < 0 {
+        return 0
+    }
+    ns.to_u64()
+}
+
+// Decode a reap() result: -2 = the Python "None" path (not reaped, ECHILD
+// or stopped); else the exit code Python would report (128+sig on signals).
+pub fn decode_reap(v: i64) -> i64 {
+    if v < 0 {
+        return -2
+    }
+    let hi: i64 = v >> 32
+    let lo: i64 = v & 4294967295
+    if hi == 1 {
+        return lo
+    }
+    if hi == 2 {
+        return 128 + lo
+    }
+    -2
+}
+
+pub fn fmt_code(code: i64) -> str {
+    if code == -2 {
+        return "None"
+    }
+    std.text.show(code)
+}
+
+// Drain until deadline_ns: poll+read chunks, append each to the raw capture
+// (raw_fd < 0 = none) and log "pty<NB> <repr>" exactly like the Python
+// tool's drain() (utf-8 lossy decode, CPython repr escaping).
+pub fn drain(master: i32, log_fd: i32, raw_fd: i32, timer: std.time.Timer, deadline_ns: u64) needs { PtyShim, std.sys.Stdio, std.sys.Clock } {
+    let buf: Vec<u8> = Vec.filled(65536, 0u8)
+    loop {
+        let now_ns: u64 = timer.elapsed_ns()
+        let remain: u64 = if deadline_ns > now_ns { deadline_ns - now_ns } else { 0 }
+        let ms: u64 = (remain + 999_999) / 1_000_000 // round up; 0 = non-blocking poll
+        let n: i64 = PtyShim.read_master(master, mut buf, ms.to_i32())
+        if n <= 0 {
+            break // timeout, EOF or EIO — the Python break conditions
+        }
+        let chunk: Vec<u8> = buf.slice(0, n.to_u64())
+        if raw_fd >= 0 {
+            let cv: [u8] = chunk
+            let _: i64 = PtyShim.write_fd(raw_fd, cv)
+        }
+        let text: str = std.text.from_utf8_lossy(chunk)
+        let repr: str = harness.pyargs.py_repr_str(text)
+        log_line(log_fd, timer, "pty<${n}B> ${repr}")
+    }
+}
+
+// Fire one event (Python's key/resize/sigwinch branches). Returns 1 when the
+// resize payload is malformed (CPython's ValueError -> exit 1), else 0.
+pub fn fire(kind: u8, payload: str, master: i32, pid: i32, log_fd: i32, timer: std.time.Timer) -> u8 needs { PtyShim, std.sys.Stdio, std.sys.Clock } {
+    if kind == 0 {
+        // key: write the payload bytes to the master
+        let bytes: Vec<u8> = std.bytes.of_str(payload)
+        let _: i64 = PtyShim.write_fd(master, bytes)
+        let repr: str = harness.pyargs.py_repr_str(payload)
+        log_line(log_fd, timer, "key ${repr}")
+        return 0
+    }
+    if kind == 1 {
+        // resize: payload "COLSxROWS" — exactly one 'x', both ints
+        let pr = parse_resize(payload)
+        if pr.2 != 0 {
+            return 1 // CPython's split("x")/int() ValueError -> exit 1
+        }
+        let cols: i64 = pr.0
+        let rows: i64 = pr.1
+        let _: i64 = PtyShim.set_winsize(master, rows.to_i32(), cols.to_i32())
+        let _: i64 = PtyShim.kill_pid(pid, SIGWINCH) // ESRCH passes, as Python
+        log_line(log_fd, timer, "resize ${cols}x${rows} + SIGWINCH")
+        return 0
+    }
+    if kind == 2 {
+        let _: i64 = PtyShim.kill_pid(pid, SIGWINCH)
+        log_line(log_fd, timer, "sigwinch")
+        return 0
+    }
+    // unknown kinds: Python consumes them silently
+    0
+}
+
+// The resize payload "COLSxROWS": exactly one 'x', both sides ints.
+// Returns (cols, rows, error) — error 1 mirrors CPython's ValueError.
+pub fn parse_resize(payload: str) -> (i64, i64, u8) {
+    let pb: [u8] = payload
+    let n: u64 = pb.len()
+    let x_at: u64 = 0
+    let has_x: bool = false
+    let i: u64 = 0
+    while i < n {
+        if pb[i] == 120 {
+            // 'x'
+            if has_x {
+                return (0, 0, 1) // more than one 'x' — split("x") unpack fails
+            }
+            x_at = i
+            has_x = true
+        }
+        i = i + 1
+    }
+    if !has_x {
+        return (0, 0, 1)
+    }
+    let cols_s: str = payload[0..x_at].clone()
+    let rows_s: str = payload[x_at + 1..].clone()
+    let cols: i64 = std.num.parse_i64(cols_s) ?? std.i64.MIN
+    let rows: i64 = std.num.parse_i64(rows_s) ?? std.i64.MIN
+    if cols == std.i64.MIN || rows == std.i64.MIN {
+        return (0, 0, 1)
+    }
+    (cols, rows, 0)
+}
+
+// Parse --at specs (delay:kind:payload, split(":", 2)) into events sorted by
+// delay (stable, like Python's events.sort). Returns (events, error_code,
+// error_spec): 0 ok, 2 bad spec (argparse error, exit 2), 1 bad float
+// (CPython ValueError, exit 1).
+pub fn build_events(at_specs: Vec<str>) -> (Vec<Event>, u8, str) {
+    let events: Vec<Event> = Vec.new()
+    let err_code: u8 = 0
+    let err_spec: str = ""
+    for spec in at_specs.view_of() {
+        let (at, code) = harness.pyargs.parse_at_spec(spec)
+        if code != 0 {
+            err_code = code
+            err_spec = spec.clone()
+            break
+        }
+        events.push(Event { delay_ns: secs_to_ns(at.delay_s), kind: kind_code(at.kind), payload: at.payload })
+    }
+    if err_code != 0 {
+        return (events, err_code, err_spec)
+    }
+    // Stable insertion sort by delay_ns over an index permutation (Python's
+    // list.sort is stable; ties keep input order).
+    let n: u64 = events.len()
+    let idx: Vec<u64> = Vec.new()
+    let z: u64 = 0
+    while z < n {
+        idx.push(z)
+        z = z + 1
+    }
+    let i: u64 = 1
+    while i < n {
+        let cur: u64 = idx[i]
+        let cur_delay: u64 = events[cur].delay_ns
+        let j: i64 = i.to_i64() - 1
+        while j >= 0 && events[idx[j.to_u64()]].delay_ns > cur_delay {
+            idx[j.to_u64() + 1] = idx[j.to_u64()]
+            j = j - 1
+        }
+        idx[(j + 1).to_u64()] = cur
+        i = i + 1
+    }
+    let sorted: Vec<Event> = Vec.new()
+    let k: u64 = 0
+    while k < n {
+        let e = events[idx[k]]
+        sorted.push(Event { delay_ns: e.delay_ns, kind: e.kind, payload: e.payload.clone() })
+        k = k + 1
+    }
+    (sorted, 0, "")
+}
+
+priv fn kind_code(kind: str) -> u8 {
+    if kind == "key" {
+        return 0
+    }
+    if kind == "resize" {
+        return 1
+    }
+    if kind == "sigwinch" {
+        return 2
+    }
+    3 // ignored, as Python
+}
+
+// --- tests -------------------------------------------------------------------
+
+test "decode_reap mirrors the Python WIFEXITED/WIFSIGNALED mapping" {
+    assert decode_reap(-1) == -2
+    assert decode_reap((1 << 32) | 0) == 0
+    assert decode_reap((1 << 32) | 3) == 3
+    assert decode_reap((2 << 32) | 9) == 137 // SIGKILL -> 128+9
+    assert decode_reap((2 << 32) | 28) == 156
+    assert decode_reap(3 << 32) == -2 // stopped -> the None path
+}
+
+test "secs_to_ns clamps like the Python float comparisons" {
+    assert secs_to_ns(1.5) == 1_500_000_000
+    assert secs_to_ns(0.0) == 0
+    assert secs_to_ns(-2.0) == 0 // fires immediately, as Python
+    assert secs_to_ns(std.f64.INFINITY) == 9_000_000_000_000_000_000
+}
+
+test "build_events parses and stable-sorts --at specs" {
+    let specs: Vec<str> = ["2.0:key:q", "0.5:key:n", "1.0:resize:100x30", "1.5:sigwinch"]
+    let (events, code, spec) = build_events(specs)
+    assert code == 0 && spec == ""
+    assert events.len() == 4
+    let specs2: Vec<str> = ["2.0:key:q", "0.5:key:n"]
+    let (ev2, code2, _) = build_events(specs2)
+    assert code2 == 0
+    assert ev2[0].delay_ns == 500_000_000 && ev2[0].kind == 0 && ev2[0].payload == "n"
+    assert ev2[1].delay_ns == 2_000_000_000 && ev2[1].kind == 0 && ev2[1].payload == "q"
+    // Ties keep input order (stable sort).
+    let specs3: Vec<str> = ["1.0:key:a", "1.0:key:b"]
+    let (ev3, _, _) = build_events(specs3)
+    assert ev3[0].payload == "a" && ev3[1].payload == "b"
+    // Error codes: bad spec -> 2, bad float -> 1.
+    let (_, c1, s1) = build_events(["nope"])
+    assert c1 == 2 && s1 == "nope"
+    let (_, c2, _) = build_events(["abc:key:n"])
+    assert c2 == 1
+}
+
+test "parse_resize mirrors the Python split('x')/int() failures" {
+    let (c, r, e) = parse_resize("100x30")
+    assert e == 0 && c == 100 && r == 30
+    let (_, _, e1) = parse_resize("100")
+    assert e1 == 1 // no 'x' — unpack fails
+    let (_, _, e2) = parse_resize("10x20x30")
+    assert e2 == 1 // two 'x' — three-part unpack fails
+    let (_, _, e3) = parse_resize("abx30")
+    assert e3 == 1 // int() fails
+    let (_, _, e4) = parse_resize("10xx")
+    assert e4 == 1
+    let (c5, r5, e5) = parse_resize("0x0")
+    assert e5 == 0 && c5 == 0 && r5 == 0
+}

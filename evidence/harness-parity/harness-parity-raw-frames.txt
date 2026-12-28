@@ -1,0 +1,31 @@
+# harness parity — raw capture + replayed frame comparison (deliverable 4)
+
+## raw captures (both harness runs of the client under identical --at schedules)
+43e67df6b69e09bbf6455da9892946db3049a6f6121434639b74222be69cdbfb  py-h2.raw
+43e67df6b69e09bbf6455da9892946db3049a6f6121434639b74222be69cdbfb  bl-h2.raw
+cmp: BYTE-IDENTICAL (162977 bytes each)
+
+## replayed manifests (render_capture.py on py-h2.raw vs blood render_capture on bl-h2.raw)
+--- python-rendered manifest:
+f-01-80x24.txt sel=[1/8] size=80x24
+f-02-80x24.txt sel=[1/8] size=80x24
+f-03-80x24.txt sel=[2/8] size=80x24
+f-04-80x24.txt sel=[1/8] size=80x24
+f-05-80x24.txt sel=[1/8] size=80x24
+f-06-100x30.txt sel=[1/8] size=100x30
+f-07-100x30.txt sel=[1/8] size=100x30
+--- blood-rendered manifest:
+f-01-80x24.txt sel=[1/8] size=80x24
+f-02-80x24.txt sel=[1/8] size=80x24
+f-03-80x24.txt sel=[2/8] size=80x24
+f-04-80x24.txt sel=[1/8] size=80x24
+f-05-80x24.txt sel=[1/8] size=80x24
+f-06-100x30.txt sel=[1/8] size=100x30
+f-07-100x30.txt sel=[1/8] size=100x30
+manifests: IDENTICAL
+
+## frames
+diff -r exit=0 output-lines=0 (0 = byte-identical)
+
+## bad-resize-payload exit codes
+python: 1 (ValueError traceback); blood: 1 (error message) — verified

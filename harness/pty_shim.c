@@ -12,7 +12,10 @@
 //       argv_blob is NUL-separated argv with a final NUL appended.
 //   venule_harness_set_winsize(master, rows, cols) -> 0 / -1   (TIOCSWINSZ)
 //   venule_harness_kill(pid, sig) -> 0 / -1
-//   venule_harness_write(master, data, len) -> bytes written / -1
+//   venule_harness_write(fd, data, len) -> bytes written / -1
+//       (the PTY master and the log/raw capture fds; plain write(2),
+//       EINTR retried)
+//   venule_harness_close(fd) -> 0 / -1
 //   venule_harness_read(master, buf, cap, timeout_ms)
 //       poll(POLLIN, timeout) + one read: >0 bytes, 0 timeout-or-EOF,
 //       -1 error (EIO once the slave side is gone, mirroring Python's
@@ -67,7 +70,10 @@ long long venule_harness_spawn(int rows, int cols, const char *argv_blob, size_t
     ws.ws_col = (unsigned short)cols;
     ws.ws_xpixel = 0;
     ws.ws_ypixel = 0;
-    ioctl(master, TIOCSWINSZ, &ws); // pty-pair size before the child opens the slave
+    ioctl(master, TIOCSWINSZ, &ws); // best-effort pre-fork; macOS only accepts
+                                    // TIOCSWINSZ on the master once the slave
+                                    // has been opened, so the harness also
+                                    // sets the size post-fork (Python parity).
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
@@ -82,12 +88,14 @@ long long venule_harness_spawn(int rows, int cols, const char *argv_blob, size_t
         close(master); // the parent keeps the master; the child needs no copy
         // Normalize inherited signal state before exec (Python's child
         // inherits CPython's near-default dispositions; the Blood runtime
-        // may differ). Unblock everything; restore defaults for the signals
-        // a PTY child should see defaulted. The client re-installs its own
-        // SIGWINCH handler in term_init.
+        // may differ). Unblock everything (mask bits are BLOCKED signals:
+        // sigfillset+SIG_UNBLOCK is the unblock-all idiom — sigfillset+
+        // SIG_SETMASK would block all, verified empirically on macOS) and
+        // restore defaults for the signals a PTY child should see defaulted.
+        // The client re-installs its own SIGWINCH handler in term_init.
         sigset_t all;
         sigfillset(&all);
-        sigprocmask(SIG_SETMASK, &all, NULL);
+        sigprocmask(SIG_UNBLOCK, &all, NULL);
         struct sigaction dfl;
         memset(&dfl, 0, sizeof(dfl));
         dfl.sa_handler = SIG_DFL;
@@ -115,6 +123,10 @@ int venule_harness_set_winsize(int master, int rows, int cols) {
 
 int venule_harness_kill(int pid, int sig) {
     return kill((pid_t)pid, sig) == 0 ? 0 : -1; // ESRCH -> -1 (Python's ProcessLookupError pass)
+}
+
+int venule_harness_close(int fd) {
+    return close(fd) == 0 ? 0 : -1;
 }
 
 long long venule_harness_write(int master, const char *data, size_t len) {

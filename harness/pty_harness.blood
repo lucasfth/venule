@@ -1,0 +1,203 @@
+namespace harness.pty_harness
+
+// ---------------------------------------------------------------------------
+// harness.pty_harness — staged PTY harness for venule acceptance runs
+// (P5 port of harness/pty_harness.py; same CLI contract).
+//
+// Feeds keys AFTER render starts, guards every run with the timeout (the
+// Python tool's SIGALRM -> kill path, checked deterministically at the
+// deadline), and drives resize with TIOCSWINSZ + SIGWINCH. Captures all PTY
+// output to a log with relative timestamps so grid renders, navigation,
+// resize and quit are auditable, and optionally to a raw file for the
+// renderer.
+//
+// Usage:
+//   pty_harness [--rows R] [--cols C] [--timeout S] [--log PATH] [--raw PATH]
+//               [--at SECS:kind:args ...]
+//               -- cmd arg ...
+//
+// Repeat --at in any order; each is scheduled at an absolute delay from
+// start; kinds key|resize|sigwinch. Exits with the child's exit code, or
+// 124 on alarm timeout.
+//
+// The OS primitives live in the C shim via harness.ptyrun.PtyShim (the
+// client host_term.c / terminal-probe pty_probe.c pattern); scheduling,
+// logging and raw-writing logic is this module + harness.ptyrun +
+// harness.pyargs, mirroring the Python tool's structure. One top-level decl
+// per entry module keeps the build entry unique (client config_dump pattern).
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, harness.ptyrun.PtyShim } {
+        let argv: Vec<str> = std.os.args()
+        let names: Vec<str> = ["rows", "cols", "timeout", "log", "raw"]
+        let multi: Vec<str> = ["at"]
+        let (parsed, perr) = harness.pyargs.parse_args(argv, names, multi)
+        if !perr.is_empty() {
+            std.sys.Stdio.eprintln("pty_harness: error: ${perr}")
+            return 2
+        }
+        let (rows_i, rerr) = harness.pyargs.get_int(parsed, "rows", 24)
+        if !rerr.is_empty() {
+            std.sys.Stdio.eprintln("pty_harness: error: ${rerr}")
+            return 2
+        }
+        let (cols_i, cerr) = harness.pyargs.get_int(parsed, "cols", 80)
+        if !cerr.is_empty() {
+            std.sys.Stdio.eprintln("pty_harness: error: ${cerr}")
+            return 2
+        }
+        let (timeout_f, terr) = harness.pyargs.get_float(parsed, "timeout", 20.0)
+        if !terr.is_empty() {
+            std.sys.Stdio.eprintln("pty_harness: error: ${terr}")
+            return 2
+        }
+        let log_path: str = harness.pyargs.get_str(parsed, "log", "/dev/stderr")
+        let raw_path: str = harness.pyargs.get_str(parsed, "raw", "")
+        let at_specs: Vec<str> = harness.pyargs.get_multi(parsed, "at")
+
+        // cmd: the remainder, minus one leading "--" (argparse REMAINDER keeps
+        // the separator in the remainder; the Python tool strips it too).
+        let cmd: Vec<str> = Vec.new()
+        let start_k: u64 = if parsed.rest.len() > 0 && parsed.rest[0] == "--" { 1u64 } else { 0u64 }
+        let k: u64 = start_k
+        while k < parsed.rest.len() {
+            let item: str = parsed.rest[k].clone()
+            cmd.push(item)
+            k = k + 1u64
+        }
+        if cmd.len() == 0u64 {
+            std.sys.Stdio.eprintln("pty_harness: error: no command")
+            return 2
+        }
+
+        // Parse --at specs into sorted events.
+        let (events, ev_err, ev_spec) = harness.ptyrun.build_events(at_specs)
+        if ev_err == 2u8 {
+            std.sys.Stdio.eprintln("pty_harness: error: bad --at spec: ${ev_spec}")
+            return 2
+        }
+        if ev_err == 1u8 {
+            // CPython's float() ValueError is an uncaught traceback (exit 1).
+            std.sys.Stdio.eprintln("pty_harness: --at delay is not a float: '${ev_spec}'")
+            return 1
+        }
+
+        // Log file: append mode, as Python's open(log, "a").
+        let log_linear = std.sys.Fs.open(log_path, std.sys.OpenHow.Append)?
+        let log_fd: i32 = std.os.into_raw(log_linear)
+        // Raw capture: create/truncate, as Python's open(raw, "wb"); -1 = none.
+        let raw_fd: i32 = if raw_path.is_empty() {
+            -1
+        } else {
+            let raw_linear = std.sys.Fs.open(raw_path, std.sys.OpenHow.Truncate)?
+            std.os.into_raw(raw_linear)
+        }
+
+        // forkpty the command under the PTY at the requested window size.
+        let rows: i32 = rows_i.to_i32()
+        let cols: i32 = cols_i.to_i32()
+        let packed: i64 = harness.ptyrun.spawn(rows, cols, cmd)
+        if packed < 0 {
+            std.sys.Stdio.eprintln("pty_harness: pty spawn failed")
+            let _: i64 = harness.ptyrun.PtyShim.close_fd(log_fd)
+            if raw_fd >= 0 {
+                let _: i64 = harness.ptyrun.PtyShim.close_fd(raw_fd)
+            }
+            return 1
+        }
+        let master: i32 = harness.ptyrun.master_of(packed)
+        let pid: i32 = harness.ptyrun.pid_of(packed)
+        // Initial window size on the master; propagates to the slave. The
+        // Python tool does this after pty.fork(); the shim's pre-fork set is
+        // NOT visible to the slave on macOS (verified empirically: the child
+        // fell back to 24x80), so the post-fork set is the load-bearing one.
+        let _: i64 = harness.ptyrun.PtyShim.set_winsize(master, rows, cols)
+        let timer = std.time.Timer.start()
+        let cmd_repr: str = harness.pyargs.py_repr_list(cmd)
+        harness.ptyrun.log_line(log_fd, timer, "start ${cmd_repr} at ${cols}x${rows}")
+        let timeout_ns: u64 = harness.ptyrun.secs_to_ns(timeout_f)
+
+        let timed_out: bool = false
+        let exit_code: i64 = -2 // the Python "None" sentinel
+        let ev_idx: u64 = 0
+        loop {
+            // Next event deadline (or the timeout), as Python's drain deadline.
+            let deadline_ns: u64 = if ev_idx < events.len() {
+                std.num.min(events[ev_idx].delay_ns, timeout_ns)
+            } else {
+                timeout_ns
+            }
+            harness.ptyrun.drain(master, log_fd, raw_fd, timer, deadline_ns)
+
+            // The alarm guard: Python's SIGALRM handler kills the child at the
+            // timeout; the deterministic equivalent checks the deadline here.
+            if !timed_out && timer.elapsed_ns() >= timeout_ns {
+                harness.ptyrun.log_line(log_fd, timer, "ALARM timeout")
+                let _: i64 = harness.ptyrun.PtyShim.kill_pid(pid, harness.ptyrun.SIGKILL)
+                timed_out = true
+            }
+
+            // Fire any events whose delay has passed.
+            while ev_idx < events.len() && timer.elapsed_ns() >= events[ev_idx].delay_ns {
+                let ev_kind: u8 = events[ev_idx].kind
+                let ev_payload: str = events[ev_idx].payload.clone()
+                let ferr: u8 = harness.ptyrun.fire(ev_kind, ev_payload, master, pid, log_fd, timer)
+                ev_idx = ev_idx + 1u64
+                if ferr == 1u8 {
+                    // CPython's ValueError on a bad resize payload -> exit 1.
+                    std.sys.Stdio.eprintln("pty_harness: bad resize payload: '${ev_payload}'")
+                    let _: i64 = harness.ptyrun.PtyShim.close_fd(log_fd)
+                    if raw_fd >= 0 {
+                        let _: i64 = harness.ptyrun.PtyShim.close_fd(raw_fd)
+                    }
+                    return 1
+                }
+            }
+
+            // Reap the child (WNOHANG).
+            let r: i64 = harness.ptyrun.PtyShim.reap(pid, 0)
+            if r >= 0 {
+                exit_code = harness.ptyrun.decode_reap(r)
+                let code_s: str = harness.ptyrun.fmt_code(exit_code)
+                harness.ptyrun.log_line(log_fd, timer, "child exited code=${code_s}")
+                break
+            }
+
+            if timer.elapsed_ns() >= timeout_ns {
+                break
+            }
+        }
+
+        // Final drain, as Python's drain(now + 0.3).
+        let now_ns: u64 = timer.elapsed_ns()
+        harness.ptyrun.drain(master, log_fd, raw_fd, timer, now_ns + 300_000_000)
+
+        // Final reap: the child may have exited right as we broke out;
+        // ChildProcessError -> exit_code 0, the Python tool's quirk.
+        if exit_code == -2 {
+            let r2: i64 = harness.ptyrun.PtyShim.reap(pid, 1)
+            exit_code = if r2 < 0 {
+                0
+            } else {
+                harness.ptyrun.decode_reap(r2)
+            }
+            let code_s: str = harness.ptyrun.fmt_code(exit_code)
+            harness.ptyrun.log_line(log_fd, timer, "child exited code=${code_s}")
+        }
+
+        let final_code: i64 = if timed_out {
+            124
+        } else if exit_code == -2 {
+            124
+        } else {
+            exit_code
+        }
+        harness.ptyrun.log_line(log_fd, timer, "harness done exit=${final_code}")
+        let _: i64 = harness.ptyrun.PtyShim.close_fd(log_fd)
+        if raw_fd >= 0 {
+            let _: i64 = harness.ptyrun.PtyShim.close_fd(raw_fd)
+        }
+        return final_code.to_u8()
+    }
+}

@@ -1,0 +1,43 @@
+# harness parity — structural log comparison (deliverable 4)
+# sequence: --at 1.5:key:n --at 2.5:key:p --at 3.5:resize:100x30 --at 4.5:sigwinch --at 5.5:key:s --at 6.0:key:q
+#   python3 ../harness/pty_harness.py --timeout 12 --log py-h2.log --raw py-h2.raw -- <sequence> -- ./client
+#   ../harness/pty_harness    --timeout 12 --log bl-h2.log --raw bl-h2.raw -- <sequence> -- ./client
+# timestamps normalized [ x.yyy ] -> [T]; pty<...> chunk lines excluded (chunk boundaries are read-timing dependent)
+
+## python side (normalized structural lines)
+[T] start ['./client'] at 80x24
+[T] key 'n'
+[T] key 'p'
+[T] resize 100x30 + SIGWINCH
+[T] sigwinch
+[T] key 's'
+[T] key 'q'
+[T] child exited code=0
+[T] harness done exit=0
+
+## blood side (normalized structural lines)
+[T] start ['./client'] at 80x24
+[T] key 'n'
+[T] key 'p'
+[T] resize 100x30 + SIGWINCH
+[T] sigwinch
+[T] key 's'
+[T] key 'q'
+[T] child exited code=0
+[T] harness done exit=0
+
+## diff
+IDENTICAL (exit 0)
+
+## timeout path (--timeout 2 -- /bin/cat, timestamps normalized)
+python:
+[T] start ['/bin/cat'] at 80x24
+[T] ALARM timeout
+[T] child exited code=137
+[T] harness done exit=124
+blood:
+[T] start ['/bin/cat'] at 80x24
+[T] ALARM timeout
+[T] child exited code=137
+[T] harness done exit=124
+both exit 124; ALARM->SIGKILL->137->124 sequence identical

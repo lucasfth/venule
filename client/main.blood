@@ -225,12 +225,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             if copy_cursor > 0 { copy_cursor = copy_cursor - 1 }
                             if copy_cursor < copy_top { copy_top = copy_cursor }
                             if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
-                            let nl = client.render.codepoint_count(copy_lines[copy_cursor])
+                            let nl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
                             if copy_col >= nl { copy_col = if nl > 0 { nl - 1 } else { 0 } }
                         } else if label == "down" || label == "j" {
                             if copy_cursor < max_row { copy_cursor = copy_cursor + 1 }
                             if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
-                            let nl = client.render.codepoint_count(copy_lines[copy_cursor])
+                            let nl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
                             if copy_col >= nl { copy_col = if nl > 0 { nl - 1 } else { 0 } }
                         } else if label == "left" || label == "h" {
                             if copy_col > 0 { copy_col = copy_col - 1 }
@@ -261,7 +261,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         } else if label == "end" || label == "$" {
                             copy_col = if cur_len > 0 { cur_len - 1 } else { 0 }
                         } else if label == "^" {
-                            let ln = copy_lines[copy_cursor]
+                            let ln = if n_lines > 0 { copy_lines[copy_cursor].clone() } else { "" }
                             let idx: u64 = 0
                             let fnb: u64 = 0
                             let found = false

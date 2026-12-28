@@ -413,6 +413,23 @@ test "copy_frame degrades on tiny sizes" {
     assert copy_frame(2, 20, input).split("\r\n").len() == 2
 }
 
+test "copy_frame renders an empty snapshot without crashing" {
+    let lines: Vec<str> = Vec.new()
+    // Empty copy_lines (failed read / empty pane): every content row is
+    // blank and the status shows r1/0 — the router guards its own indexing,
+    // but the frame itself must stay a valid rows x cols grid.
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0 }
+    let f = copy_frame(5, 40, input)
+    let rows_out = f.split("\r\n")
+    assert rows_out.len() == 5
+    let ok = true
+    for l in rows_out {
+        if codepoint_count(l) != 40 { ok = false }
+    }
+    assert ok
+    assert rows_out[4].contains("r1/0")
+}
+
 // ---------------------------------------------------------------------------
 // picker view (P3b row 12) — the omni-style picker frame. herdr's omni is a
 // server-side overlay; venule renders the picker as a dedicated view:

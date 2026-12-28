@@ -1,0 +1,28 @@
+# P10 proof scratch config — mirrors Lucas's live config shape (same [keys]
+# overrides) PLUS the two worktree bindings his config leaves unset (audit
+# Appendix A: open_worktree/remove_worktree default UNSET; new_worktree
+# prefix+shift+g stays at the herdr default). The live config is NOT
+# modified; this file only configures VENULE's key table via --config (the
+# herdr server keeps reading ~/.config/herdr/config.toml).
+onboarding = false
+
+[theme]
+name = "catppuccin"
+
+[ui]
+prompt_new_tab_name = false
+
+[keys]
+prefix = "ctrl+b"
+goto = []
+next_agent = "prefix+ctrl+j"
+previous_agent = "prefix+ctrl+k"
+focus_agent = "prefix+ctrl+alt+1..9"
+copy_mode = ["prefix+[", "prefix+alt+[", "prefix+alt+8"]
+split_vertical = "prefix+|"
+split_horizontal = "prefix+-"
+reload_config = "prefix+r"
+detach = "prefix+d"
+# P10 proof additions (unset in the live config):
+open_worktree = "prefix+shift+y"
+remove_worktree = "prefix+shift+u"

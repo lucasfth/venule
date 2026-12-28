@@ -399,6 +399,12 @@ pub struct SnapshotWorkspace {
     pub git_behind: i64
     pub host_load: str
     pub host_storage: str
+    // P10/UG11: the workspace's worktree membership (ClientShellWorktree,
+    // wire.rs:1037-1042) — the herdr worktree guards (New/Open require a
+    // repo-PARENT workspace; Remove requires a linked checkout) read
+    // is_linked_worktree from here (worktrees.rs:186-212).
+    pub worktree_linked: bool
+    pub worktree_label: str
 }
 
 // Persistent endpoint session. rx holds partial-frame leftovers between
@@ -772,6 +778,17 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
                             }
                             .None => { }
                         }
+                        // P10/UG11: the worktree membership (Option —
+                        // opt_field flattens null/absent).
+                        let wt_linked = false
+                        let wt_label = ""
+                        match x.opt_field("worktree")? {
+                            .Some(w) => {
+                                wt_linked = w.bool_or("is_linked_worktree", false)?
+                                wt_label = w.str_or("label", "")?
+                            }
+                            .None => { }
+                        }
                         ws_out.push(SnapshotWorkspace {
                             workspace_id: x.str_or("workspace_id", "")?,
                             active_tab_id: x.str_or("active_tab_id", "")?,
@@ -783,7 +800,9 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
                             git_ahead,
                             git_behind,
                             host_load,
-                            host_storage
+                            host_storage,
+                            worktree_linked: wt_linked,
+                            worktree_label: wt_label
                         })
                     }
                     .None => { break }

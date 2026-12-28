@@ -175,7 +175,7 @@ priv fn sidebar_groups(
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, client.host.HostTerm, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let rc = client.host.HostTerm.term_init()
         if rc != 0 {
             std.sys.Stdio.eprintln("venule: host terminal init failed (rc ${rc}; a tty is required)")
@@ -282,6 +282,21 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let announcement_active = false
         let announcement_scroll: u64 = 0
         let announcement_dismissed = ""
+        // P10/UG11 (DESIGN-p10 §2): the worktree overlay state (create/
+        // open/remove — herdr worktrees.rs:26-160).
+        let wt_create_active = false
+        let wt_open_active = false
+        let wt_remove_active = false
+        let wt_ws_id = ""
+        let wt_repo_name = ""
+        let wt_branch = ""
+        let wt_checkout_path = ""
+        let wt_error = ""
+        let wt_open_entries: Vec<str> = Vec.new()
+        let wt_open_paths: Vec<str> = Vec.new()
+        let wt_open_sel: u64 = 0
+        let wt_remove_path = ""
+        let wt_remove_force = false
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
         // the command manifest, popup surface and popup input live there
@@ -588,13 +603,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_RIGHT {
                         if menu_active {
                             menu_active = false
-                        } else if !copy_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active && !announcement_active {
+                        } else if !copy_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active && !announcement_active && !wt_create_active && !wt_open_active && !wt_remove_active {
                             menu_active = true
                             menu_sel = 0
                         }
                         continue
                     }
-                    if menu_active || whatsnew_active || announcement_active { continue }
+                    if menu_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active { continue }
                     if copy_active {
                         // --- copy-mode mouse: drag selection + view scroll
                         // (herdr's mode-agnostic selection machinery,
@@ -1111,6 +1126,125 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         }
                         continue
                     }
+
+                    // --- P10/UG11: the worktree overlays (herdr
+                    // worktrees.rs:26-160: create = branch text input +
+                    // checkout preview; open = selectable entries; remove =
+                    // confirm with the dirty-worktree force retry.
+                    // ---
+                    if wt_create_active {
+                        if label == "esc" {
+                            wt_create_active = false
+                            need_clear = true
+                        } else if label == "enter" {
+                            let br = wt_branch.trim()
+                            if br.is_empty() {
+                                wt_error = "branch is required"
+                            } else {
+                                let (wok, code_or_tab, wt_path) = client.api.worktree_create(wt_ws_id.clone(), br) ?? (false, "", "")
+                                if wok {
+                                    wt_create_active = false
+                                    // herdr's create-and-open (worktrees.rs:
+                                    // 466-477): WorktreeCreated {tab} ->
+                                    // tab_focus(new tab).
+                                    if !code_or_tab.is_empty() {
+                                        let _tok = client.api.tab_focus(code_or_tab.clone()) ?? false
+                                    }
+                                    note = "worktree created: ${wt_path}"
+                                    note_ticks = 60
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                    total = panes.len()
+                                    if total > 0 {
+                                        let new_sel = if sel >= total { total - 1 } else { sel }
+                                        for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                        sel = new_sel
+                                    }
+                                    need_clear = true
+                                } else {
+                                    wt_error = "worktree.create failed (${code_or_tab})"
+                                }
+                            }
+                        } else if label == "bs" || label == "ctrl+h" {
+                            if !wt_branch.is_empty() {
+                                let ln = wt_branch.len()
+                                let cut = ln - 1
+                                while cut > 0 && (wt_branch.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                wt_branch = wt_branch[0..cut].clone()
+                            }
+                            wt_checkout_path = client.worktreemgr.checkout_path_preview(ep_session.snapshot.worktree_directory, wt_repo_name, wt_branch)
+                        } else if client.keymaps.is_printable(label) {
+                            wt_branch.push(label)
+                            wt_checkout_path = client.worktreemgr.checkout_path_preview(ep_session.snapshot.worktree_directory, wt_repo_name, wt_branch)
+                        }
+                        continue
+                    }
+                    if wt_open_active {
+                        if label == "esc" {
+                            wt_open_active = false
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            if wt_open_sel + 1 < wt_open_entries.len() { wt_open_sel = wt_open_sel + 1 }
+                        } else if label == "k" || label == "up" {
+                            if wt_open_sel > 0 { wt_open_sel = wt_open_sel - 1 }
+                        } else if label == "enter" {
+                            if wt_open_sel < wt_open_paths.len() {
+                                let (wok, code_or_tab) = client.api.worktree_open(wt_ws_id.clone(), wt_open_paths[wt_open_sel].clone()) ?? (false, "")
+                                if wok {
+                                    wt_open_active = false
+                                    // focus:true already moved the server focus
+                                    // (worktrees.rs:311-330); refresh the lists.
+                                    note = "worktree opened (${code_or_tab})"
+                                    note_ticks = 60
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                    total = panes.len()
+                                    if total > 0 {
+                                        let new_sel = if sel >= total { total - 1 } else { sel }
+                                        for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                        sel = new_sel
+                                    }
+                                    need_clear = true
+                                } else {
+                                    wt_error = "worktree.open failed (${code_or_tab})"
+                                }
+                            }
+                        }
+                        continue
+                    }
+                    if wt_remove_active {
+                        if label == "esc" {
+                            wt_remove_active = false
+                            need_clear = true
+                        } else if label == "enter" {
+                            let (rok, code) = client.api.worktree_remove(wt_ws_id.clone(), wt_remove_force) ?? (false, "")
+                            if rok {
+                                wt_remove_active = false
+                                note = "worktree removed: ${wt_remove_path}"
+                                note_ticks = 60
+                                panes = client.api.pane_list() ?? Vec.new()
+                                workspaces = client.api.workspace_list() ?? Vec.new()
+                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                total = panes.len()
+                                if total > 0 {
+                                    let new_sel = if sel >= total { total - 1 } else { sel }
+                                    for i in 0..panes.len() { if panes[i].focused { new_sel = i } }
+                                    sel = new_sel
+                                }
+                                need_clear = true
+                            } else if code == "dirty_worktree_requires_force" {
+                                // herdr worktrees.rs:501-510: the dirty retry.
+                                wt_remove_force = true
+                                wt_error = "dirty — enter again to force"
+                            } else {
+                                wt_error = "worktree.remove failed (${code})"
+                            }
+                        }
+                        continue
+                    }
+
 
                     // --- P8: confirm-close dialog (UG9). herdr's
                     // ConfirmClose overlay (state.rs:283; opened under
@@ -2393,6 +2527,105 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     }
                                     note_ticks = 40
                                 }
+                                .NewWorktree => {
+                                    // P10/UG11 (herdr worktrees.rs:166-227):
+                                    // the linked-worktree guard, worktree.list
+                                    // and the create overlay with the generated
+                                    // branch pre-fill (worktree.rs:21-31).
+                                    let ws_id = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { ws_id = panes[sel].workspace_id.clone() }
+                                    else { ws_id = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if client.worktreemgr.workspace_linked(ep_session.snapshot, ws_id) {
+                                        note = "New and open worktree actions start from the repo parent workspace."
+                                        note_ticks = 50
+                                    } else {
+                                        let wl = client.api.worktree_list(ws_id.clone()) ?? client.api.WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+                                        if wl.repo_name.is_empty() {
+                                            note = "ERR worktree.list"
+                                            note_ticks = 40
+                                        } else {
+                                            wt_create_active = true
+                                            wt_ws_id = ws_id
+                                            wt_repo_name = wl.repo_name.clone()
+                                            wt_error = ""
+                                            let seed = std.sys.Clock.now()
+                                            wt_branch = client.worktreemgr.generated_branch_slug(seed)
+                                            wt_checkout_path = client.worktreemgr.checkout_path_preview(ep_session.snapshot.worktree_directory, wl.repo_name, wt_branch)
+                                            need_clear = true
+                                        }
+                                    }
+                                }
+                                .OpenWorktree => {
+                                    // P10/UG11: the guard + worktree.list +
+                                    // the open overlay (entries filtered
+                                    // !is_bare && !is_prunable — worktrees.rs:
+                                    // 404-437).
+                                    let ws_id = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { ws_id = panes[sel].workspace_id.clone() }
+                                    else { ws_id = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if client.worktreemgr.workspace_linked(ep_session.snapshot, ws_id) {
+                                        note = "New and open worktree actions start from the repo parent workspace."
+                                        note_ticks = 50
+                                    } else {
+                                        let wl = client.api.worktree_list(ws_id.clone()) ?? client.api.WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+                                        if wl.repo_name.is_empty() {
+                                            note = "ERR worktree.list"
+                                            note_ticks = 40
+                                        } else {
+                                            let entries: Vec<str> = Vec.new()
+                                            let paths: Vec<str> = Vec.new()
+                                            for ei in 0..wl.worktrees.len() {
+                                                let t = wl.worktrees[ei]
+                                                if !t.is_bare && !t.is_prunable {
+                                                    entries.push("${t.path} · ${client.worktreemgr.entry_label(t.branch, t.label)}")
+                                                    paths.push(t.path.clone())
+                                                }
+                                            }
+                                            if entries.len() == 0 {
+                                                note = "No Git worktrees found for this repo."
+                                                note_ticks = 50
+                                            } else {
+                                                wt_open_active = true
+                                                wt_ws_id = ws_id
+                                                wt_open_entries = entries
+                                                wt_open_paths = paths
+                                                wt_open_sel = 0
+                                                wt_error = ""
+                                                need_clear = true
+                                            }
+                                        }
+                                    }
+                                }
+                                .RemoveWorktree => {
+                                    // P10/UG11: the non-linked guard + the
+                                    // worktree.list lookup + the remove confirm
+                                    // (worktrees.rs:439-462).
+                                    let ws_id = ""
+                                    if ep_session.snapshot.focused_workspace_id.is_empty() && total > 0 { ws_id = panes[sel].workspace_id.clone() }
+                                    else { ws_id = ep_session.snapshot.focused_workspace_id.clone() }
+                                    if !client.worktreemgr.workspace_linked(ep_session.snapshot, ws_id) {
+                                        note = "This workspace is not a Herdr-managed worktree checkout."
+                                        note_ticks = 50
+                                    } else {
+                                        let wl = client.api.worktree_list(ws_id.clone()) ?? client.api.WorktreeListResult { repo_name: "", worktrees: Vec.new() }
+                                        let path = ""
+                                        for ti in 0..wl.worktrees.len() {
+                                            let t = wl.worktrees[ti]
+                                            if t.open_workspace_id == ws_id { path = t.path.clone() }
+                                        }
+                                        if path.is_empty() {
+                                            note = "This workspace is not a Herdr-managed worktree checkout."
+                                            note_ticks = 50
+                                        } else {
+                                            wt_remove_active = true
+                                            wt_ws_id = ws_id
+                                            wt_remove_path = path
+                                            wt_remove_force = false
+                                            wt_error = ""
+                                            need_clear = true
+                                        }
+                                    }
+                                }
                                 .RenameWorkspace => {
                                     rename_mode = true
                                     rename_target = "workspace"
@@ -2799,6 +3032,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let out = ""
                 out.push("\x1b[H")
                 out.push(client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if wt_create_active {
+                // P10/UG11: the worktree create overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.worktreemgr.create_frame(wt_repo_name, wt_branch, wt_checkout_path, wt_error, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if wt_open_active {
+                // P10/UG11: the worktree open overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.worktreemgr.open_frame(wt_open_entries, wt_open_sel, wt_error, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if wt_remove_active {
+                // P10/UG11: the worktree remove confirm.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols))
                 let _: i64 = client.host.write(out)
             } else if confirm_active {
                 // P8 (UG9): the confirm-close dialog (herdr's ConfirmClose

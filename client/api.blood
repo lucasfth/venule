@@ -106,8 +106,41 @@ pub fn pane_list() -> Vec<PaneRef> needs { std.sys.Unix, std.sys.Net } fails { s
 }
 
 // pane.read source=visible -> the pane's current screen text.
-pub fn pane_read(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+priv fn pane_read(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
     let req = "{\"id\":\"venule-read\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"visible\",\"format\":\"text\",\"lines\":${lines},\"strip_ansi\":true}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let read = result.field("read")?
+    read.str_or("text", "")?
+}
+
+// P6f: pane.read source=visible format=ansi -> the pane's current screen
+// as ANSI-encoded content: libghostty-vt's formatter re-serializes every
+// cell's style as a self-contained SGR run (reset-first, individual
+// \x1b[Nm sequences, 38;5;/38;2; colors, \r\n row separators) — herdr-src
+// src/app/api_helpers.rs:130-132 + vendor/libghostty-vt formatter; live
+// probe evidence/color/probe/. strip_ansi is ignored on the pane.read
+// path (format decides); false is sent for schema honesty, mirroring the
+// herdr CLI (src/cli/pane.rs:504-534). Parsed by client.ansi.parse_line
+// at the render boundary (DESIGN-p6f-color.md §1.4).
+pub fn pane_read_ansi(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let req = "{\"id\":\"venule-read-ansi\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"visible\",\"format\":\"ansi\",\"lines\":${lines},\"strip_ansi\":false}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let read = result.field("read")?
+    read.str_or("text", "")?
+}
+// P6f: pane.read source=recent format=ansi — the copy-mode scrollback
+// reader with SGR content (same capping as pane_read_recent above).
+pub fn pane_read_recent_ansi(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let capped = if lines > 1000 { 1000 } else { if lines < 1 { 1 } else { lines } }
+    let req = "{\"id\":\"venule-read-recent-ansi\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"recent\",\"format\":\"ansi\",\"lines\":${capped},\"strip_ansi\":false}}\n"
     let text = call(req)?
     let raw = std.bytes.of_str(text)
     let cursor = std.json.Cursor.new(raw)
@@ -122,7 +155,7 @@ pub fn pane_read(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.
 // 1000 and defaults to 80 — herdr-src src/app/api_helpers.rs:112-137,
 // ReadSource::Recent). This is how venule's copy mode fetches scrollback;
 // `visible` (above) stays the live-screen read (DESIGN-p6b-copy-mode.md §2).
-pub fn pane_read_recent(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+priv fn pane_read_recent(pane_id: str, lines: u64) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
     let capped = if lines > 1000 { 1000 } else { if lines < 1 { 1 } else { lines } }
     let req = "{\"id\":\"venule-read-recent\",\"method\":\"pane.read\",\"params\":{\"pane_id\":\"${pane_id}\",\"source\":\"recent\",\"format\":\"text\",\"lines\":${capped},\"strip_ansi\":true}}\n"
     let text = call(req)?
@@ -132,6 +165,22 @@ pub fn pane_read_recent(pane_id: str, lines: u64) -> str needs { std.sys.Unix, s
     let result = cursor.field("result")?
     let read = result.field("read")?
     read.str_or("text", "")?
+}
+
+test "pane_read_ansi fetches styled content over the live socket" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let pl = pane_list() ?? Vec.new()
+        if pl.len() == 0 { std.sys.Stdio.eprintln("no panes — skipping live ansi-read test"); return }
+        let pid = pl[0].pane_id.clone()
+        // A live pane always answers; the text may legitimately be empty,
+        // but a successful read echoes format=ansi in the envelope.
+        let ansi = pane_read_ansi(pid, 30) ?? "<fail>"
+        assert ansi != "<fail>"
+        std.sys.Stdio.eprintln("pane_read_ansi ok for ${pid} (${ansi.len()} bytes)")
+        let recent = pane_read_recent_ansi(pid, 50) ?? "<fail>"
+        assert recent != "<fail>"
+        std.sys.Stdio.eprintln("pane_read_recent_ansi ok (${recent.len()} bytes)")
+    }
 }
 
 test "pane_read_recent fetches scrollback over the live socket" {

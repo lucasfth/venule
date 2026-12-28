@@ -16,12 +16,18 @@ namespace harness.render_capture
 //   - The CSI final-byte scan uses std.text.is_alphabetic (Unicode alpha
 //     property) instead of CPython str.isalpha; identical on ASCII.
 //   - rows/cols <= 0 is not refused (Python's grid[-1] quirks aside).
+//
+// P6f addition: --colors=<v> (v other than ""/0/false) replays through
+// harness.vt.replay_styled and writes each frame with herdr-style SGR
+// runs per style region (grid_to_color). The default path is unchanged:
+// same frames, same manifest, byte-identical output (re-verified against
+// evidence/pane-layout/frames/).
 // ---------------------------------------------------------------------------
 
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let argv: Vec<str> = std.os.args()
-        let names: Vec<str> = ["raw", "rows", "cols", "out", "prefix"]
+        let names: Vec<str> = ["raw", "rows", "cols", "out", "prefix", "colors"]
         let multi: Vec<str> = Vec.new()
         let (parsed, perr) = harness.pyargs.parse_args(argv, names, multi)
         if !perr.is_empty() {
@@ -31,6 +37,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         let raw_path: str = harness.pyargs.get_str(parsed, "raw", "")
         let out_dir: str = harness.pyargs.get_str(parsed, "out", "")
         let prefix: str = harness.pyargs.get_str(parsed, "prefix", "frame")
+        // P6f: --colors=1 (or any value other than ""/0/false) replays with
+        // per-cell SGR tracking and writes frames with herdr-style color
+        // runs; the default stays byte-identical to the documented contract.
+        let colors_val: str = harness.pyargs.get_str(parsed, "colors", "")
+        let colors_on: bool = colors_val != "" && colors_val != "0" && colors_val != "false"
         if raw_path.is_empty() {
             std.sys.Stdio.eprintln("render_capture: error: the following arguments are required: --raw")
             return 2
@@ -54,24 +65,37 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
 
         let bytes: Vec<u8> = std.sys.Fs.read(raw_path)?
         let stream: str = std.text.from_utf8_lossy(bytes)
-        let snapshots: Vec<Vec<Vec<u32>>> = harness.vt.replay(stream, rows, cols)
+        // P6f: the styled replay carries parallel style grids; the
+        // monochrome default path is unchanged.
+        let snapshots: Vec<Vec<Vec<u32>>> = Vec.new()
+        let sgrids: Vec<Vec<Vec<harness.vt.VStyle>>> = Vec.new()
+        if colors_on {
+            harness.vt.replay_styled(stream, rows, cols, mut snapshots, mut sgrids)
+        } else {
+            snapshots = harness.vt.replay(stream, rows, cols)
+        }
         std.sys.Fs.make_dir_all(out_dir)?
 
         let manifest: Vec<str> = Vec.new()
         let prev: str = ""
         let have_prev: bool = false
         let idx: u64 = 0
-        for grid in snapshots.view_of() {
+        let si: u64 = 0
+        while si < snapshots.len() {
+            let grid = snapshots[si]
             if harness.vt.all_blank(grid) {
+                si = si + 1u64
                 continue
             }
             let (frows, fcols) = harness.vt.frame_size(grid)
             if frows == 0u64 || fcols == 0u64 {
+                si = si + 1u64
                 continue
             }
             let trimmed: Vec<Vec<u32>> = harness.vt.trim_grid(grid, frows, fcols)
             let text: str = harness.vt.grid_to_text(trimmed)
             if have_prev && text == prev {
+                si = si + 1u64
                 continue // dedupe consecutive identical frames
             }
             prev = text.clone()
@@ -80,10 +104,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
             let sel: str = harness.vt.find_sel(text)
             let idx_s: str = harness.vt.fmt_idx2(idx)
             let fname: str = "${prefix}-${idx_s}-${fcols}x${frows}.txt"
-            let body: str = "${text}\n"
+            // P6f: with --colors the frame body carries SGR runs per
+            // style region (the manifest/dedupe contract is unchanged —
+            // it keys on the monochrome text).
+            let body: str = ""
+            if colors_on {
+                let sg = sgrids[si]
+                let trimmed_s: Vec<Vec<harness.vt.VStyle>> = harness.vt.trim_grid_s(sg, frows, fcols)
+                body.push(harness.vt.grid_to_color(trimmed, trimmed_s))
+            } else {
+                body.push(text)
+            }
+            body.push("\n")
             std.sys.write_text(std.path.join(out_dir, fname), body)?
             let entry: str = "${fname}${sel} size=${fcols}x${frows}"
             manifest.push(entry)
+            si = si + 1u64
         }
 
         // manifest.txt (Python: "\n".join(manifest) + "\n" — a lone newline

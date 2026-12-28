@@ -1,0 +1,890 @@
+namespace client.ansi
+
+// ---------------------------------------------------------------------------
+// client.ansi — P6f SGR parsing + herdr-model color emission.
+//
+// herdr's pane.read format=ansi returns ANSI-encoded SCREEN content:
+// libghostty-vt's formatter re-serializes every cell's style as a
+// self-contained SGR run — `\x1b[0m` first, then individual `\x1b[Nm`
+// sequences per attribute, then colors as `\x1b[38;5;N m` (indexed) or
+// `\x1b[38;2;R;G;B m` (RGB); rows are `\r\n`-separated
+// (.refs/herdr-src vendor/libghostty-vt/src/terminal/style.zig:341-430,
+// formatter.zig:1242; live probe evidence/color/probe/). venule has no VT
+// emulator and does not need one: the server already did the emulation, so
+// this module only parses SGR RUNS into per-cell styles and re-emits them
+// in herdr's own wire format.
+//
+// Color model (herdr, src/protocol/wire.rs:1516-1540 + render_ansi.rs:
+// 343-487): fg/bg are packed values whose top byte is the kind tag —
+//   0x00NNNNNN  named 16-color, NN = 1 black .. 8 gray, 9 darkgray .. 16
+//              white (0x00 = default/reset)
+//   0x01NNNNNN  indexed 256-color (NN = 0..255)
+//   0x02RRGGBB  24-bit RGB
+// modifier bits (ratatui/herdr): BOLD 1, DIM 2, ITALIC 4, UNDERLINED 8,
+// SLOW_BLINK 16, RAPID_BLINK 32, REVERSED 64, HIDDEN 128, CROSSED_OUT
+// 256; herdr's underline STYLE lives in bits 12-15 (wire.rs:1577-1594).
+// sgr_for() reproduces herdr's build_sgr VERBATIM: one joined sequence
+// `\x1b[0;<mods>;<fg>;<bg>m` (the leading "0" makes every run
+// self-contained — the same discipline herdr's blit and libghostty's
+// formatter use).
+//
+// Parsing is defensive: unknown CSI/OSC/ESC sequences are skipped without
+// emitting text (the formatter emits only SGR + text + \r\n today; a
+// future herdr could add more). SGR 58/59 (underline color) is parsed and
+// dropped — herdr's wire CellData has no underline-color field either
+// (wire.rs:697-709), so parity holds (DESIGN-p6f-color.md §5).
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct CellStyle {
+    pub fg: u64 // packed herdr color; 0 = default
+    pub bg: u64 // packed herdr color; 0 = default
+    pub modifier: u64 // herdr/ratatui modifier bits + underline style bits 12-15
+}
+
+pub const MOD_BOLD: u64 = 1
+pub const MOD_DIM: u64 = 2
+pub const MOD_ITALIC: u64 = 4
+pub const MOD_UNDERLINED: u64 = 8
+pub const MOD_SLOW_BLINK: u64 = 16
+pub const MOD_RAPID_BLINK: u64 = 32
+pub const MOD_REVERSED: u64 = 64
+pub const MOD_HIDDEN: u64 = 128
+pub const MOD_CROSSED_OUT: u64 = 256
+pub const UL_STYLE_MASK: u64 = 61440 // 0xF000 — herdr underline style bits 12-15
+
+// Named colors (herdr packing): yellow is venule's P6d highlight bg.
+pub const NAMED_YELLOW: u64 = 4 // -> SGR 43 (bg) / 33 (fg)
+
+pub fn default_style() -> CellStyle {
+    CellStyle { fg: 0, bg: 0, modifier: 0 }
+}
+
+pub fn is_default(s: CellStyle) -> bool {
+    s.fg == 0 && s.bg == 0 && s.modifier == 0
+}
+
+pub fn same_style(a: CellStyle, b: CellStyle) -> bool {
+    a.fg == b.fg && a.bg == b.bg && a.modifier == b.modifier
+}
+
+// Highlight overlays (DESIGN-p6f-color.md §2.3): venule's P6b/P6d highlight
+// codes compose ON TOP of the pane style; the highlight layer is applied
+// after parsing so pane SGR can never clobber it.
+//   selection (hl 1): add REVERSED — inverts the pane colors, visible on
+//     any background (herdr replaces fg/bg with contrast colors; venule's
+//     reverse-video approximation keeps the pane colors underneath).
+//   match (hl 2): replace bg with named yellow (herdr's surface1
+//     approximation, P6d divergence), keep pane fg.
+//   current (hl 3): match + BOLD (herdr's accent+bold approximation).
+pub fn overlay_selection(s: CellStyle) -> CellStyle {
+    CellStyle { fg: s.fg, bg: s.bg, modifier: s.modifier | MOD_REVERSED }
+}
+
+pub fn overlay_match(s: CellStyle) -> CellStyle {
+    CellStyle { fg: s.fg, bg: NAMED_YELLOW, modifier: s.modifier }
+}
+
+pub fn overlay_current(s: CellStyle) -> CellStyle {
+    CellStyle { fg: s.fg, bg: NAMED_YELLOW, modifier: s.modifier | MOD_BOLD }
+}
+
+// ---------------------------------------------------------------------------
+// SGR parsing
+// ---------------------------------------------------------------------------
+
+// Tokenize an SGR parameter string into numbers. `nums` receives the values;
+// `colons[k]` records whether the separator BEFORE nums[k] was ':' (ECMA-48
+// sub-parameter) rather than ';' — the only place the distinction matters is
+// "4:2" (underline style) vs "4;2" (underline, then dim). Empty parameters
+// default to 0 (ECMA-48; "\x1b[m" == "\x1b[0m").
+priv fn sgr_tokenize(params: str, mut nums: Vec<u64>, mut colons: Vec<bool>) {
+    let pn = params.len()
+    let pi: u64 = 0
+    let acc: u64 = 0
+    let have: bool = false
+    let prev_colon: bool = false
+    while pi < pn {
+        let b = params.byte(pi)
+        pi = pi + 1
+        if b >= 48 && b <= 57 {
+            let d: u64 = b.to_u64() - 48
+            if acc < 1000000 { acc = acc * 10 + d }
+            have = true
+        } else if b == 59 || b == 58 {
+            // ';' or ':' closes the current parameter (empty -> 0).
+            let val: u64 = if have { acc } else { 0 }
+            nums.push(val)
+            colons.push(prev_colon)
+            acc = 0
+            have = false
+            prev_colon = b == 58
+        }
+        // Other bytes (private-use markers '<', '=', '>', '?') are ignored.
+    }
+    if have {
+        nums.push(acc)
+        colons.push(prev_colon)
+    } else if pn > 0 && (params.byte(pn - 1) == 59 || params.byte(pn - 1) == 58) {
+        // The string ended on a separator: the empty tail parameter is 0.
+        nums.push(0)
+        colons.push(prev_colon)
+    }
+}
+
+// Apply one SGR parameter list to `cur` and return the updated style.
+// Implements the common set (DESIGN-p6f-color.md §2.2): reset/default,
+// bold, dim, italic, underline (+styles), blink, inverse, hidden,
+// strikethrough, fg/bg named 16 + indexed 256 + 24-bit, and the off codes
+// 21-29. 58/59 (underline color) is parsed and dropped — herdr's wire
+// CellData has no underline-color field either (wire.rs:697-709).
+priv fn apply_sgr(cur: CellStyle, params: str) -> CellStyle {
+    let nums: Vec<u64> = Vec.new()
+    let colons: Vec<bool> = Vec.new()
+    sgr_tokenize(params, mut nums, mut colons)
+    if nums.len() == 0 {
+        // "\x1b[m" == "\x1b[0m" (ECMA-48 empty list).
+        return default_style()
+    }
+    let c = cur
+    let k: u64 = 0
+    while k < nums.len() {
+        let p = nums[k]
+        if p == 0 {
+            c = default_style()
+            k = k + 1
+        } else if p == 1 {
+            c.modifier = c.modifier | MOD_BOLD
+            k = k + 1
+        } else if p == 2 {
+            c.modifier = c.modifier | MOD_DIM
+            k = k + 1
+        } else if p == 3 {
+            c.modifier = c.modifier | MOD_ITALIC
+            k = k + 1
+        } else if p == 4 {
+            // Underline. "4:N" carries the style in the colon sub-param
+            // (libghostty sgr.zig: 0 none, 1 single, 2 double, 3 curly,
+            // 4 dotted, 5 dashed; unknown -> single). Bare "4" -> single.
+            let consume: u64 = 1
+            if k + 1 < nums.len() && colons[k + 1] {
+                let st = nums[k + 1]
+                if st == 0 {
+                    c.modifier = c.modifier & ~(MOD_UNDERLINED | UL_STYLE_MASK)
+                } else {
+                    let mapped = if st > 5 { 1 } else { st }
+                    c.modifier = (c.modifier & ~(MOD_UNDERLINED | UL_STYLE_MASK)) | MOD_UNDERLINED | (mapped << 12)
+                }
+                consume = 2
+            } else {
+                c.modifier = (c.modifier & ~UL_STYLE_MASK) | MOD_UNDERLINED
+            }
+            k = k + consume
+        } else if p == 5 {
+            c.modifier = c.modifier | MOD_SLOW_BLINK
+            k = k + 1
+        } else if p == 6 {
+            c.modifier = c.modifier | MOD_RAPID_BLINK
+            k = k + 1
+        } else if p == 7 {
+            c.modifier = c.modifier | MOD_REVERSED
+            k = k + 1
+        } else if p == 8 {
+            c.modifier = c.modifier | MOD_HIDDEN
+            k = k + 1
+        } else if p == 9 {
+            c.modifier = c.modifier | MOD_CROSSED_OUT
+            k = k + 1
+        } else if p == 21 {
+            // libghostty sgr.zig:312 maps 21 to underline double.
+            c.modifier = (c.modifier & ~(MOD_UNDERLINED | UL_STYLE_MASK)) | MOD_UNDERLINED | (2 << 12)
+            k = k + 1
+        } else if p == 22 {
+            c.modifier = c.modifier & ~(MOD_BOLD | MOD_DIM)
+            k = k + 1
+        } else if p == 23 {
+            c.modifier = c.modifier & ~MOD_ITALIC
+            k = k + 1
+        } else if p == 24 {
+            c.modifier = c.modifier & ~(MOD_UNDERLINED | UL_STYLE_MASK)
+            k = k + 1
+        } else if p == 25 {
+            c.modifier = c.modifier & ~(MOD_SLOW_BLINK | MOD_RAPID_BLINK)
+            k = k + 1
+        } else if p == 27 {
+            c.modifier = c.modifier & ~MOD_REVERSED
+            k = k + 1
+        } else if p == 28 {
+            c.modifier = c.modifier & ~MOD_HIDDEN
+            k = k + 1
+        } else if p == 29 {
+            c.modifier = c.modifier & ~MOD_CROSSED_OUT
+            k = k + 1
+        } else if p >= 30 && p <= 37 {
+            c.fg = p - 29 // named 1..8 (herdr packing: black..gray)
+            k = k + 1
+        } else if p == 38 {
+            // Extended fg: 38;5;N or 38;2;R;G;B (colon forms too).
+            let (val, consumed) = parse_extended(nums, colons, k)
+            c.fg = val
+            k = k + consumed
+        } else if p == 39 {
+            c.fg = 0
+            k = k + 1
+        } else if p >= 40 && p <= 47 {
+            c.bg = p - 39 // named 1..8
+            k = k + 1
+        } else if p == 48 {
+            let (val, consumed) = parse_extended(nums, colons, k)
+            c.bg = val
+            k = k + consumed
+        } else if p == 49 {
+            c.bg = 0
+            k = k + 1
+        } else if p >= 50 && p <= 52 {
+            // 50 (normal font width), 51 (frame), 52 (encircled) — no
+            // herdr wire bit; ignored.
+            k = k + 1
+        } else if p == 53 {
+            // Overline: no herdr wire bit (ratatui Modifier lacks it);
+            // ignored (DESIGN §5).
+            k = k + 1
+        } else if p == 55 {
+            k = k + 1
+        } else if p == 58 || p == 59 {
+            // Underline color: parsed and dropped (no wire field).
+            if p == 58 {
+                let (_, consumed) = parse_extended(nums, colons, k)
+                k = k + consumed
+            } else {
+                k = k + 1
+            }
+        } else if p >= 90 && p <= 97 {
+            c.fg = p - 81 // named 9..16 (darkgray..white)
+            k = k + 1
+        } else if p >= 100 && p <= 107 {
+            c.bg = p - 91 // named 9..16
+            k = k + 1
+        } else {
+            // Unknown SGR: ignored (defensive).
+            k = k + 1
+        }
+    }
+    return c
+}
+
+// Parse an extended color starting at index k (nums[k] is 38/48/58).
+// Returns (packed color, number of tokens consumed). Malformed/truncated
+// extended colors yield the default (0) and consume what is present.
+priv fn parse_extended(nums: Vec<u64>, colons: Vec<bool>, k: u64) -> (u64, u64) {
+    if k + 1 >= nums.len() {
+        return (0, 1)
+    }
+    let typ = nums[k + 1]
+    if typ == 5 {
+        // Indexed: 38;5;N (or 38:5:N).
+        if k + 2 < nums.len() {
+            let idx = nums[k + 2]
+            let clamped = if idx > 255 { 255 } else { idx }
+            return ((1 << 24) | clamped, 3)
+        }
+        return (0, 2)
+    }
+    if typ == 2 {
+        // RGB: 38;2;R;G;B.
+        if k + 4 < nums.len() {
+            let r = clamp_byte(nums[k + 2])
+            let g = clamp_byte(nums[k + 3])
+            let b = clamp_byte(nums[k + 4])
+            let packed = (2 << 24) | (r << 16) | (g << 8) | b
+            return (packed, 5)
+        }
+        return (0, k + 5 - k)
+    }
+    // Unknown type byte: skip it (the type token itself is consumed by the
+    // caller's +1 only when we return 2 here — consume 2 defensively).
+    return (0, 2)
+}
+
+priv fn clamp_byte(v: u64) -> u64 {
+    if v > 255 { 255 } else { v }
+}
+
+// ---------------------------------------------------------------------------
+// Line parsing: ANSI screen content -> (visible text, per-codepoint styles)
+// ---------------------------------------------------------------------------
+
+// Parse one line of herdr format=ansi content into the visible text and a
+// CellStyle per visible codepoint. SGR runs update the current style; other
+// CSI / OSC / ESC sequences are skipped without emitting text (defensive —
+// the VT formatter emits only SGR + text + \r\n today). A stray \r is
+// ignored. Codepoints land in the output with the style active at their
+// position, so the visible text stays codepoint-indexed exactly like the
+// P6e plain-text model (search/selection coordinates unchanged).
+pub fn parse_line(s: str) -> (str, Vec<CellStyle>) {
+    let out = ""
+    let styles: Vec<CellStyle> = Vec.new()
+    let cur = default_style()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b0 = s.byte(i)
+        if b0 == 27 {
+            // ESC
+            if i + 1 < n && s.byte(i + 1) == 91 {
+                // CSI: scan parameter (0x30-0x3F) / intermediate (0x20-0x2F)
+                // bytes up to and including the final byte (0x40-0x7E).
+                let j = i + 2
+                let final_at: u64 = 0
+                while j < n {
+                    let b = s.byte(j)
+                    j = j + 1
+                    if b >= 64 && b <= 126 {
+                        final_at = j - 1
+                        break
+                    }
+                }
+                if final_at > 0 && s.byte(final_at) == 109 {
+                    // 'm' -> SGR: parameters are s[i+2 .. final_at)
+                    let p_start = i + 2
+                    let params = if final_at > p_start { s[p_start..final_at].clone() } else { "" }
+                    cur = apply_sgr(cur, params)
+                    i = final_at + 1
+                } else {
+                    // Other CSI: skipped (cursor moves, erase, modes...).
+                    i = if final_at > 0 { final_at + 1 } else { n }
+                }
+                continue
+            } else if i + 1 < n && s.byte(i + 1) == 93 {
+                // OSC: skip to BEL (7) or ST (ESC \).
+                let j = i + 2
+                while j < n {
+                    let b = s.byte(j)
+                    if b == 7 {
+                        j = j + 1
+                        break
+                    }
+                    if b == 27 {
+                        j = j + 2
+                        break
+                    }
+                    j = j + 1
+                }
+                i = j
+                continue
+            } else {
+                // ESC + one codepoint (e.g. ESC 7): skipped as a pair.
+                let d = std.text.decode_char(s, i + 1)
+                i = i + 1 + d.len
+                continue
+            }
+        }
+        if b0 == 13 {
+            // Stray CR: ignored (rows are \n-split by the caller).
+            i = i + 1
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        std.text.push_scalar(mut out, d.c)
+        styles.push(cur)
+        i = i + d.len
+    }
+    (out, styles)
+}
+
+// Parse a whole snapshot (format=ansi text) into plain lines + a parallel
+// style grid. `.lines()` splits \r\n and strips the \r (verified), so the
+// style grid stays index-aligned with the plain lines.
+pub fn parse_snapshot(s: str) -> (Vec<str>, Vec<Vec<CellStyle>>) {
+    let lines: Vec<str> = Vec.new()
+    let styles: Vec<Vec<CellStyle>> = Vec.new()
+    let raw = s.lines()
+    let li: u64 = 0
+    while li < raw.len() {
+        let (pl, st) = parse_line(raw[li])
+        lines.push(pl)
+        styles.push(st)
+        li = li + 1
+    }
+    (lines, styles)
+}
+
+// ---------------------------------------------------------------------------
+// SGR emission — herdr's render_ansi.rs build_sgr / color mapping verbatim
+// ---------------------------------------------------------------------------
+
+// herdr color_to_sgr_fg (render_ansi.rs:343-379): named -> 39/30-37/90-97,
+// indexed -> 38;5;N, RGB -> 38;2;R;G;B, unknown -> 39.
+priv fn color_to_sgr_fg(val: u64) -> str {
+    let tag = val >> 24
+    if tag == 0 {
+        let v = val & 255
+        if v == 0 { return "39" }
+        if v >= 1 && v <= 8 { return std.text.show(v + 29) }
+        if v >= 9 && v <= 16 { return std.text.show(v + 81) }
+        return "39"
+    }
+    if tag == 1 {
+        let out = "38;5;"
+        out.push(std.text.show(val & 255))
+        return out
+    }
+    if tag == 2 {
+        let r = std.text.show((val >> 16) & 255)
+        let g = std.text.show((val >> 8) & 255)
+        let b = std.text.show(val & 255)
+        let out = "38;2;"
+        out.push(r)
+        out.push(";")
+        out.push(g)
+        out.push(";")
+        out.push(b)
+        return out
+    }
+    return "39"
+}
+
+// herdr color_to_sgr_bg (render_ansi.rs:381-414): 49 / 40-47 / 100-107 /
+// 48;5;N / 48;2;R;G;B.
+priv fn color_to_sgr_bg(val: u64) -> str {
+    let tag = val >> 24
+    if tag == 0 {
+        let v = val & 255
+        if v == 0 { return "49" }
+        if v >= 1 && v <= 8 { return std.text.show(v + 39) }
+        if v >= 9 && v <= 16 { return std.text.show(v + 91) }
+        return "49"
+    }
+    if tag == 1 {
+        let out = "48;5;"
+        out.push(std.text.show(val & 255))
+        return out
+    }
+    if tag == 2 {
+        let r = std.text.show((val >> 16) & 255)
+        let g = std.text.show((val >> 8) & 255)
+        let b = std.text.show(val & 255)
+        let out = "48;2;"
+        out.push(r)
+        out.push(";")
+        out.push(g)
+        out.push(";")
+        out.push(b)
+        return out
+    }
+    return "49"
+}
+
+// herdr build_sgr (render_ansi.rs:472-487): ONE joined sequence
+// `\x1b[0;<mods>;<fg>;<bg>m` — the leading "0" makes every emitted run
+// self-contained (herdr's blit and libghostty's formatter use the same
+// discipline). Modifier order matches herdr's modifier_to_sgr_parts.
+pub fn sgr_for(style: CellStyle) -> str {
+    let parts: Vec<str> = Vec.new()
+    parts.push("0")
+    if style.modifier & MOD_BOLD != 0 { parts.push("1") }
+    if style.modifier & MOD_DIM != 0 { parts.push("2") }
+    if style.modifier & MOD_ITALIC != 0 { parts.push("3") }
+    if style.modifier & MOD_UNDERLINED != 0 {
+        let ust = (style.modifier & UL_STYLE_MASK) >> 12
+        if ust == 2 { parts.push("4:2") }
+        else if ust == 3 { parts.push("4:3") }
+        else if ust == 4 { parts.push("4:4") }
+        else if ust == 5 { parts.push("4:5") }
+        else { parts.push("4") }
+    }
+    if style.modifier & MOD_SLOW_BLINK != 0 { parts.push("5") }
+    if style.modifier & MOD_RAPID_BLINK != 0 { parts.push("6") }
+    if style.modifier & MOD_REVERSED != 0 { parts.push("7") }
+    if style.modifier & MOD_HIDDEN != 0 { parts.push("8") }
+    if style.modifier & MOD_CROSSED_OUT != 0 { parts.push("9") }
+    parts.push(color_to_sgr_fg(style.fg))
+    parts.push(color_to_sgr_bg(style.bg))
+    let out = "\x1b["
+    let pi: u64 = 0
+    while pi < parts.len() {
+        if pi > 0 { out.push(";") }
+        out.push(parts[pi])
+        pi = pi + 1
+    }
+    out.push("m")
+    out
+}
+
+// herdr formatStyleClose / libghostty VTFormatter reset (formatter.zig:
+// 2058): the bare full-reset sequence.
+pub fn sgr_reset() -> str {
+    "\x1b[0m"
+}
+
+// The P6b/P6d legacy highlight byte shapes — kept EXACT for cells whose
+// pane style is default so uncolored frames stay byte-identical (existing
+// tests assert these substrings). hl codes: 1 selection/cursor, 2 match,
+// 3 current match. Returns ("", "") for hl 0.
+pub fn legacy_highlight_open(hl: u64) -> str {
+    if hl == 1 { return "\x1b[7m" }
+    if hl == 2 { return "\x1b[43m" }
+    if hl == 3 { return "\x1b[1;43m" }
+    return ""
+}
+
+pub fn legacy_highlight_close(hl: u64) -> str {
+    if hl == 1 { return "\x1b[27m" }
+    if hl == 2 { return "\x1b[49m" }
+    if hl == 3 { return "\x1b[22;49m" }
+    return ""
+}
+
+// ---------------------------------------------------------------------------
+// Row emission — the injection point (DESIGN-p6f-color.md §1.4/§2.3)
+// ---------------------------------------------------------------------------
+
+// Emit one content row from per-codepoint inputs:
+//   chars  — visible codepoints (the rows x cols invariant counts these)
+//   styles — the parsed pane style per codepoint (empty = monochrome legacy)
+//   hls    — venule's highlight code per codepoint (0 none, 1 selection,
+//            2 match, 3 current; empty = none) — the P6b/P6d overlay layer
+//
+// Per-cell classification:
+//   pane default && hl != 0  -> LEGACY: the exact P6b/P6d open/close byte
+//       shapes (uncolored frames stay byte-identical; existing tests keep
+//       asserting them).
+//   pane non-default         -> HERDR: composed = pane style + highlight
+//       overlay (overlay_selection/match/current), emitted as ONE
+//       self-contained sgr_for run — the highlight layer is applied after
+//       parsing, so pane SGR can never clobber it.
+//   otherwise                -> PLAIN (no SGR).
+//
+// SGR state discipline: runs are grouped by (mode, key); a plain run after
+// a styled one and the end of the row emit \x1b[0m so borders, status and
+// the next row never inherit pane colors. sgr_for starts with "0", so
+// consecutive herdr runs need no intermediate reset.
+pub fn emit_styled_row(chars: Vec<u32>, styles: Vec<CellStyle>, hls: Vec<u64>) -> str {
+    let out = ""
+    let n = chars.len()
+    let active = false // a herdr-style SGR run is currently in effect
+    let k: u64 = 0
+    while k < n {
+        // Per-cell pane style + highlight code (defensive bounds).
+        let pane: CellStyle = default_style()
+        if k < styles.len() { pane = styles[k] }
+        let hl: u64 = 0
+        if k < hls.len() { hl = hls[k] }
+        let pane_def = is_default(pane)
+        // Mode: 0 plain, 1 legacy highlight pair, 2 herdr composed run.
+        let mode: u64 = 0
+        if !pane_def { mode = 2 }
+        else if hl != 0 { mode = 1 }
+        // Composed style for herdr mode (highlight overlays the pane style).
+        let comp = compose_highlight(pane, hl)
+        // Run extent: same mode AND same key (hl for legacy, composed for
+        // herdr; plain runs need no key).
+        let j = k + 1
+        while j < n {
+            let pane2: CellStyle = default_style()
+            if j < styles.len() { pane2 = styles[j] }
+            let hl2: u64 = 0
+            if j < hls.len() { hl2 = hls[j] }
+            let mode2: u64 = 0
+            if !is_default(pane2) { mode2 = 2 }
+            else if hl2 != 0 { mode2 = 1 }
+            let key_same = mode2 == mode
+            if key_same && mode == 1 { key_same = hl2 == hl }
+            if key_same && mode == 2 { key_same = same_style(compose_highlight(pane2, hl2), comp) }
+            if !key_same { break }
+            j = j + 1
+        }
+        // Emit the run with SGR state discipline.
+        let t = k
+        if mode == 0 {
+            if active { out.push(sgr_reset()) }
+            while t < j { std.text.push_scalar(mut out, chars[t]); t = t + 1 }
+        } else if mode == 1 {
+            if active { out.push(sgr_reset()) }
+            out.push(legacy_highlight_open(hl))
+            while t < j { std.text.push_scalar(mut out, chars[t]); t = t + 1 }
+            out.push(legacy_highlight_close(hl))
+        } else {
+            // Herdr composed run: self-contained (leading 0).
+            out.push(sgr_for(comp))
+            while t < j { std.text.push_scalar(mut out, chars[t]); t = t + 1 }
+        }
+        active = mode == 2
+        k = j
+    }
+    // Tail: the row must not leak SGR into the border / next row.
+    if active { out.push(sgr_reset()) }
+    out
+}
+
+// compose_highlight: the P6b/P6d overlay applied on a parsed pane style.
+pub fn compose_highlight(pane: CellStyle, hl: u64) -> CellStyle {
+    if hl == 1 { return overlay_selection(pane) }
+    if hl == 2 { return overlay_match(pane) }
+    if hl == 3 { return overlay_current(pane) }
+    return pane
+}
+
+// fit_width: truncate/pad a parsed line (visible text + parallel style
+// grid) to exactly `width` codepoints — the rows x cols invariant of
+// render.blood, style-aware. Padding cells carry the default style.
+pub fn fit_width(text: str, styles: Vec<CellStyle>, width: u64) -> (Vec<u32>, Vec<CellStyle>) {
+    let chars: Vec<u32> = Vec.new()
+    let out_styles: Vec<CellStyle> = Vec.new()
+    let count: u64 = 0
+    for c: u32 in text.chars() {
+        if count >= width { break }
+        chars.push(c)
+        let st = default_style()
+        if count < styles.len() {
+            // Copy the cell style (Vec index returns a value; CellStyle is
+            // @derive(Copy)).
+            let got = styles[count]
+            out_styles.push(got)
+        } else {
+            out_styles.push(st)
+        }
+        count = count + 1
+    }
+    while count < width {
+        chars.push(32)
+        out_styles.push(default_style())
+        count = count + 1
+    }
+    (chars, out_styles)
+}
+
+// ---------------------------------------------------------------------------
+// Tests (P6f)
+// ---------------------------------------------------------------------------
+
+test "parse_line reproduces the herdr formatter wire format (probe-verified)" {
+    // Exact shape from evidence/color/probe/probe2-ansi-visible.txt:
+    // reset-first self-contained runs, indexed colors, \x1b[0m closes.
+    let (text, styles) = parse_line("\x1b[0m\x1b[38;5;1mRED16\x1b[0m plain")
+    assert text == "RED16 plain"
+    assert styles.len() == 11 // "RED16" + " plain"
+    // R,E,D,1,6 carry indexed fg 1 (herdr packing (1<<24)|1); rest default.
+    assert styles[0].fg == 16777217
+    assert styles[1].fg == 16777217
+    assert styles[2].fg == 16777217
+    assert styles[3].fg == 16777217
+    assert styles[4].fg == 16777217
+    assert styles[5].fg == 0 // the space after the reset
+    assert styles[10].fg == 0
+    assert is_default(styles[6])
+}
+
+test "parse_line handles joined params, colon underline, off codes, RGB" {
+    let (t1, s1) = parse_line("\x1b[1;31mA")
+    assert t1 == "A"
+    assert s1[0].modifier & MOD_BOLD != 0
+    assert s1[0].fg == 2 // named red (herdr: Red = 0x02)
+    // Colon underline style: 4:2 -> UNDERLINED + style bits = 2.
+    let (t2, s2) = parse_line("\x1b[4:2mU")
+    assert t2 == "U"
+    assert s2[0].modifier & MOD_UNDERLINED != 0
+    assert (s2[0].modifier & UL_STYLE_MASK) >> 12 == 2
+    // 21 == underline double (libghostty sgr.zig:312).
+    let (t2b, s2b) = parse_line("\x1b[21mV")
+    assert t2b == "V"
+    assert (s2b[0].modifier & UL_STYLE_MASK) >> 12 == 2
+    // Off codes: 22 clears bold+dim, 23 italic, 24 underline, 27 inverse.
+    let (t3, s3) = parse_line("\x1b[1;2;3;4;7mA\x1b[22;23;24;27mB")
+    assert t3 == "AB"
+    assert s3[0].modifier == (MOD_BOLD | MOD_DIM | MOD_ITALIC | MOD_UNDERLINED | MOD_REVERSED)
+    assert s3[1].modifier == 0
+    // RGB fg/bg.
+    let (t4, s4) = parse_line("\x1b[38;2;255;128;0mT\x1b[48;2;0;0;128mB2")
+    assert t4 == "TB2"
+    assert s4[0].fg == (2 << 24) | (255 << 16) | (128 << 8) | 0
+    assert s4[1].bg == (2 << 24) | (0 << 16) | (0 << 8) | 128
+    // 256-color bg + named bright fg.
+    let (t5, s5) = parse_line("\x1b[48;5;22m\x1b[91mX")
+    assert t5 == "X"
+    assert s5[0].bg == (1 << 24) | 22
+    assert s5[0].fg == 10 // LightRed = 0x0A
+}
+
+test "parse_line: empty SGR resets, unknown CSI/OSC/ESC-pair are skipped" {
+    let (t1, s1) = parse_line("\x1b[1mA\x1b[mB")
+    assert t1 == "AB"
+    assert s1[0].modifier & MOD_BOLD != 0
+    assert s1[1].modifier == 0 // "\x1b[m" == "\x1b[0m"
+    // Unknown CSI (erase display) skipped, no text emitted for it.
+    let (t2, s2) = parse_line("\x1b[2Jx")
+    assert t2 == "x"
+    assert s2.len() == 1
+    // OSC 8 skipped through BEL.
+    let (t3, s3) = parse_line("\x1b]8;;http://x\x07link")
+    assert t3 == "link"
+    assert s3.len() == 4
+    // OSC terminated by ST (ESC \).
+    let (t4, _) = parse_line("\x1b]0;title\x1b\\z")
+    assert t4 == "z"
+    // Bare ESC pair skipped.
+    let (t5, _) = parse_line("\x1b7q")
+    assert t5 == "q"
+    // Stray CR ignored.
+    let (t6, _) = parse_line("a\rb")
+    assert t6 == "ab"
+    // Empty parameter list resets; empty param defaults to 0.
+    let (t7, s7) = parse_line("\x1b[1mA\x1b[;31mB")
+    assert t7 == "AB"
+    assert s7[1].fg == 2 // ";31" -> [0, 31] -> reset then red
+}
+
+test "sgr_for matches herdr build_sgr byte-for-byte" {
+    // Named red fg, default bg: herdr build_sgr -> "\x1b[0;31;49m".
+    let red = CellStyle { fg: 2, bg: 0, modifier: 0 }
+    assert sgr_for(red) == "\x1b[0;31;49m"
+    // Indexed fg: "38;5;N".
+    let idx = CellStyle { fg: (1 << 24) | 204, bg: 0, modifier: 0 }
+    assert sgr_for(idx) == "\x1b[0;38;5;204;49m"
+    // RGB bg: "48;2;R;G;B".
+    let rgb = CellStyle { fg: 0, bg: (2 << 24) | (0 << 16) | (0 << 8) | 128, modifier: 0 }
+    assert sgr_for(rgb) == "\x1b[0;39;48;2;0;0;128m"
+    // Full style: bold + underline-style-3 + fg + bg (herdr modifier order
+    // 1,2,3,4,5,6,7,8,9 then fg then bg).
+    let full = CellStyle {
+        fg: 10,
+        bg: (1 << 24) | 22,
+        modifier: MOD_BOLD | MOD_ITALIC | MOD_UNDERLINED | (3 << 12) | MOD_REVERSED
+    }
+    assert sgr_for(full) == "\x1b[0;1;3;4:3;7;91;48;5;22m"
+    // Bright named fg/bg: 90-97 / 100-107.
+    let bright = CellStyle { fg: 9, bg: 16, modifier: 0 }
+    assert sgr_for(bright) == "\x1b[0;90;107m"
+    // All-default style still emits the explicit 39/49 (herdr includes them).
+    assert sgr_for(default_style()) == "\x1b[0;39;49m"
+    // Underline styles round-trip through herdr's mapping.
+    for st in 2..6 {
+        let u = CellStyle { fg: 0, bg: 0, modifier: MOD_UNDERLINED | (st << 12) }
+        let seq = sgr_for(u)
+        assert seq.contains("4:")
+    }
+    assert sgr_reset() == "\x1b[0m"
+}
+
+test "parse_line round-trips sgr_for output" {
+    let styles_in: Vec<CellStyle> = Vec.new()
+    styles_in.push(CellStyle { fg: 2, bg: 0, modifier: MOD_BOLD })
+    styles_in.push(CellStyle { fg: (1 << 24) | 204, bg: (2 << 24) | 16711680, modifier: 0 })
+    styles_in.push(default_style())
+    let line = ""
+    let si: u64 = 0
+    while si < styles_in.len() {
+        line.push(sgr_for(styles_in[si]))
+        line.push("x")
+        si = si + 1
+    }
+    let (text, styles_out) = parse_line(line)
+    assert text == "xxx"
+    assert same_style(styles_out[0], styles_in[0])
+    assert same_style(styles_out[1], styles_in[1])
+    assert is_default(styles_out[2])
+}
+
+test "parse_snapshot splits \\r\\n rows and keeps the style grid aligned" {
+    let (lines, styles) = parse_snapshot("\x1b[0m\x1b[31mred\r\nplain\r\n")
+    assert lines.len() == 2
+    assert lines[0] == "red"
+    assert lines[1] == "plain"
+    assert styles.len() == 2
+    assert styles[0].len() == 3
+    assert styles[0][0].fg == 2
+    assert styles[1].len() == 5
+    assert is_default(styles[1][0])
+}
+
+test "highlight overlays compose on pane styles and keep legacy shapes" {
+    let pane = CellStyle { fg: 2, bg: 0, modifier: 0 }
+    let sel = overlay_selection(pane)
+    assert sel.fg == 2 && sel.bg == 0 && sel.modifier & MOD_REVERSED != 0
+    let m = overlay_match(pane)
+    assert m.fg == 2 && m.bg == NAMED_YELLOW
+    let c = overlay_current(pane)
+    assert c.bg == NAMED_YELLOW && c.modifier & MOD_BOLD != 0
+    // Legacy byte shapes (P6b/P6d) unchanged for hl 1/2/3.
+    assert legacy_highlight_open(1) == "\x1b[7m"
+    assert legacy_highlight_close(1) == "\x1b[27m"
+    assert legacy_highlight_open(2) == "\x1b[43m"
+    assert legacy_highlight_close(2) == "\x1b[49m"
+    assert legacy_highlight_open(3) == "\x1b[1;43m"
+    assert legacy_highlight_close(3) == "\x1b[22;49m"
+    assert legacy_highlight_open(0) == ""
+}
+
+test "emit_styled_row: monochrome content emits no SGR (byte-identity)" {
+    let chars: Vec<u32> = Vec.new()
+    for c: u32 in "hello".chars() { chars.push(c) }
+    let styles: Vec<CellStyle> = Vec.new()
+    let si: u64 = 0
+    while si < 5 { styles.push(default_style()); si = si + 1 }
+    let hls: Vec<u64> = Vec.new()
+    let hi: u64 = 0
+    while hi < 5 { hls.push(0); hi = hi + 1 }
+    assert emit_styled_row(chars, styles, hls) == "hello"
+    // Legacy highlight-only cells keep the exact P6b/P6d byte shapes.
+    hls[1] = 1
+    let row = emit_styled_row(chars, styles, hls)
+    assert row == "h\x1b[7me\x1b[27mllo"
+}
+
+test "emit_styled_row: pane colors render as herdr runs; highlights compose on top" {
+    // "ab" red-fg + "cd" indexed-fg, with a selection over cell 1.
+    let chars: Vec<u32> = Vec.new()
+    for c: u32 in "abcd".chars() { chars.push(c) }
+    let styles: Vec<CellStyle> = Vec.new()
+    let red = CellStyle { fg: 2, bg: 0, modifier: 0 }
+    let idx = CellStyle { fg: (1 << 24) | 204, bg: 0, modifier: 0 }
+    styles.push(red)
+    styles.push(red)
+    styles.push(idx)
+    styles.push(idx)
+    let hls: Vec<u64> = Vec.new()
+    hls.push(0)
+    hls.push(0)
+    hls.push(0)
+    hls.push(0)
+    let row = emit_styled_row(chars, styles, hls)
+    // Two herdr-style runs + trailing reset (row must not leak SGR).
+    assert row == "\x1b[0;31;49mab\x1b[0;38;5;204;49mcd\x1b[0m"
+    // Selection over cell 1: composed = red + REVERSED, one self-contained
+    // run — the pane SGR never clobbers the highlight.
+    hls[1] = 1
+    let row2 = emit_styled_row(chars, styles, hls)
+    assert row2 == "\x1b[0;31;49ma\x1b[0;7;31;49mb\x1b[0;38;5;204;49mcd\x1b[0m"
+    // Match highlight on a default-pane cell keeps the legacy \x1b[43m pair.
+    let dstyles: Vec<CellStyle> = Vec.new()
+    let di: u64 = 0
+    while di < 4 { dstyles.push(default_style()); di = di + 1 }
+    let dhls: Vec<u64> = Vec.new()
+    dhls.push(2)
+    dhls.push(0)
+    dhls.push(0)
+    dhls.push(0)
+    let row3 = emit_styled_row(chars, dstyles, dhls)
+    assert row3 == "\x1b[43ma\x1b[49mbcd"
+    // Current match on a RED-pane cell: composed bold+yellow over red fg.
+    let chls: Vec<u64> = Vec.new()
+    chls.push(3)
+    chls.push(0)
+    chls.push(0)
+    chls.push(0)
+    let row4 = emit_styled_row(chars, styles, chls)
+    assert row4 == "\x1b[0;1;31;43ma\x1b[0;31;49mb\x1b[0;38;5;204;49mcd\x1b[0m"
+}
+
+test "emit_styled_row resets at end of row and between differing runs" {
+    // Styled cell then default cell: reset between; trailing reset after.
+    let chars: Vec<u32> = Vec.new()
+    for c: u32 in "xy".chars() { chars.push(c) }
+    let styles: Vec<CellStyle> = Vec.new()
+    styles.push(CellStyle { fg: 3, bg: 0, modifier: 0 })
+    styles.push(default_style())
+    let hls: Vec<u64> = Vec.new()
+    hls.push(0)
+    hls.push(0)
+    assert emit_styled_row(chars, styles, hls) == "\x1b[0;32;49mx\x1b[0my"
+}

@@ -298,3 +298,21 @@ The harness proof runs the scripted scratch only.
 - 24-bit fidelity: RGB colors round-trip exactly (0x02 packing +
   38;2;/48;2; emission); terminal palette rendering of 38;5;N depends on
   the HOST terminal's palette (same as herdr).
+## 6. Implementation status (landed with the P6f proof)
+
+Implemented per §2-§3 above: `client/ansi.blood` (style model, ECMA-48
+SGR parser, herdr-verbatim `sgr_for`, dual-mode `emit_styled_row`),
+`pane_read_ansi`/`pane_read_recent_ansi` in `client/api.blood`, styled
+`frame()`/`copy_frame()` in `client/render.blood` (`CopyFrameInput.styles`
+overlay layer; empty = byte-identical legacy path), and the
+`format=ansi` reads wired in `client/main.blood`. The harness gained an
+additive `--colors=1` replay (`harness/vt.blood replay_styled` +
+`render_capture grid_to_color`); the default monochrome contract is
+byte-identical (P6e frames re-verified diff-clean).
+
+Proof: `evidence/color/color.md` — one canonical PTY-harness run, 36/36
+verification checks (`evidence/color/verify-colors.py`): five color
+regions byte-verified in raw AND frames (grid + copy views), selection
+and search highlights composing over pane colors with the legacy P6b/P6d
+shapes preserved on default cells, 8 panes / 2 tabs / focus w9:p1Q
+identical before/after, scratch gone, server never restarted.

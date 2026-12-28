@@ -199,6 +199,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // DESIGN-p6c-dispatch.md §3.1).
         let copy_active = false
         let copy_lines: Vec<str> = Vec.new()
+        // P6f: parallel style grid for the copy snapshot (parse_snapshot of
+        // the format=ansi recent read); empty = monochrome legacy path.
+        let copy_styles: Vec<Vec<client.ansi.CellStyle>> = Vec.new()
         let copy_top: u64 = 0
         let copy_cursor: u64 = 0
         let copy_col: u64 = 0
@@ -759,8 +762,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     // server's 1000-line cap), cursor at the live
                                     // bottom (DESIGN-p6b-copy-mode.md §3).
                                     let pid = panes[sel].pane_id.clone()
-                                    let text = client.api.pane_read_recent(pid, 1000) ?? ""
-                                    copy_lines = text.lines()
+                                    // P6f: format=ansi scrollback read; parse
+                                    // to (visible, styles) — the search/selection
+                                    // math stays on plain codepoint-indexed text.
+                                    let text = client.api.pane_read_recent_ansi(pid, 1000) ?? ""
+                                    let (plines, pstyles) = client.ansi.parse_snapshot(text)
+                                    copy_lines = plines
+                                    copy_styles = pstyles
                                     let content_rows = if rows >= 3 { rows - 2 } else { 1 }
                                     copy_top = if copy_lines.len() > content_rows { copy_lines.len() - content_rows } else { 0 }
                                     copy_cursor = if copy_lines.len() > 0 { copy_lines.len() - 1 } else { 0 }
@@ -1075,7 +1083,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     search_matches: search_matches.clone(),
                     search_total: search_total,
                     search_current: search_current,
-                    search_has_current: search_has_current
+                    search_has_current: search_has_current,
+                    styles: copy_styles.clone()
                 }
                 let cout = ""
                 cout.push("\x1b[H")
@@ -1182,7 +1191,8 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         let frame = client.sidebar.sidebar_frame(rows, cols, groups, sel, panes.len(), pane.pane_id, hint)
         out.push(frame)
     } else {
-        let screen = client.api.pane_read(pane.pane_id, rows) ?? ""
+        // P6f: format=ansi screen read; frame() parses SGR per row.
+        let screen = client.api.pane_read_ansi(pane.pane_id, rows) ?? ""
         let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: hint.clone() }
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)
         out.push(frame)

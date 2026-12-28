@@ -451,3 +451,572 @@ test "fmt_idx2 zero-pads to two digits" {
     assert fmt_idx2(26u64) == "26"
     assert fmt_idx2(100u64) == "100"
 }
+
+// ---------------------------------------------------------------------------
+// P6f: style-aware replay (ADDITIVE — replay() above keeps the documented
+// monochrome contract; render_capture uses this path only with --colors=1).
+//
+// VStyle mirrors client.ansi's CellStyle packing (herdr wire model, u64-
+// widened): fg/bg = tag<<24 | value — tag 0 named 16 (0 default, 1..8 ->
+// SGR 30..37/40..47, 9..16 -> 90..97/100..107), tag 1 indexed 256, tag 2
+// RGB (r<<16|g<<8|b). modifier = ratatui bits (bold 1<<0, dim 1<<1,
+// italic 1<<2, underline 1<<3 with style <<12, blink 1<<4/1<<5, reversed
+// 1<<6, hidden 1<<7, crossed 1<<8). All-zero = default.
+// ---------------------------------------------------------------------------
+
+pub const V_BOLD: u64 = 1
+pub const V_DIM: u64 = 2
+pub const V_ITALIC: u64 = 4
+pub const V_UNDERLINED: u64 = 8
+pub const V_SLOW_BLINK: u64 = 16
+pub const V_RAPID_BLINK: u64 = 32
+pub const V_REVERSED: u64 = 64
+pub const V_HIDDEN: u64 = 128
+pub const V_CROSSED_OUT: u64 = 256
+pub const V_UL_STYLE_MASK: u64 = 61440 // 0xF000 — herdr underline style bits 12-15
+
+@derive(Copy)
+pub struct VStyle {
+    pub fg: u64
+    pub bg: u64
+    pub modifier: u64
+}
+
+pub fn default_vstyle() -> VStyle {
+    VStyle { fg: 0, bg: 0, modifier: 0 }
+}
+
+pub fn vstyle_is_default(s: VStyle) -> bool {
+    s.fg == 0 && s.bg == 0 && s.modifier == 0
+}
+
+pub fn vstyle_same(a: VStyle, b: VStyle) -> bool {
+    a.fg == b.fg && a.bg == b.bg && a.modifier == b.modifier
+}
+
+priv fn v_clamp(v: u64) -> u64 {
+    if v > 255 { 255 } else { v }
+}
+
+// Tokenize an SGR parameter list: numbers + per-param colon flags
+// (ECMA-48: empty params default to 0; ';' vs ':' distinction preserved).
+// Mirrors client.ansi.sgr_tokenize.
+priv fn v_tokenize(params: str) -> (Vec<u64>, Vec<bool>) {
+    let nums: Vec<u64> = Vec.new()
+    let colons: Vec<bool> = Vec.new()
+    let pn = params.len()
+    let pi: u64 = 0
+    let acc: u64 = 0
+    let have: bool = false
+    let prev_colon: bool = false
+    while pi < pn {
+        let b = params.byte(pi)
+        pi = pi + 1
+        if b >= 48 && b <= 57 {
+            let d: u64 = b.to_u64() - 48
+            if acc < 1000000 { acc = acc * 10 + d }
+            have = true
+        } else if b == 59 || b == 58 {
+            let val: u64 = if have { acc } else { 0 }
+            nums.push(val)
+            colons.push(prev_colon)
+            acc = 0
+            have = false
+            prev_colon = b == 58
+        }
+        // Other bytes (private-use markers) ignored.
+    }
+    if have {
+        nums.push(acc)
+        colons.push(prev_colon)
+    } else if pn > 0 && (params.byte(pn - 1) == 59 || params.byte(pn - 1) == 58) {
+        nums.push(0)
+        colons.push(prev_colon)
+    }
+    (nums, colons)
+}
+
+// Apply one SGR parameter list to `c`. Covers the vocabulary venule's
+// emit_styled_row and herdr's formatter emit: 0, flags, 4[:N], 21-29,
+// 30-37/39, 40-47/49, 90-97, 100-107, 38/48 with 5;N and 2;R;G;B
+// extended forms (semicolon forms — that is what both emitters produce).
+priv fn apply_sgr_v(c: VStyle, params: str) -> VStyle {
+    let c2 = c
+    let (nums, colons) = v_tokenize(params)
+    let k: u64 = 0
+    while k < nums.len() {
+        let p = nums[k]
+        if p == 0 {
+            c2 = default_vstyle()
+        } else if p == 1 {
+            c2.modifier = c2.modifier | V_BOLD
+        } else if p == 2 {
+            c2.modifier = c2.modifier | V_DIM
+        } else if p == 3 {
+            c2.modifier = c2.modifier | V_ITALIC
+        } else if p == 4 {
+            let consume: u64 = 1
+            if k + 1 < nums.len() && colons[k + 1] {
+                let st = nums[k + 1]
+                if st == 0 {
+                    c2.modifier = c2.modifier & ~(V_UNDERLINED | V_UL_STYLE_MASK)
+                } else {
+                    let mapped = if st > 5 { 1 } else { st }
+                    c2.modifier = (c2.modifier & ~(V_UNDERLINED | V_UL_STYLE_MASK)) | V_UNDERLINED | (mapped << 12)
+                }
+                consume = 2
+            } else {
+                c2.modifier = (c2.modifier & ~V_UL_STYLE_MASK) | V_UNDERLINED
+            }
+            k = k + consume
+        } else if p == 5 {
+            c2.modifier = c2.modifier | V_SLOW_BLINK
+        } else if p == 6 {
+            c2.modifier = c2.modifier | V_RAPID_BLINK
+        } else if p == 7 {
+            c2.modifier = c2.modifier | V_REVERSED
+        } else if p == 8 {
+            c2.modifier = c2.modifier | V_HIDDEN
+        } else if p == 9 {
+            c2.modifier = c2.modifier | V_CROSSED_OUT
+        } else if p == 21 {
+            c2.modifier = (c2.modifier & ~(V_UNDERLINED | V_UL_STYLE_MASK)) | V_UNDERLINED | (2 << 12)
+        } else if p == 22 {
+            c2.modifier = c2.modifier & ~(V_BOLD | V_DIM)
+        } else if p == 23 {
+            c2.modifier = c2.modifier & ~V_ITALIC
+        } else if p == 24 {
+            c2.modifier = c2.modifier & ~(V_UNDERLINED | V_UL_STYLE_MASK)
+        } else if p == 25 {
+            c2.modifier = c2.modifier & ~V_SLOW_BLINK
+        } else if p == 26 {
+            c2.modifier = c2.modifier & ~V_RAPID_BLINK
+        } else if p == 27 {
+            c2.modifier = c2.modifier & ~V_REVERSED
+        } else if p == 28 {
+            c2.modifier = c2.modifier & ~V_HIDDEN
+        } else if p == 29 {
+            c2.modifier = c2.modifier & ~V_CROSSED_OUT
+        } else if p >= 30 && p <= 37 {
+            c2.fg = p - 29
+        } else if p == 39 {
+            c2.fg = 0
+        } else if p >= 40 && p <= 47 {
+            c2.bg = p - 39
+        } else if p == 49 {
+            c2.bg = 0
+        } else if p >= 90 && p <= 97 {
+            c2.fg = p - 81
+        } else if p >= 100 && p <= 107 {
+            c2.bg = p - 91
+        } else if p == 38 || p == 48 {
+            let is_bg = p == 48
+            if k + 1 < nums.len() && nums[k + 1] == 5 {
+                if k + 2 < nums.len() {
+                    let packed = (1u64 << 24) | v_clamp(nums[k + 2])
+                    if is_bg { c2.bg = packed } else { c2.fg = packed }
+                    k = k + 3
+                } else {
+                    k = k + 1
+                }
+            } else if k + 1 < nums.len() && nums[k + 1] == 2 {
+                if k + 4 < nums.len() {
+                    let packed = (2u64 << 24) | (v_clamp(nums[k + 2]) << 16) | (v_clamp(nums[k + 3]) << 8) | v_clamp(nums[k + 4])
+                    if is_bg { c2.bg = packed } else { c2.fg = packed }
+                    k = k + 5
+                } else {
+                    k = k + 1
+                }
+            } else {
+                k = k + 1
+            }
+        }
+        if p != 4 && !(p == 38) && !(p == 48) {
+            k = k + 1
+        }
+    }
+    c2
+}
+
+priv fn fresh_sgrid(rows: u64, cols: u64) -> Vec<Vec<VStyle>> {
+    let g: Vec<Vec<VStyle>> = Vec.new()
+    let r: u64 = 0
+    while r < rows {
+        let row: Vec<VStyle> = Vec.filled(cols, default_vstyle())
+        g.push(row)
+        r = r + 1u64
+    }
+    g
+}
+
+priv fn copy_sgrid(sgrid: Vec<Vec<VStyle>>) -> Vec<Vec<VStyle>> {
+    let cp: Vec<Vec<VStyle>> = Vec.new()
+    for row in sgrid.view_of() {
+        let nr: Vec<VStyle> = Vec.new()
+        for s in row.view_of() {
+            nr.push(s)
+        }
+        cp.push(nr)
+    }
+    cp
+}
+
+// Style-aware replay: the replay() model plus per-cell SGR tracking.
+// Snapshot pairs (grid, style grid) are appended at every home-CSI and at
+// EOF, deduped downstream by render_capture exactly as the monochrome path.
+// \x1b[2J clears cells (SGR state persists — xterm ED semantics); other
+// escapes are skipped under the same contract as replay().
+pub fn replay_styled(stream: str, rows: u64, cols: u64, mut grids: Vec<Vec<Vec<u32>>>, mut sgrids: Vec<Vec<Vec<VStyle>>>) {
+    let grid: Vec<Vec<u32>> = fresh_grid(rows, cols)
+    let sgrid: Vec<Vec<VStyle>> = fresh_sgrid(rows, cols)
+    let cur = default_vstyle()
+    let x: u64 = 0
+    let y: u64 = 0
+    let pending: bool = false
+    let n: u64 = stream.len()
+    let i: u64 = 0
+    while i < n {
+        let d = std.text.decode_char(stream, i)
+        let ch: u32 = d.c
+        i = i + d.len
+        if ch == 27u32 {
+            if i < n {
+                let d2 = std.text.decode_char(stream, i)
+                if d2.c == 91u32 {
+                    i = i + d2.len
+                    let j: u64 = i
+                    while j < n {
+                        let dj = std.text.decode_char(stream, j)
+                        if std.text.is_alphabetic(dj.c) || dj.c == 126u32 {
+                            break
+                        }
+                        j = j + dj.len
+                    }
+                    let p_start: u64 = i
+                    i = j
+                    let params: str = if j > p_start { stream[p_start..j].clone() } else { "" }
+                    let seq: u32 = 0
+                    let have_seq: bool = false
+                    if j < n {
+                        let df = std.text.decode_char(stream, j)
+                        let seq_c: u32 = df.c
+                        seq = seq_c
+                        i = j + df.len
+                        have_seq = true
+                    }
+                    if have_seq && (seq == 72u32 || seq == 102u32) {
+                        if params == "" || params == "1;1" || params == ";1" {
+                            grids.push(copy_grid(grid))
+                            sgrids.push(copy_sgrid(sgrid))
+                        }
+                        x = 0
+                        y = 0
+                        pending = false
+                    } else if have_seq && seq == 74u32 {
+                        grid = fresh_grid(rows, cols)
+                        sgrid = fresh_sgrid(rows, cols)
+                    } else if have_seq && seq == 109u32 {
+                        // 'm' — SGR: update the current style.
+                        cur = apply_sgr_v(cur, params)
+                    }
+                    // other CSI sequences: ignored (replay() contract)
+                } else if d2.c == 93u32 {
+                    i = i + d2.len
+                    let sb: [u8] = stream
+                    while i < n {
+                        let b: u8 = sb[i]
+                        if b == 7u8 || b == 27u8 {
+                            break
+                        }
+                        i = i + 1u64
+                    }
+                    if i < n && sb[i] == 27u8 {
+                        i = i + 2u64
+                    }
+                } else {
+                    i = i + d2.len
+                }
+            }
+            continue
+        }
+        if ch == 13u32 {
+            x = 0
+            pending = false
+            continue
+        }
+        if ch == 10u32 {
+            y = y + 1u64
+            if y >= rows {
+                y = rows - 1u64
+            }
+            pending = false
+            continue
+        }
+        if pending {
+            y = y + 1u64
+            if y >= rows {
+                y = rows - 1u64
+            }
+            x = 0
+            pending = false
+        }
+        if x < cols {
+            grid[y][x] = ch
+            sgrid[y][x] = cur
+        }
+        if x == cols - 1u64 {
+            pending = true
+        } else {
+            x = x + 1u64
+        }
+    }
+    grids.push(copy_grid(grid))
+    sgrids.push(copy_sgrid(sgrid))
+}
+
+// ---------------------------------------------------------------------------
+// P6f: color frame emission — herdr-style self-contained SGR runs per
+// style region (same discipline as client.ansi.sgr_for: one "\x1b[0;...m"
+// per run, bare "\x1b[0m" back to default). Used by render_capture's
+// --colors mode so replayed frames show distinct color regions.
+// ---------------------------------------------------------------------------
+
+priv fn v_color_to_sgr_fg(val: u64) -> str {
+    let tag = val >> 24
+    if tag == 0 {
+        let v = val & 255
+        if v == 0 { return "39" }
+        if v >= 1 && v <= 8 { return std.text.show(v + 29) }
+        if v >= 9 && v <= 16 { return std.text.show(v + 81) }
+        return "39"
+    }
+    if tag == 1 {
+        let out = "38;5;"
+        out.push(std.text.show(v_clamp(val & 255)))
+        return out
+    }
+    if tag == 2 {
+        let out = "38;2;"
+        out.push(std.text.show((val >> 16) & 255))
+        out.push(";")
+        out.push(std.text.show((val >> 8) & 255))
+        out.push(";")
+        out.push(std.text.show(val & 255))
+        return out
+    }
+    return "39"
+}
+
+priv fn v_color_to_sgr_bg(val: u64) -> str {
+    let tag = val >> 24
+    if tag == 0 {
+        let v = val & 255
+        if v == 0 { return "49" }
+        if v >= 1 && v <= 8 { return std.text.show(v + 39) }
+        if v >= 9 && v <= 16 { return std.text.show(v + 91) }
+        return "49"
+    }
+    if tag == 1 {
+        let out = "48;5;"
+        out.push(std.text.show(v_clamp(val & 255)))
+        return out
+    }
+    if tag == 2 {
+        let out = "48;2;"
+        out.push(std.text.show((val >> 16) & 255))
+        out.push(";")
+        out.push(std.text.show((val >> 8) & 255))
+        out.push(";")
+        out.push(std.text.show(val & 255))
+        return out
+    }
+    return "49"
+}
+
+// One self-contained SGR sequence for a style (herdr build_sgr form).
+pub fn v_sgr_for(s: VStyle) -> str {
+    let parts: Vec<str> = Vec.new()
+    parts.push("0")
+    if s.modifier & V_BOLD != 0 { parts.push("1") }
+    if s.modifier & V_DIM != 0 { parts.push("2") }
+    if s.modifier & V_ITALIC != 0 { parts.push("3") }
+    if s.modifier & V_UNDERLINED != 0 {
+        let ust = (s.modifier & V_UL_STYLE_MASK) >> 12
+        if ust == 2 { parts.push("4:2") }
+        else if ust == 3 { parts.push("4:3") }
+        else if ust == 4 { parts.push("4:4") }
+        else if ust == 5 { parts.push("4:5") }
+        else { parts.push("4") }
+    }
+    if s.modifier & V_SLOW_BLINK != 0 { parts.push("5") }
+    if s.modifier & V_RAPID_BLINK != 0 { parts.push("6") }
+    if s.modifier & V_REVERSED != 0 { parts.push("7") }
+    if s.modifier & V_HIDDEN != 0 { parts.push("8") }
+    if s.modifier & V_CROSSED_OUT != 0 { parts.push("9") }
+    parts.push(v_color_to_sgr_fg(s.fg))
+    parts.push(v_color_to_sgr_bg(s.bg))
+    let out = "\x1b["
+    let pi: u64 = 0
+    while pi < parts.len() {
+        if pi > 0 { out.push(";") }
+        out.push(parts[pi])
+        pi = pi + 1
+    }
+    out.push("m")
+    out
+}
+
+// grid_to_color: the grid rendered as rows with SGR runs per style region.
+// Rows are joined "\n" (frame-file contract, matching grid_to_text). A row
+// ends with a bare reset when its last run was styled, so consecutive
+// frames/rows never leak SGR.
+pub fn grid_to_color(grid: Vec<Vec<u32>>, sgrid: Vec<Vec<VStyle>>) -> str {
+    let out: str = std.text.with_capacity(8192u64)
+    let nrows: u64 = grid.len()
+    let r: u64 = 0
+    while r < nrows {
+        if r > 0 {
+            out.push("\n")
+        }
+        let row = grid[r]
+        let srow = sgrid[r]
+        let n: u64 = row.len()
+        let active = false
+        let k: u64 = 0
+        while k < n {
+            let st = srow[k]
+            let j = k + 1
+            while j < n && vstyle_same(srow[j], st) {
+                j = j + 1
+            }
+            if !vstyle_is_default(st) {
+                out.push(v_sgr_for(st))
+            } else if active {
+                out.push("\x1b[0m")
+            }
+            let t = k
+            while t < j {
+                std.text.push_scalar(mut out, row[t])
+                t = t + 1
+            }
+            active = !vstyle_is_default(st)
+            k = j
+        }
+        if active {
+            out.push("\x1b[0m")
+        }
+        r = r + 1u64
+    }
+    out
+}
+
+// trim_grid_s: the style-grid twin of trim_grid (pad with defaults, cut).
+pub fn trim_grid_s(sgrid: Vec<Vec<VStyle>>, rows: u64, cols: u64) -> Vec<Vec<VStyle>> {
+    let out: Vec<Vec<VStyle>> = Vec.new()
+    let glen: u64 = sgrid.len()
+    let r: u64 = 0
+    while r < rows && r < glen {
+        let row = sgrid[r]
+        let nr: Vec<VStyle> = Vec.new()
+        let rlen: u64 = row.len()
+        let c: u64 = 0
+        while c < cols {
+            if c < rlen {
+                nr.push(row[c])
+            } else {
+                nr.push(default_vstyle())
+            }
+            c = c + 1u64
+        }
+        out.push(nr)
+        r = r + 1u64
+    }
+    out
+}
+
+// --- P6f tests -------------------------------------------------------------
+
+test "replay_styled tracks SGR styles per cell" {
+    // The exact wire shape herdr's formatter produces (probe-verified):
+    // reset-first self-contained runs, indexed colors.
+    let stream = "\x1b[0m\x1b[38;5;1mRED\x1b[0m plain"
+    let grids: Vec<Vec<Vec<u32>>> = Vec.new()
+    let sgrids: Vec<Vec<Vec<VStyle>>> = Vec.new()
+    replay_styled(stream, 2, 10, mut grids, mut sgrids)
+    let g = grids[0]
+    let sg = sgrids[0]
+    // Visible text preserved.
+    let t = grid_to_text(g)
+    assert t.contains("RED plain")
+    // R,E,D carry indexed fg 1 (packing (1<<24)|1); the rest default.
+    assert sg[0][0].fg == (1 << 24) | 1
+    assert sg[0][1].fg == (1 << 24) | 1
+    assert sg[0][2].fg == (1 << 24) | 1
+    assert vstyle_is_default(sg[0][3]) // the space
+    assert vstyle_is_default(sg[0][4]) // 'p'
+    assert sg[0][9].fg == 0
+}
+
+test "replay_styled applies combined herdr runs (mods + named + extended)" {
+    let stream = "\x1b[0;1;31;43mX\x1b[0;7;38;5;204;49mY\x1b[0;38;2;255;128;0mZ"
+    let grids: Vec<Vec<Vec<u32>>> = Vec.new()
+    let sgrids: Vec<Vec<Vec<VStyle>>> = Vec.new()
+    replay_styled(stream, 1, 4, mut grids, mut sgrids)
+    let sg = sgrids[0]
+    // X: bold + named red fg (2) + named yellow bg (4) — 43 is bg yellow,
+    // not underline.
+    assert sg[0][0].modifier == V_BOLD
+    assert sg[0][0].fg == 2
+    assert sg[0][0].bg == 4
+    // Y: reversed + indexed fg 204.
+    assert sg[0][1].modifier == V_REVERSED
+    assert sg[0][1].fg == (1 << 24) | 204
+    assert sg[0][1].bg == 0
+    // Z: 24-bit fg 255;128;0 -> (2<<24)|(255<<16)|(128<<8)|0.
+    assert sg[0][2].fg == (2 << 24) | (255 << 16) | (128 << 8)
+}
+
+test "grid_to_color emits herdr-style runs with row-tail resets" {
+    let g: Vec<Vec<u32>> = Vec.new()
+    let red = default_vstyle()
+    let styled = VStyle { fg: 2, bg: 0, modifier: 0 } // named red
+    let mix: Vec<VStyle> = Vec.new()
+    mix.push(styled)
+    mix.push(styled)
+    mix.push(red)
+    mix.push(red)
+    let s: Vec<Vec<VStyle>> = Vec.new()
+    s.push(mix)
+    let chars: Vec<u32> = Vec.new()
+    chars.push(97u32)
+    chars.push(98u32)
+    chars.push(99u32)
+    chars.push(100u32)
+    g.push(chars)
+    let out = grid_to_color(g, s)
+    // "ab" in herdr form, then reset, then "cd" plain.
+    assert out == "\x1b[0;31;49mab\x1b[0mcd"
+}
+
+test "trim_grid_s pads and cuts like trim_grid" {
+    let s: Vec<Vec<VStyle>> = Vec.new()
+    let row: Vec<VStyle> = Vec.new()
+    let st = VStyle { fg: (1 << 24) | 9, bg: 0, modifier: 0 }
+    row.push(st)
+    s.push(row.clone())
+    // trim_grid semantics: rows capped by the grid length (the Python
+    // list-comprehension contract), columns padded to `cols`.
+    let t = trim_grid_s(s, 2, 3)
+    assert t.len() == 1
+    assert t[0].len() == 3
+    assert vstyle_same(t[0][0], st)
+    assert vstyle_is_default(t[0][1]) // padded with defaults
+    assert vstyle_is_default(t[0][2])
+    // A style grid with more rows than requested is cut.
+    let s2: Vec<Vec<VStyle>> = Vec.new()
+    s2.push(row.clone())
+    s2.push(row.clone())
+    let t2 = trim_grid_s(s2, 1, 3)
+    assert t2.len() == 1
+    assert vstyle_same(t2[0][0], st)
+}

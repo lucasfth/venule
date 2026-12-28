@@ -1,0 +1,24 @@
+┌─ venule · agents · [9/9] · w9:p73 ───────────────────────────────────────────┐
+│  ── lucas-macbook-pro ───────────────────────────────────────────────────────│
+│    ── [1] ecoray ────────────────────────────────────────────────────────────│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home    unknown│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home    unknown│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/vera    unknown│
+│       lucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home    unknown│
+│    ── [2] personal ──────────────────────────────────────────────────────────│
+│       no i am only interested in the herdr tui and maybe rewritten in b idle│
+│       remove nook from config and ensure all packages are updated to ne idle│
+│       lucasfreytorreshanson@lucas-macbook-pro:~code/situated-technol unknown│
+│       config                                                            idle│
+│    >  lucasfreytorreshanson@lucas-macbook-pro:~code/config           unknown│
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [9/9] w9:p73 · 80x24 ─────────────────────────────────────┘

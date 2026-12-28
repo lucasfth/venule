@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p73 ─────────────────────────────────────────────────────┐
+│ ➜ config    main ⇡12   echo qsnap queen print                           │
+│ qsnap queen print                                                            │
+│▸➜ config    main ⇡12   npsq                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ [COPY] r3/3 · q:exit esc:back v:vis V:line y:copy ──────────────────────────┘

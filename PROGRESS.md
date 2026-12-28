@@ -637,3 +637,80 @@ Deferred gaps (DESIGN, documented not implemented): search-in-copy-mode
 motion (w b e W B E { } — herdr delegates to pane.copy_motion), block
 selection (herdr has none), mouse, and live scrollback updates during copy
 mode (venule snapshots at entry; herdr live-updates via content_revision).
+
+## P6c status — KEY DISPATCH parity implemented and proven, 2026-12-30
+
+Mission: venule P6c — KEY DISPATCH parity, the foundational fix the P6b worker
+flagged. venule's P2 design hardcoded bare q/n/p/s as direct aliases (quit /
+next-pane / prev-pane / sidebar), so they were intercepted BEFORE the P6a
+pass-through. Real herdr with Lucas's config (ZERO `[[keys.command]]` direct
+bindings) routes every non-binding, non-prefix key to the focused pane — so
+bare q/n/p/s (and every other unbound key) type into the pane. P6c closes
+that gap for the stated 1-to-1 parity goal.
+
+Design + grounding: `DESIGN-p6c-dispatch.md` (repo root). It records herdr's
+`route_key_press` dispatch order (src/client/shell/input.rs:610-739: direct
+config bindings → prefix-key entry → pane pass-through; prefix mode consumes
+the next key, drops unmatched, cancels on Esc, and a second prefix press
+sends the literal prefix to the pane), herdr's default keybinding model
+(src/config/model.rs:1122-1184 — every default is prefix-scoped; there are
+NO default direct bindings, and herdr actively rejects an unmodified
+printable direct binding as "unsafe" with a diagnostic,
+keybinds.rs:1110-1119), and the grounded client-exit path (detach →
+ClientMessage::Detach → clean exit, actions.rs:10 + client/mod.rs:951).
+
+Implementation (4 client files + docs):
+
+- `client/keymaps.blood` — new `find_direct_action` (terminal-mode direct-
+  binding lookup with herdr's two exclusions: navigate_* fields stay inert —
+  herdr's navigate registry only fires in Navigate mode, and the prefix
+  combo is reserved). New `unsafe_direct` predicate applied at all three
+  `build_table` sites (user overrides, `[[keys.command]]`, defaults): a
+  direct binding on an unmodified printable label of a non-navigate field is
+  dropped, matching herdr's "unsafe direct keybinding" rule. +1 unit test.
+- `client/main.blood` — the key loop now routes in herdr's order: overlays
+  (picker/rename) → prefix mode → copy mode → terminal-mode dispatch
+  (direct config bindings → prefix-key entry → pane pass-through). The
+  legacy P2 aliases (q/Ctrl+C/n/p/s) are REMOVED — those keys now type into
+  the pane. Prefix-mode commands and direct-binding actions share one
+  dispatch match. The pass-through is extracted into `forward_label`, shared
+  with herdr's double-prefix send (a second prefix press exits prefix mode
+  and forwards the literal prefix to the pane, input.rs:694-698). From copy
+  mode the prefix enters prefix mode with copy state retained (input.rs:
+  724-737).
+- `client/render.blood` + `client/sidebar.blood` — the stale `q:quit n/p`
+  status hint becomes `ctrl+b:commands`.
+- `README.md` + `ACCEPTANCE.md` — the alias documentation updated.
+
+Proof (STEP 3, `evidence/dispatch/dispatch.md`): one Blood PTY harness run
+against the live server, scripted scratch only (focus:false tab w9:t3F / pane
+w9:p73). Typed `echo qsnap queen print` + enter, then bare n/p/s/q, then
+prefix commands. frames 04-10 show the command line AND its output `qsnap
+queen print` — q, s, n and p ALL reached the pane (the old loop would have
+died at the `q` in "qsnap"). frames 11-12 show `npsq` sitting on the zsh
+prompt with the selection still `[9/9]` (the old n/p would have cycled it).
+Prefix commands re-proven in the same run: prefix+b sidebar toggle and back
+(frames 13-15), prefix+[ copy mode over the scrollback + bare q exit
+(frames 17-18), prefix+x → "no venule action: close_pane" (frame 20),
+prefix+q → "prefix+q: unbound" (Lucas's config binds detach to prefix+d,
+frame 22), and the run exited 0 via prefix+d — the config-driven detach,
+herdr's grounded client-exit path.
+
+Preservation audit: before/mid/after pane inventories — 8 panes before and
+after, identical pane_id sets, focus w9:p1Q throughout, both scratch tabs
+(w9:t3C, w9:t3F) closed and verified gone, zero leaks, server never
+restarted (herdr-core up 47 days). The pass-through carries an explicit
+pane_id on every call, so the preservation rule holds structurally.
+
+Test suite: `blood test` 37/37 (36 carried + 1 new P6c keymaps test).
+`blood check` ok; `blood lint` exit 0 (the three pre-existing advice items
+on render/sidebar); `blood build` ok. Harness untouched: `blood test` 16/16.
+
+Deferred gaps (DESIGN §3.4 + evidence, documented not implemented): the
+double-prefix send and the copy-mode prefix nesting are implemented but not
+frame-provable in this run (a literal ctrl+b into an idle zsh prompt is a
+backward-char on an empty line — no visible frame change); herdr's
+modifier-only key drop and retained-selection copy have no venule analogue
+(raw-mode decoder delivers neither); direct config bindings firing is
+covered by the unit test, and Lucas's live config has zero direct bindings
+so nothing fires by default — exactly herdr's behavior.

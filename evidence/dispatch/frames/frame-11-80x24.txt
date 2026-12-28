@@ -1,0 +1,24 @@
+┌─ venule · w9:p73 · [9/9] · lucasfreytorreshanson@lucas-ma ───────────────────┐
+│ ➜ config    main ⇡12   echo qsnap queen print                           │
+│ qsnap queen print                                                            │
+│ ➜ config    main ⇡12   npsq                                             │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [9/9] w9:p73 · 80x24 ─────────────────────────────────────┘

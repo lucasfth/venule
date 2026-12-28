@@ -310,6 +310,20 @@ pub struct SnapshotWorkspace {
     pub label: str
     pub focused: bool
     pub agent_status: str
+    // P6i: host-summary token rendering (AUDIT item 3). Lucas's live config
+    // renders ["$host_load"], ["$host_storage"], ["branch", "git_status"]
+    // space rows (config.toml [ui.sidebar.spaces]); the snapshot carries the
+    // values per workspace (ClientShellWorkspace, wire.rs:1021-1035):
+    //   tokens: Vec<(String,String)>  — [kind, label] pairs (host_load,
+    //     host_storage, …); only the FIRST workspace on a machine receives
+    //     the host-summary tokens (server-side; config comment + probe).
+    //   branch: Option<String>, git_ahead_behind: Option<(usize,usize)>.
+    // Extracted by kind here so the sidebar renders without a token map.
+    pub branch: str
+    pub git_ahead: i64
+    pub git_behind: i64
+    pub host_load: str
+    pub host_storage: str
 }
 
 // Persistent endpoint session. rx holds partial-frame leftovers between
@@ -537,13 +551,77 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
             for _ in 0..64 {
                 match arr.next_elem()? {
                     .Some(x) => {
+                        // P6i item 3: host-summary tokens + git details.
+                        // branch/git_ahead_behind are Option (null when a
+                        // workspace has no git); tokens is Vec<(kind,label)>
+                        // and only the FIRST workspace on a machine carries
+                        // the host-summary pair (server-side). Extract by
+                        // kind so the sidebar renders without a token map.
+                        let branch = x.str_or("branch", "")?
+                        let git_ahead = 0i64
+                        let git_behind = 0i64
+                        // git_ahead_behind is Option<(usize,usize)>: a null
+                        // value makes get_field return Some(null cursor) whose
+                        // next_elem errors. The guard degrades null/malformed
+                        // to 0/0 instead of failing the whole snapshot parse.
+                        // (branch null is already handled by str_or's default.)
+                        let _g_err: Option<std.json.Bad> = try {
+                            {
+                                match x.get_field("git_ahead_behind")? {
+                                    .Some(g_c) => {
+                                        let g: std.json.Cursor = g_c
+                                        match g.next_elem()? {
+                                            .Some(a) => { git_ahead = a.as_u64()?.to_i64() }
+                                            .None => { }
+                                        }
+                                        match g.next_elem()? {
+                                            .Some(b) => { git_behind = b.as_u64()?.to_i64() }
+                                            .None => { }
+                                        }
+                                    }
+                                    .None => { }
+                                }
+                                Option.None
+                            }
+                        } catch { e => Option.Some(e) }
+                        let host_load = ""
+                        let host_storage = ""
+                        match x.get_field("tokens")? {
+                            .Some(t_c) => {
+                                let t: std.json.Cursor = t_c
+                                for _ in 0..16 {
+                                    match t.next_elem()? {
+                                        .Some(pair_c) => {
+                                            let p: std.json.Cursor = pair_c
+                                            let kind = match p.next_elem()? {
+                                                .Some(k) => { k.as_str()? }
+                                                .None => { "" }
+                                            }
+                                            let label = match p.next_elem()? {
+                                                .Some(v) => { v.as_str()? }
+                                                .None => { "" }
+                                            }
+                                            if kind == "host_load" { host_load = label }
+                                            else if kind == "host_storage" { host_storage = label }
+                                        }
+                                        .None => { break }
+                                    }
+                                }
+                            }
+                            .None => { }
+                        }
                         ws_out.push(SnapshotWorkspace {
                             workspace_id: x.str_or("workspace_id", "")?,
                             active_tab_id: x.str_or("active_tab_id", "")?,
                             number: x.i64_or("number", 0)?,
                             label: x.str_or("label", "")?,
                             focused: x.bool_or("focused", false)?,
-                            agent_status: x.str_or("agent_status", "")?
+                            agent_status: x.str_or("agent_status", "")?,
+                            branch,
+                            git_ahead,
+                            git_behind,
+                            host_load,
+                            host_storage
                         })
                     }
                     .None => { break }
@@ -1416,5 +1494,55 @@ test "snapshot parsing extracts the boot id for the surface lease" {
         let r2: Option<std.json.Bad> = try { { parse_snapshot(data2, mut s2)?; Option.None } } catch { e => Option.Some(e) }
         assert r2 is .None
         assert s2.snapshot.boot_id.is_empty()
+    }
+}
+
+test "snapshot parsing extracts host-summary tokens, branch and git ahead/behind" {
+    provide { std.sys.SystemStdio } {
+        // P6i item 3: the live snapshot shape (tokens_probe evidence) —
+        // tokens is Vec<(kind,label)>, git_ahead_behind is [ahead,behind],
+        // branch is a string. Only the FIRST workspace carries the
+        // host-summary pair; the second has empty tokens (w6/w9 above).
+        let data: str = "{\"revision\":1,\"focused_workspace_id\":\"w6\",\"commands\":[],\"workspaces\":[{\"workspace_id\":\"w6\",\"active_tab_id\":\"w6:t1\",\"number\":1,\"label\":\"ecoray\",\"focused\":false,\"agent_status\":\"unknown\",\"branch\":\"main\",\"git_ahead_behind\":[12,4],\"tokens\":[[\"host_load\",\" 28%  8.8G\"],[\"host_storage\",\"  40G    80%\"]]},{\"workspace_id\":\"w9\",\"active_tab_id\":\"w9:t1\",\"number\":2,\"label\":\"personal\",\"focused\":true,\"agent_status\":\"idle\",\"branch\":\"main\",\"git_ahead_behind\":[0,0],\"tokens\":[]}]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.workspaces.len() == 2
+        let w6 = s.snapshot.workspaces[0]
+        assert w6.workspace_id == "w6"
+        assert w6.host_load == " 28%  8.8G"
+        assert w6.host_storage == "  40G    80%"
+        assert w6.branch == "main"
+        assert w6.git_ahead == 12
+        assert w6.git_behind == 4
+        // The second workspace: empty tokens, zero git.
+        let w9 = s.snapshot.workspaces[1]
+        assert w9.host_load.is_empty()
+        assert w9.host_storage.is_empty()
+        assert w9.branch == "main"
+        assert w9.git_ahead == 0
+        assert w9.git_behind == 0
+        // ISOLATION: branch null vs git_ahead_behind null, separately.
+        let data2a: str = "{\"revision\":1,\"focused_workspace_id\":\"w6\",\"commands\":[],\"workspaces\":[{\"workspace_id\":\"w6\",\"active_tab_id\":\"w6:t1\",\"number\":1,\"label\":\"ecoray\",\"focused\":false,\"agent_status\":\"unknown\",\"branch\":null,\"git_ahead_behind\":[0,0]}]}"
+        let s2a: Session = new_session()
+        let r2a: Option<std.json.Bad> = try { { parse_snapshot(data2a, mut s2a)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2a is .None
+        assert s2a.snapshot.workspaces[0].branch.is_empty()
+        let data2b: str = "{\"revision\":1,\"focused_workspace_id\":\"w6\",\"commands\":[],\"workspaces\":[{\"workspace_id\":\"w6\",\"active_tab_id\":\"w6:t1\",\"number\":1,\"label\":\"ecoray\",\"focused\":false,\"agent_status\":\"unknown\",\"branch\":\"main\",\"git_ahead_behind\":null}]}"
+        let s2b: Session = new_session()
+        let r2b: Option<std.json.Bad> = try { { parse_snapshot(data2b, mut s2b)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2b is .None
+        assert s2b.snapshot.workspaces[0].git_ahead == 0
+        // Both null + tokens absent.
+        let data2: str = "{\"revision\":1,\"focused_workspace_id\":\"w6\",\"commands\":[],\"workspaces\":[{\"workspace_id\":\"w6\",\"active_tab_id\":\"w6:t1\",\"number\":1,\"label\":\"ecoray\",\"focused\":false,\"agent_status\":\"unknown\",\"branch\":null,\"git_ahead_behind\":null}]}"
+        let s2: Session = new_session()
+        let r2: Option<std.json.Bad> = try { { parse_snapshot(data2, mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        let n = s2.snapshot.workspaces[0]
+        assert n.branch.is_empty()
+        assert n.git_ahead == 0
+        assert n.git_behind == 0
+        assert n.host_load.is_empty()
+        assert n.host_storage.is_empty()
     }
 }

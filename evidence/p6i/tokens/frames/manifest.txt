@@ -1,0 +1,5 @@
+frame-01-80x24.txt sel=[5/8] size=80x24
+frame-02-80x24.txt sel=[5/8] size=80x24
+frame-03-80x24.txt sel=[5/8] size=80x24
+frame-04-80x24.txt sel=[5/8] size=80x24
+frame-05-80x24.txt sel=[5/8] size=80x24

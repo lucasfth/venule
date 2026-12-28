@@ -353,7 +353,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_col: u64 = 0
 
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs.clone(), ep_session.snapshot.focused_workspace_id.clone())
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -2347,7 +2347,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 } else {
                     hint
                 }
-                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs.clone(), ep_session.snapshot.focused_workspace_id.clone())
+                render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
             }
         }
         return 0
@@ -2405,7 +2405,7 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
 // server-rendered pane surface + mode bar), or — when the endpoint never
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     out.push("\x1b[H")
     if panes.len() == 0 {
@@ -2415,7 +2415,11 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
     }
     let pane = panes[sel]
     if sidebar_mode {
-        let frame = client.sidebar.sidebar_frame(rows, cols, groups, sel, panes.len(), pane.pane_id, hint)
+        // P6i item 3: attach host-summary tokens from the endpoint snapshot
+        // before rendering (herdr's [ui.sidebar.spaces] rows: $host_load,
+        // $host_storage above the workspace line, branch + git_status below).
+        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
+        let frame = client.sidebar.sidebar_frame(rows, cols, groups2, sel, panes.len(), pane.pane_id, hint)
         out.push(frame)
     } else if ep_tiled {
         // P7: the tiled desktop view — all panes of the active workspace at

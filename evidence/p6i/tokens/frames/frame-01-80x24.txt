@@ -1,0 +1,24 @@
+┌─ venule · agents · [5/8] · w9:p1Q ───────────────────────────────────────────┐
+│ [0;90;49m ── lucas-macbook-pro ───────────────────────────────────────────────────────[0m│
+│ [0;90;49m   ── [1] ecoray ────────────────────────────────────────────────────────────[0m│
+│      [0;2;90;49m[0m [0;2;90;49mlucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home[0m    [0;2;90;49munknown[0m│
+│      [0;2;90;49m[0m [0;2;90;49mlucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home[0m    [0;2;90;49munknown[0m│
+│      [0;2;90;49m[0m [0;2;90;49mlucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/vera[0m    [0;2;90;49munknown[0m│
+│      [0;2;90;49m[0m [0;2;90;49mlucasfreytorreshanson@lucas-macbook-pro:~/Desktop/work/home[0m    [0;2;90;49munknown[0m│
+│ [0;90;49m   ── [2] personal ──────────────────────────────────────────────────────────[0m│
+│    > [0;90;49m[0m [0;90;49mHerdr Blood[0m                                                       [0;90;49midle[0m│
+│      [0;34;49m[0m Remove Nook                                                    [0;34;49mworking[0m│
+│      [0;2;90;49m[0m [0;2;90;49mlucasfreytorreshanson@lucas-macbook-pro:~code/situated-technol[0m [0;2;90;49munknown[0m│
+│      [0;34;49m[0m Sync conf                                                      [0;34;49mworking[0m│
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ ctrl+b:commands · [5/8] w9:p1Q · 80x24 ─────────────────────────────────────┘

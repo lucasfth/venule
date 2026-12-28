@@ -1,0 +1,36 @@
+=== P6i ITEM 3 HOST-SUMMARY TOKEN RENDERING PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p1Q server_pid=1672
+  ok   — baseline pane count 8
+
+--- live snapshot grounding (tokens_probe) ---
+  live workspace tokens: host_load occurrences=1 host_storage=1
+  ok   — live snapshot carries host-summary tokens (host_load + host_storage)
+
+--- PTY run (venule --sidebar under the Blood harness) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit via prefix+d)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 5
+  ok   — at least 1 frame replayed
+
+--- frame content checks ---
+  ok   — sidebar view rendered (venule · agents title)
+  ok   — workspace header [1] ecoray
+  ok   — workspace header [2] personal
+  ok   — host_load token line rendered (e.g. '46%  9.1G') — got '65%  8.2G'
+  ok   — host_storage token line rendered (e.g. '37G 80%') — got '37G  80%'
+  ok   — branch token line rendered ('main')
+  ok   — host tokens render once per sidebar (first workspace only) — frame-03-80x24.txt count 1
+
+--- restore + preservation ---
+  panes=8 focus=w9:p1Q server_pid=1672 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p1Q -> w9:p1Q)
+  ok   — server never restarted (pid 1672 -> 1672)
+
+RESULT: PASS — item 3 host-summary tokens render in the sidebar (host_load '65%  8.2G', host_storage '37G  80%', branch 'main') from the live snapshot, first-workspace-only; preservation holds.

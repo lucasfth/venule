@@ -119,6 +119,15 @@ pub struct SidebarGroup {
     pub workspace_id: str
     pub workspace_label: str
     pub rows: Vec<SidebarRow>
+    // P6i item 3: host-summary token rendering. herdr's [ui.sidebar.spaces]
+    // renders ["$host_load"], ["$host_storage"] above the workspace line and
+    // ["branch", "git_status"] below it (Lucas's live config). attach_tokens
+    // fills these from the endpoint snapshot; empty/zero -> no token lines.
+    pub host_load: str
+    pub host_storage: str
+    pub branch: str
+    pub git_ahead: i64
+    pub git_behind: i64
 }
 
 // workspace.list label lookup (linear; the live server has 2 workspaces).
@@ -154,13 +163,37 @@ pub fn build_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.W
         if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
             let rows: Vec<SidebarRow> = Vec.new()
             rows.push(row)
-            groups.push(SidebarGroup { machine: machine.clone(), workspace_id: wid.clone(), workspace_label: wlabel.clone(), rows })
+            groups.push(SidebarGroup { machine: machine.clone(), workspace_id: wid.clone(), workspace_label: wlabel.clone(), rows, host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
         } else {
             groups[groups.len() - 1].rows.push(row)
         }
     }
     groups
-}// --- Frame rendering ---
+}
+
+// P6i item 3: attach host-summary token values to each group from the
+// endpoint snapshot (matched by workspace_id). In place; groups whose
+// workspace is absent from the snapshot keep the empty/zero build_groups
+// initialization (no token lines render for them).
+pub fn attach_tokens(groups: Vec<SidebarGroup>, snap_ws: Vec<client.endpoint.SnapshotWorkspace>) -> Vec<SidebarGroup> {
+    let out = groups.clone()
+    for i in 0..out.len() {
+        let wid = out[i].workspace_id.clone()
+        for w in 0..snap_ws.len() {
+            let sw = snap_ws[w]
+            if sw.workspace_id == wid {
+                out[i].host_load = sw.host_load.clone()
+                out[i].host_storage = sw.host_storage.clone()
+                out[i].branch = sw.branch.clone()
+                out[i].git_ahead = sw.git_ahead
+                out[i].git_behind = sw.git_behind
+            }
+        }
+    }
+    out
+}
+
+// --- Frame rendering ---
 
 // Display width in cells (P6i: herdr's display_width model — UAX #11 +
 // UTS #51; same as client.render.vis_width). Callers pass plain text.
@@ -292,6 +325,44 @@ fn agent_row_line(row: SidebarRow, selected: bool, width: u64) -> str {
     line
 }
 
+// P6i item 3: a host-summary token line — indent + the token text, muted,
+// truncated/padded to exactly `width` cells (the sidebar row invariant:
+// SGR is zero-width). herdr renders $host_load/$host_storage labels verbatim
+// (custom token style) and branch + git_status (↑ahead green / ↓behind red,
+// sidebar.rs:246-265); venule's text capture renders them muted with the
+// arrow glyphs (content parity; the color divergence is DESIGN-p6i). Empty
+// text -> empty string (the caller skips the push).
+fn token_row(text: str, width: u64) -> str {
+    if text.is_empty() { return "" }
+    if width < 4 { return span(client.render.cell("", width, " "), "\x1b[90m", false, false) }
+    let indent = "   "
+    let max_t = if width > cp_len(indent) { width - cp_len(indent) } else { 0 }
+    let t = client.render.cell(text, max_t, "")
+    let line = ""
+    line.push(indent)
+    line.push(t)
+    span(client.render.cell(line, width, " "), "\x1b[90m", false, false)
+}
+
+// P6i item 3: the branch + git_status line text (herdr's ["branch",
+// "git_status"] space row): the branch name, then ↑{ahead} / ↓{behind} when
+// non-zero (the server filters GitStatus when both are zero —
+// tokens.rs:157-161). Empty string when there is nothing to render.
+fn branch_git_text(branch: str, ahead: i64, behind: i64) -> str {
+    let txt = ""
+    txt.push(branch)
+    if ahead > 0 {
+        if !txt.is_empty() { txt.push(" ") }
+        txt.push("↑${ahead}")
+    }
+    if behind > 0 {
+        if !txt.is_empty() { txt.push(" ") }
+        txt.push("↓${behind}")
+    }
+    txt
+}
+
+
 // The sidebar panel: top border + machine/workspace headers + agent rows +
 // bottom border with the status line. Same rows x cols contract as
 // client.render.frame (rows joined with CRLF; every row exactly cols
@@ -328,7 +399,18 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
                 prev_machine = group.machine.clone()
             }
         }
+        // P6i item 3: host-summary tokens above the workspace line (herdr's
+        // ["$host_load"], ["$host_storage"] space rows; only the first
+        // workspace on a machine carries them).
+        let hl = token_row(group.host_load, content_w)
+        if !hl.is_empty() { lines.push(hl) }
+        let hs = token_row(group.host_storage, content_w)
+        if !hs.is_empty() { lines.push(hs) }
         lines.push(span(header_line("   ", group.workspace_label, content_w), "\x1b[90m", false, false))
+        // P6i item 3: branch + git_status below the workspace line.
+        let bg = branch_git_text(group.branch, group.git_ahead, group.git_behind)
+        let bgline = token_row(bg, content_w)
+        if !bgline.is_empty() { lines.push(bgline) }
         for r in 0..group.rows.len() {
             let row = group.rows[r]
             lines.push(agent_row_line(row, row.pane_index == sel, content_w))
@@ -539,7 +621,7 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     let groups: Vec<SidebarGroup> = Vec.new()
     let rows: Vec<SidebarRow> = Vec.new()
     rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true })
-    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows, host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
     let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "")
     let lines = f.split("\r\n")
     assert lines.len() == 6
@@ -549,4 +631,72 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     }
     assert ok
     assert visible(f).contains("中文标题")
+}
+
+test "attach_tokens fills host-summary token fields from a matching snapshot workspace" {
+    let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
+    assert groups.len() == 2
+    // Before attach: token fields are empty (build_groups initialization).
+    assert groups[0].host_load.is_empty()
+    assert groups[0].branch.is_empty()
+    assert groups[0].git_ahead == 0
+    // The snapshot carries w6's host tokens (the FIRST workspace) + git;
+    // w9 has empty tokens + branch only (live tokens_probe shape).
+    let snap: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 12, git_behind: 4, host_load: " 28%  8.8G", host_storage: "  40G    80%" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "" })
+    let attached = attach_tokens(groups, snap)
+    assert attached[0].workspace_id == "w6"
+    assert attached[0].host_load == " 28%  8.8G"
+    assert attached[0].host_storage == "  40G    80%"
+    assert attached[0].branch == "main"
+    assert attached[0].git_ahead == 12
+    assert attached[0].git_behind == 4
+    assert attached[1].workspace_id == "w9"
+    assert attached[1].host_load.is_empty()
+    assert attached[1].host_storage.is_empty()
+    assert attached[1].branch == "main"
+    assert attached[1].git_ahead == 0
+    // A group whose workspace is absent from the snapshot keeps empty/zero.
+    let snap2: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    snap2.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 0, git_behind: 0, host_load: "X", host_storage: "Y" })
+    let g2 = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
+    let att2 = attach_tokens(g2, snap2)
+    assert att2[1].host_load.is_empty()
+    assert att2[1].branch.is_empty()
+}
+
+test "the sidebar frame renders host-summary token rows and keeps the width" {
+    let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
+    let snap: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: false, agent_status: "unknown", branch: "main", git_ahead: 12, git_behind: 4, host_load: " 28%  8.8G", host_storage: "  40G    80%" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: true, agent_status: "idle", branch: "main", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "" })
+    let attached = attach_tokens(groups, snap)
+    // Tall enough for both blocks' token rows (+ machine header, borders).
+    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "")
+    let lines = f.split("\r\n")
+    assert lines.len() == 16
+    let ok = true
+    for l in lines {
+        if cp_len(visible(l)) != 72 { ok = false }
+    }
+    assert ok
+    let joined = ""
+    for l in lines {
+        joined.push(visible(l))
+        joined.push("\n")
+    }
+    // w6's host tokens render (above its workspace header).
+    assert joined.contains("28%")
+    assert joined.contains("40G")
+    assert joined.contains("80%")
+    // w6's git_status: ↑12 ↓4 (non-zero -> arrows).
+    assert joined.contains("↑12")
+    assert joined.contains("↓4")
+    // branch renders (w6 and w9 both on main).
+    assert joined.contains("main")
+    // w9's empty tokens render no spurious host lines: "28%" appears once
+    // (w6 only). Split-based count (find only locates the first match).
+    let parts = joined.split("28%")
+    assert parts.len() - 1 == 1
 }

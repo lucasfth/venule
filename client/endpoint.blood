@@ -224,8 +224,28 @@ pub struct Snapshot {
     pub agents: Vec<SnapshotAgent>
     pub agent_order: Vec<str>
     pub agent_view_label: str // "" = no agent view filter active
+    // P10/UG10 (DESIGN-p10 §1): the update / what's-new projection
+    // (ClientShellSnapshot, wire.rs:925-938). The update CHECK is
+    // server-side (update.rs — herdr.dev manifest); venule only displays.
+    // Option fields are flattened: has_* + payload.
+    pub update_available: bool
+    pub update_version: str
+    pub update_install_command: str
+    pub latest_release_notes_available: bool
+    pub integration_updates_available: bool
+    pub worktree_directory: str
+    pub config_diagnostic: str
+    pub has_release_notes: bool
+    pub release_notes_version: str
+    pub release_notes_body: str
+    pub release_notes_preview: bool
+    pub has_announcement: bool
+    pub announcement_version: str
+    pub announcement_id: str
+    pub announcement_title: str
+    pub announcement_body: str
+    pub announcement_preview: bool
 }
-
 
 // One popup cell (CellData, wire.rs:697-709). fg/bg/modifier use the SAME
 // packing venule's P6f client.ansi.CellStyle already models (DESIGN §1.4),
@@ -435,7 +455,24 @@ pub fn empty_snapshot() -> Snapshot {
         commands: Vec.new(),
         agents: Vec.new(),
         agent_order: Vec.new(),
-        agent_view_label: ""
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
     }
 }
 
@@ -832,6 +869,53 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         .None => { }
     }
     let view_label = cur0.str_or("agent_view_label", "")?
+    // P10/UG10: the update / what's-new fields (wire.rs:925-938).
+    // update_available and product_announcement/release_notes are Option —
+    // opt_field flattens absent/null (the P6i git_ahead_behind guard idiom).
+    let has_update = false
+    let update_version = ""
+    match cur0.opt_field("update_available")? {
+        .Some(v) => {
+            has_update = true
+            update_version = v.as_str()?
+        }
+        .None => { }
+    }
+    let update_install_command = cur0.str_or("update_install_command", "")?
+    let latest_release_notes_available = cur0.bool_or("latest_release_notes_available", false)?
+    let integration_updates_available = cur0.bool_or("integration_updates_available", false)?
+    let worktree_directory = cur0.str_or("worktree_directory", "")?
+    let config_diagnostic = cur0.str_or("config_diagnostic", "")?
+    let has_release_notes = false
+    let release_notes_version = ""
+    let release_notes_body = ""
+    let release_notes_preview = false
+    match cur0.opt_field("release_notes")? {
+        .Some(v) => {
+            has_release_notes = true
+            release_notes_version = v.str_or("version", "")?
+            release_notes_body = v.str_or("body", "")?
+            release_notes_preview = v.bool_or("preview", false)?
+        }
+        .None => { }
+    }
+    let has_announcement = false
+    let announcement_version = ""
+    let announcement_id = ""
+    let announcement_title = ""
+    let announcement_body = ""
+    let announcement_preview = false
+    match cur0.opt_field("product_announcement")? {
+        .Some(v) => {
+            has_announcement = true
+            announcement_version = v.str_or("version", "")?
+            announcement_id = v.str_or("id", "")?
+            announcement_title = v.str_or("title", "")?
+            announcement_body = v.str_or("body", "")?
+            announcement_preview = v.bool_or("preview", false)?
+        }
+        .None => { }
+    }
     s.snapshot = Snapshot {
         boot_id: cur0.str_or("boot_id", "")?,
         focused_workspace_id: cur0.str_or("focused_workspace_id", "")?,
@@ -842,7 +926,24 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         commands: cmds,
         agents: agents_out,
         agent_order: order_out,
-        agent_view_label: view_label
+        agent_view_label: view_label,
+        update_available: has_update,
+        update_version,
+        update_install_command,
+        latest_release_notes_available,
+        integration_updates_available,
+        worktree_directory,
+        config_diagnostic,
+        has_release_notes,
+        release_notes_version,
+        release_notes_body,
+        release_notes_preview,
+        has_announcement,
+        announcement_version,
+        announcement_id,
+        announcement_title,
+        announcement_body,
+        announcement_preview
     }
 }
 
@@ -2084,6 +2185,41 @@ test "snapshot parsing extracts the agent projection (P10/UG17)" {
         assert s2.snapshot.agents.len() == 0
         assert s2.snapshot.agent_order.len() == 0
         assert s2.snapshot.agent_view_label == ""
+    }
+}
+
+test "snapshot parsing extracts the UG10 update/what's-new projection" {
+    provide { std.sys.SystemStdio } {
+        let data: str = "{\"update_available\":\"0.9.6\",\"update_install_command\":\"herdr update\",\"latest_release_notes_available\":true,\"integration_updates_available\":false,\"worktree_directory\":\"/Users/x/.herdr/worktrees\",\"config_diagnostic\":null,\"release_notes\":{\"version\":\"0.9.6\",\"body\":\"### Fixed\\n- thing\",\"preview\":true},\"product_announcement\":{\"version\":\"0.9.6\",\"id\":\"ann_1\",\"title\":\"Big news\",\"body\":\"read this\",\"preview\":false}}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.update_available
+        assert s.snapshot.update_version == "0.9.6"
+        assert s.snapshot.update_install_command == "herdr update"
+        assert s.snapshot.latest_release_notes_available
+        assert !s.snapshot.integration_updates_available
+        assert s.snapshot.worktree_directory == "/Users/x/.herdr/worktrees"
+        assert s.snapshot.config_diagnostic == ""
+        assert s.snapshot.has_release_notes
+        assert s.snapshot.release_notes_version == "0.9.6"
+        assert s.snapshot.release_notes_body == "### Fixed\n- thing"
+        assert s.snapshot.release_notes_preview
+        assert s.snapshot.has_announcement
+        assert s.snapshot.announcement_version == "0.9.6"
+        assert s.snapshot.announcement_id == "ann_1"
+        assert s.snapshot.announcement_title == "Big news"
+        assert s.snapshot.announcement_body == "read this"
+        assert !s.snapshot.announcement_preview
+        // null Options + absent fields degrade to false/"".
+        let s2: Session = new_session()
+        let r2: Option<std.json.Bad> = try { { parse_snapshot("{\"update_available\":null,\"release_notes\":null,\"product_announcement\":null}", mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        assert !s2.snapshot.update_available
+        assert !s2.snapshot.has_release_notes
+        assert !s2.snapshot.has_announcement
+        assert s2.snapshot.update_install_command == ""
+        assert s2.snapshot.worktree_directory == ""
     }
 }
 

@@ -177,6 +177,32 @@ priv fn pane_read_recent(pane_id: str, lines: u64) -> str needs { std.sys.Unix, 
     read.str_or("text", "")?
 }
 
+// P10/UG10: release_notes.dismiss {version} — the whats-new overlay's
+// dismiss (herdr overlay_input.rs:93-98; the server marks the current
+// version's notes seen, app/api.rs:1012-1030).
+pub fn release_notes_dismiss(version: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ver_json = json_escape(version)
+    let req = "{\"id\":\"venule-rn-dismiss\",\"method\":\"release_notes.dismiss\",\"params\":{\"version\":\"${ver_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// P10/UG10: product_announcement.dismiss {version, id} — the announcement
+// overlay's dismiss (herdr overlay_input.rs:20-26).
+pub fn product_announcement_dismiss(version: str, id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ver_json = json_escape(version)
+    let id_json = json_escape(id)
+    let req = "{\"id\":\"venule-ann-dismiss\",\"method\":\"product_announcement.dismiss\",\"params\":{\"version\":\"${ver_json}\",\"id\":\"${id_json}\"}}\n"
+    let text = call(req)?
+    let raw = std.bytes.of_str(text)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
 test "pane_read_ansi fetches styled content over the live socket" {
     provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
         let pl = pane_list() ?? Vec.new()

@@ -273,6 +273,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // pane_id:status:seq:focused) — the per-tick sidebar rebuild fires
         // only when it changes (DESIGN-p10 §2).
         let agent_sync_key = ""
+        // P10/UG10 (DESIGN-p10 §2): the global menu + release notes +
+        // announcement overlay state.
+        let menu_active = false
+        let menu_sel: u64 = 0
+        let whatsnew_active = false
+        let whatsnew_scroll: u64 = 0
+        let announcement_active = false
+        let announcement_scroll: u64 = 0
+        let announcement_dismissed = ""
 
         // P6g: the client-shell endpoint connection (herdr-client.sock) —
         // the command manifest, popup surface and popup input live there
@@ -499,6 +508,23 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 agent_sync_key = agent_fp.clone()
                 groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
             }
+
+            // P10/UG10 (herdr state.rs:1534-1568): an unseen product
+            // announcement auto-opens (gated by !startup_onboarding —
+            // Lucas: onboarding = false); the dismissed (version,id) key
+            // suppresses reopening; a disappeared announcement closes the
+            // overlay and clears the dismissed key (herdr's None branch).
+            if ep_session.snapshot.has_announcement {
+                let akey = client.whatsnew.announcement_key(ep_session.snapshot)
+                let may_open = !menu_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active
+                if akey != announcement_dismissed && may_open && !announcement_active {
+                    announcement_active = true
+                    announcement_scroll = 0
+                }
+            } else {
+                if announcement_active { announcement_active = false }
+                announcement_dismissed = ""
+            }
             // P7: the SERVER focus is authoritative for the tiled view — the
             // surface highlights the focused pane, so the selection follows it
             // whenever the snapshot's focused pane changes (the initial push,
@@ -553,6 +579,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     // Picker/rename: key-only views — mouse deferred.
                     if ep_session.popup.active { continue }
                     if picker_active || rename_mode { continue }
+
+                    // P10/UG10: right-click toggles the global menu (herdr
+                    // mouse.rs:1395-1408,2043-2047 — the sidebar-footer
+                    // launcher hit area; DESIGN-p10 §3.3: venule toggles on
+                    // any right-click in terminal mode). The P10 overlays
+                    // are full-view boxes — mouse deferred (the P6h idiom).
+                    if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_RIGHT {
+                        if menu_active {
+                            menu_active = false
+                        } else if !copy_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active && !announcement_active {
+                            menu_active = true
+                            menu_sel = 0
+                        }
+                        continue
+                    }
+                    if menu_active || whatsnew_active || announcement_active { continue }
                     if copy_active {
                         // --- copy-mode mouse: drag selection + view scroll
                         // (herdr's mode-agnostic selection machinery,
@@ -948,6 +990,124 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             rename_label = rnt
                             rename_col = rnc
                             rename_killed = rnk
+                        }
+                        continue
+                    }
+
+
+                    // --- P10/UG10: the global menu (herdr's GlobalMenu
+                    // overlay; items map onto the existing actions —
+                    // global_menu.rs:24-50,70-107). ---
+                    if menu_active {
+                        let items = client.whatsnew.menu_items(ep_session.snapshot)
+                        if label == "esc" || label == "q" {
+                            menu_active = false
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            if menu_sel + 1 < items.len() { menu_sel = menu_sel + 1 }
+                        } else if label == "k" || label == "up" {
+                            if menu_sel > 0 { menu_sel = menu_sel - 1 }
+                        } else if label == "enter" {
+                            menu_active = false
+                            if menu_sel < items.len() {
+                                let code = items[menu_sel].1.clone()
+                                if code == "whats_new" {
+                                    if client.whatsnew.whats_new_enabled(ep_session.snapshot) {
+                                        whatsnew_active = true
+                                        whatsnew_scroll = 0
+                                    } else {
+                                        note = "release notes unavailable"
+                                        note_ticks = 30
+                                    }
+                                } else if code == "settings" {
+                                    settings_active = true
+                                    settings_section = 0
+                                    let tn = client.config.theme_names()
+                                    let cur_theme = client.config.theme_name(cfg)
+                                    settings_theme_sel = 0
+                                    for i in 0..tn.len() {
+                                        if tn[i] == cur_theme { settings_theme_sel = i }
+                                    }
+                                    let plugs = client.api.plugin_list() ?? Vec.new()
+                                    let integ: Vec<str> = Vec.new()
+                                    for p in 0..plugs.len() {
+                                        let st = if plugs[p].2 { "enabled" } else { "disabled" }
+                                        integ.push("${plugs[p].0} v${plugs[p].1} (${st})")
+                                    }
+                                    settings_integrations = integ
+                                } else if code == "keybinds" {
+                                    help_active = true
+                                    help_scroll = 0
+                                    let entries: Vec<str> = Vec.new()
+                                    let pfx = ""
+                                    if table.prefixes.len() > 0 { pfx = table.prefixes[0].clone() }
+                                    for b in 0..table.bindings.len() {
+                                        let kb = table.bindings[b]
+                                        let keystr = ""
+                                        if kb.prefix_mode { keystr.push("${pfx}+") }
+                                        keystr.push(kb.label)
+                                        entries.push("${keystr} — ${kb.field}")
+                                    }
+                                    help_entries = entries
+                                } else if code == "reload_config" {
+                                    let (new_cfg, rnote, rok) = load_cfg(cfg_path)
+                                    if rok { table = client.keymaps.build_table(new_cfg) }
+                                    let (sstatus, sdiags) = client.api.server_reload_config() ?? ("unreachable", Vec.new())
+                                    let cstat = if rok { "ok" } else { "FAILED" }
+                                    let dnote = ""
+                                    if sdiags.len() > 0 { dnote.push(" — ${sdiags[0]}") }
+                                    note = "reload: client ${cstat} · server ${sstatus}${dnote}"
+                                    note_ticks = 60
+                                } else if code == "detach" {
+                                    quit = true
+                                }
+                            }
+                            need_clear = true
+                        }
+                        continue
+                    }
+
+                    // --- P10/UG10: the release-notes (what's new) overlay
+                    // (herdr's ReleaseNotes overlay; Enter/Esc dismiss +
+                    // release_notes.dismiss — overlay_input.rs:73-100,537;
+                    // j/k scroll, clamped to the window). ---
+                    if whatsnew_active {
+                        if label == "enter" || label == "esc" || label == "q" {
+                            whatsnew_active = false
+                            let ver = ep_session.snapshot.release_notes_version.clone()
+                            let rok = client.api.release_notes_dismiss(ver.clone()) ?? false
+                            if rok { note = "release notes dismissed" } else { note = "ERR release_notes.dismiss" }
+                            note_ticks = 30
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            let mx = client.whatsnew.max_scroll(ep_session.snapshot.release_notes_body, rows)
+                            if whatsnew_scroll < mx { whatsnew_scroll = whatsnew_scroll + 1 }
+                        } else if label == "k" || label == "up" {
+                            if whatsnew_scroll > 0 { whatsnew_scroll = whatsnew_scroll - 1 }
+                        }
+                        continue
+                    }
+
+                    // --- P10/UG10: the product-announcement overlay
+                    // (herdr's ProductAnnouncement overlay; Enter/Esc
+                    // dismiss + product_announcement.dismiss {version,id} —
+                    // overlay_input.rs:20-26). The dismissed key suppresses
+                    // the auto-open (state.rs:1547-1556). ---
+                    if announcement_active {
+                        if label == "enter" || label == "esc" || label == "q" {
+                            announcement_active = false
+                            announcement_dismissed = client.whatsnew.announcement_key(ep_session.snapshot)
+                            let ver = ep_session.snapshot.announcement_version.clone()
+                            let aid = ep_session.snapshot.announcement_id.clone()
+                            let aok = client.api.product_announcement_dismiss(ver, aid) ?? false
+                            if aok { note = "announcement dismissed" } else { note = "ERR product_announcement.dismiss" }
+                            note_ticks = 30
+                            need_clear = true
+                        } else if label == "j" || label == "down" {
+                            let mx = client.whatsnew.max_scroll(ep_session.snapshot.announcement_body, rows)
+                            if announcement_scroll < mx { announcement_scroll = announcement_scroll + 1 }
+                        } else if label == "k" || label == "up" {
+                            if announcement_scroll > 0 { announcement_scroll = announcement_scroll - 1 }
                         }
                         continue
                     }
@@ -2616,6 +2776,30 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 out.push("\x1b[H")
                 out.push(client.render.picker_frame(picker_filter, items, rows, cols))
                 let _: i64 = client.host.write(out)
+            } else if menu_active {
+                // P10/UG10: the global menu (herdr's GlobalMenu overlay —
+                // venule renders a centered box; DESIGN-p10 §3.3).
+                let menu_items = client.whatsnew.menu_items(ep_session.snapshot)
+                let badges: Vec<bool> = Vec.new()
+                for it in 0..menu_items.len() {
+                    badges.push(client.whatsnew.menu_item_badge(ep_session.snapshot, menu_items[it].1))
+                }
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.whatsnew.global_menu_frame(menu_items, badges, menu_sel, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if whatsnew_active {
+                // P10/UG10: the release-notes (what's new) overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.whatsnew.release_notes_frame(ep_session.snapshot, whatsnew_scroll, rows, cols))
+                let _: i64 = client.host.write(out)
+            } else if announcement_active {
+                // P10/UG10: the product-announcement overlay.
+                let out = ""
+                out.push("\x1b[H")
+                out.push(client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols))
+                let _: i64 = client.host.write(out)
             } else if confirm_active {
                 // P8 (UG9): the confirm-close dialog (herdr's ConfirmClose
                 // overlay, state.rs:283 — venule renders a bordered box).
@@ -2684,10 +2868,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
                 // P7: the tiled view's default status (empty note) keeps the
                 // pre-P7 status string so evidence continuity holds.
-                let eff_hint = if hint.is_empty() && total > 0 {
+                let eff_hint0 = if hint.is_empty() && total > 0 {
                     "ctrl+b:commands · [${sel + 1}/${total}] ${panes[sel].pane_id} · ${cols}x${rows}"
                 } else {
                     hint
+                }
+                // P10/UG10 (herdr render.rs:214-218): the mode-bar update
+                // badge — venule appends it to the status hint.
+                let eff_hint = if ep_session.snapshot.update_available {
+                    let badge = client.whatsnew.update_badge_text(ep_session.snapshot)
+                    if eff_hint0.len() > 0 { "${eff_hint0} · ${badge}" } else { badge }
+                } else {
+                    eff_hint0
                 }
                 render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces)
                 // P6i item 5: composite the notification card over the live view

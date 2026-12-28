@@ -1,0 +1,11 @@
+[  0.000] start ['client/client', '--remote', '127.0.0.1:1'] at 100x30
+[  0.156] pty<13B> '\x1b[?2004h\x1b[>7u'
+[  0.156] pty<21B> '\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H'
+[  0.157] pty<8B> '\x1b[?1004h'
+[  0.157] pty<40B> '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h'
+[  0.157] pty<105B> '\x1b[Hremote endpoint unavailable — local inventory hidden                                                '
+[  0.191] pty<105B> '\x1b[Hremote endpoint unavailable — local inventory hidden                                                '
+[  3.211] pty<105B> '\x1b[Hremote endpoint unavailable — local inventory hidden                                                '
+[ 20.002] ALARM timeout
+[ 20.002] child exited code=137
+[ 20.002] harness done exit=124

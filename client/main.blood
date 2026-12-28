@@ -248,21 +248,22 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
         defer client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l")
 
-        let panes = client.api.pane_list() ?? Vec.new()
-        if panes.len() == 0 {
+        // Local NDJSON inventory stays available for local sessions only.
+        // Remote data comes solely from the active endpoint snapshot, as in
+        // herdr endpoint_sidebar.rs:183-240 and 271-354.
+        let panes = if args.remote.len() > 0 { Vec.new() } else { client.api.pane_list() ?? Vec.new() }
+        if panes.len() == 0 && args.remote.is_empty() {
             std.sys.Stdio.eprintln("venule: no panes to attach to (pane.list failed or the server has none)")
             return 3
         }
         let total = panes.len()
-        let sel = initial_selection(panes, args.pane)
+        let sel = if panes.len() > 0 { initial_selection(panes, args.pane) } else { 0 }
         let (rows, cols) = client.host.size_rows_cols()
 
-        // P3a: agent sidebar data — machine label (gethostname), workspace
-        // labels (workspace.list), groups over the pane snapshot.
         let machine = client.host.host_name()
         let sidebar_mode = args.sidebar
-        let workspaces = client.api.workspace_list() ?? Vec.new()
-        let groups = client.sidebar.build_groups(panes, workspaces, machine)
+        let workspaces = if args.remote.len() > 0 { Vec.new() } else { client.api.workspace_list() ?? Vec.new() }
+        let groups = if args.remote.len() > 0 { Vec.new() } else { client.sidebar.build_groups(panes, workspaces, machine) }
 
         // P10/UG12: the saved-machine catalog (herdr endpoints.json —
         // catalog.rs:18-26): the sidebar machine sections (endpoints.rs:53-
@@ -433,7 +434,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         if ep_raw >= 0 && args.attach.len() > 0 { term_mode = "attach" } else if ep_raw >= 0 && args.observe.len() > 0 { term_mode = "observe" } else if ep_raw >= 0 && args.control.len() > 0 { term_mode = "control" }
         if ep_raw < 0 {
             if args.remote.len() > 0 {
-                note = "remote ${args.remote} — ssh bridge failed (check `ssh <target>`, host keys, ssh-agent)"
+                note = "remote ${args.remote} unavailable — degraded; local inventory hidden"
             } else {
                 note = "endpoint unavailable — command bindings degrade"
             }
@@ -568,7 +569,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher_scroll = msc
         }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -3565,7 +3566,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P10/UG16: the terminal mode renders the frame view; the
                 // client-shell view is suppressed.
                 if term_mode.len() == 0 {
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg)
+                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3704,7 +3705,7 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
 }
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     // P10/UG15: the mobile switcher overlay replaces the whole frame
     // (cursor home first — the capture/VT contract snapshots on home).
@@ -3716,41 +3717,49 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
     }
     out.push("\x1b[H")
     if panes.len() == 0 {
-        out.push(client.render.cell("no panes — q to quit", cols, " "))
+        let message = if remote_mode { "remote endpoint unavailable — local inventory hidden" } else { "no panes — q to quit" }
+        out.push(client.render.cell(message, cols, " "))
         let _: i64 = client.host.write(out)
         return
     }
     let pane = panes[sel]
     if sidebar_mode && !ep_tiled {
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let groups3 = groups2
-        for rs in 0..remote_secs.len() {
-            let sec = remote_secs[rs].clone()
-            if !sec.is_local {
-                let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                groups3.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+        // Local catalog machine rows cannot be combined with remote endpoint data.
+        let groups3 = if remote_mode { groups2 } else {
+            let local_groups = groups2
+            for rs in 0..remote_secs.len() {
+                let sec = remote_secs[rs].clone()
+                if !sec.is_local {
+                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+                }
             }
+            local_groups
         }
         out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)))
     } else if ep_tiled {
         let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
         let main_cols = if cols > sw { cols - sw } else { cols }
-        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let groups3 = groups2
-        for rs in 0..remote_secs.len() {
-            let sec = remote_secs[rs].clone()
-            if !sec.is_local {
-                let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                groups3.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-            }
-        }
-        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
         let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone() }
         let frame = client.desktop.desktop_frame(rows, main_cols, din)
+        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
+        let groups3 = if remote_mode { groups2 } else {
+            let local_groups = groups2
+            for rs in 0..remote_secs.len() {
+                let sec = remote_secs[rs].clone()
+                if !sec.is_local {
+                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+                }
+            }
+            local_groups
+        }
+        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
         let frame = if sw > 0 { client.desktop.compose_sidebar_frame(rows, cols, sb, sw, frame) } else { frame }
         out.push(frame)
     } else {
-        // Endpoint degraded: the pre-P7 single-pane frame (pane.read).
+        // Local API fallback only. Remote sessions never reach this branch.
         let screen = client.api.pane_read_ansi(pane.pane_id, rows) ?? ""
         let input = client.render.FrameInput { pane_id: pane.pane_id.clone(), title: pane.title.clone(), screen, note: hint.clone(), palette: palette.clone() }
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)

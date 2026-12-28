@@ -1,0 +1,35 @@
+=== P6i ITEM 4b PROMPT-EDITOR KEY TABLE PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p42 server_pid=1672
+  ok   — baseline pane count 8
+
+--- PTY run (venule copy-search prompt under the Blood harness) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit via prefix+d)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 24
+  ok   — at least 1 frame replayed
+
+--- frame content checks ---
+  search-prompt renderings seen:
+    [COPY] /_  enter search
+    [COPY] /_abc  enter search
+    [COPY] /abc_  enter search
+    [COPY] /X_abc  enter search
+  ok   — copy-search prompt active ([COPY] ... enter search)
+  ok   — ctrl+a moved the cursor to the front (/_abc)
+  ok   — typed text rendered with trailing cursor (/abc_)
+  ok   — X inserted AT CURSOR after ctrl+a (/X_abc)
+  ok   — append-only form /abcX_ is ABSENT (not an append-only box)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p42 server_pid=1672 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p42 -> w9:p42)
+  ok   — server never restarted (pid 1672 -> 1672)
+
+RESULT: PASS — item 4b prompt-editor key table works: ctrl+a homes the cursor (/_abc), X inserts AT the cursor (/X_abc), and the append-only form (/abcX_) is absent; preservation holds.

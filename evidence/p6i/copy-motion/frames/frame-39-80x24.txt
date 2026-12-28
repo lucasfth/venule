@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p42 ─────────────────────────────────────────────────────┐
+│  [0;3;38;2;150;160;164;49mHmm — OK — this is getting          [0m                                        │
+│  [0;3;38;2;150;160;164;49mcomplicated. Let me step back +     [0m                                        │
+│  [0;3;38;2;150;160;164;49mreconsider.[0m                                                                 │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mThe fix: deselect one flaky timeout [0m                                        │
+│▸ [0;3;38;2;150;160;164;49mtest in linkify-it-[0;3;7;38;2;150;160;164;49mp[0;3;38;2;150;160;164;49my. The override [0m                                        │
+│  [0;3;38;2;150;160;164;49mfollows the proven pattern          [0m                                        │
+│  [0;3;38;2;150;160;164;49m(plumbum, uvloop, sentry-sdk).      [0m                                        │
+│  [0;3;38;2;150;160;164;49mSyntax is OK. The test path is      [0m                                        │
+│  [0;3;38;2;150;160;164;49maccurate (from the error).[0m                                                  │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mThe main risks:[0m                                                             │
+│  [0;38;2;167;152;215;49m1. [0;38;2;166;227;161;49mprev.linkify-it-py[0;3;38;2;150;160;164;49m attribute     [0m                                        │
+│     [0;3;38;2;150;160;164;49mdoesn't exist → build error.[0m                                             │
+│  [0;38;2;167;152;215;49m2. [0;3;38;2;150;160;164;49mDeselect path typo → test still  [0m                                        │
+│     [0;3;38;2;150;160;164;49mfails.[0m                                                                   │
+│  [0;38;2;167;152;215;49m3. [0;3;38;2;150;160;164;49mSome other issue.[0m                                                        │
+│                                                                              │
+│  [0;3;38;2;150;160;164;49mFor risk #1 — linkify-it-py is a    [0m                                        │
+│  [0;3;38;2;150;160;164;49mstandard python package;            [0m                                        │
+│  [0;38;2;166;227;161;49mprev.linkify-it-py[0;3;38;2;150;160;164;49m should exist     [0m                                        │
+│  [0;3;38;2;150;160;164;49m(same as prev.plumbum etc.).[0m                                                │
+└─ [COPY] r6/1000 · copy mode — /? search n/N q:exit · q:exit esc:back v:vis V:┘

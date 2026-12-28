@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p42 ─────────────────────────────────────────────────────┐
+│  (nixpkgs/darwin/home-manager) +                                             │
+│  hermes-agent v1.1.1 decision                                                │
+│  (03f2d394-eb7b-49f0-94b5-e5dd0a2b11                                         │
+│  e3)                                                                         │
+│  ✓ Evaluate config + brew                                                    │
+│  update/upgrade outdated packages                                            │
+│  (047db1ca-fb33-4e90-a6aa-5ea861e9f2                                         │
+│  47)                                                                         │
+│  ✓ Sync huginn repo with newest pi                                           │
+│  agent upstream, keep telemetry out                                          │
+│  (bae761ec-8b39-4852-85d2-1edf2442f4                                         │
+│  b1)                                                                         │
+│  ✓ Clarify bloodnix question with                                            │
+│  Lucas (blood-nix vs BloodTruth                                              │
+│  link)                                                                       │
+│  (c2a9a5b4-dfa8-409c-8f9c-74ab9cdf02                                         │
+│  b7)                                                                         │
+│ [0;38;2;166;227;161;49m╭─ [0;1;38;2;166;227;161;49mREMOVE[0;38;2;166;227;161;49m [0;1;38;2;166;227;161;49mNOOK[0;38;2;166;227;161;49m ─────────────────────[0;38;2;208;203;148;49m╮[0m                                        │
+│ [0;38;2;187;215;155;49m│[0;7;39;49m [0m                                  [0;38;2;229;191;142;49m│[0m                                        │
+│ [0;38;2;208;203;148;49m╰  ▊ Mimer Swift … 81% ctx · mediu… [0;38;2;250;179;135;49m╯[0m                                        │
+│  [0;38;2;137;220;235;49m●[0m [0;38;2;126;136;142;49mmac-nrs[0m  [0;38;2;104;183;141;49mrunning[0m [0;38;2;126;136;142;49m41h 4m[0m  zsh[0;38;2;126;136;142;49m · Ma[0m…                                        │
+│▸[0;7;38;2;126;136;142;49m [0;38;2;126;136;142;49m… +6 more running · /attach to view[0m…                                        │
+└─ [COPY] /_abc  enter search · esc cancel ────────────────────────────────────┘

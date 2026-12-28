@@ -1,0 +1,32 @@
+=== P6i ITEM 5 SEMANTIC-NOTIFICATION CARD PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p42 server_pid=1672
+  ok   — baseline pane count 8
+
+--- PTY run (venule --toast tui + herdr notification show) ---
+  harness exit=0
+  notification result: {"id":"cli:notification:show","result":{"reason":"shown","shown":true,"type":"notification_show"}}
+  ok   — pty_harness exited 0 (client quit via prefix+d)
+  ok   — server reported the notification shown (shown:true)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 53
+  ok   — at least 1 frame replayed
+
+--- frame content checks (the notification card) ---
+  frames carrying title=23 body=23 dot+title=23
+  ok   — notification card TITLE rendered ('P6i NOTIFY PROOF' in 23 frames)
+  ok   — notification card BODY rendered ('notification card body' in 23 frames)
+  ok   — card status dot + title rendered (● P6i NOTIFY PROOF) — herdr card structure
+  ok   — delivery mode 'tui' composited the card (not dropped)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p42 server_pid=1672 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p42 -> w9:p42)
+  ok   — server never restarted (pid 1672 -> 1672)
+
+RESULT: PASS — item 5 SemanticNotification card works: the server pushed tag 14 (shown:true), venule parsed it and composited the herdr-style card (● P6i NOTIFY PROOF / notification card body) over the live view in 23 frames; preservation holds.

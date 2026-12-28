@@ -1,0 +1,31 @@
+=== P6i ITEM 4a COPY-MODE WORD-WISE MOTION PROOF ===
+repo: /Users/lucasfreytorreshanson/Desktop/code/venule
+
+--- pre-run inventory ---
+  panes=8 focus=w9:p42 server_pid=1672
+  ok   — baseline pane count 8
+
+--- PTY run (venule copy mode under the Blood harness) ---
+  harness exit=0
+  ok   — pty_harness exited 0 (client quit via prefix+d)
+
+--- frame replay (harness/render_capture) ---
+  frames captured: 45
+  ok   — at least 1 frame replayed
+
+--- frame content checks ---
+  ok   — copy mode active ([COPY] status rendered)
+  ok   — copy-mode frame border rendered (venule · COPY)
+  ok   — cursor-row gutter marker rendered (│▸)
+  distinct [COPY] cursor rows seen: 1 6 1000
+  ok   — g moved the cursor to the top row ([COPY] r1/)
+  ok   — w crossed line boundaries — cursor reached mid-scrollback row r6 (word-wise motion)
+
+--- restore + preservation ---
+  panes=8 focus=w9:p42 server_pid=1672 label-leaks=0
+  ok   — pane count 8=8 (8 -> 8)
+  ok   — identical pane_id sets
+  ok   — focus preserved (w9:p42 -> w9:p42)
+  ok   — server never restarted (pid 1672 -> 1672)
+
+RESULT: PASS — item 4a copy-mode word-wise motion works: g reaches the top (r1/), w x30 crosses line boundaries into the mid-scrollback (r6), cursor gutter + [COPY] status render; preservation holds.

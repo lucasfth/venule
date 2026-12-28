@@ -1,0 +1,355 @@
+namespace mouse.proof
+
+// ---------------------------------------------------------------------------
+// mouse.proof — P6h proof (port of evidence/mouse/proof.py): MOUSE support
+// under the Blood PTY harness.
+//
+// Stages raw mouse escape sequences (the harness --at key mechanism carries
+// arbitrary bytes) and confirms the core interactions plus wheel scroll:
+//
+//  1. CLICK-TO-FOCUS  — a pre-script moves server focus OFF w9:p1Q (to w6:p1);
+//     a staged SGR left-click on the pane content must move it BACK to w9:p1Q.
+//  1b. CTRL+CLICK -> link activation (off a link: handled=false, still
+//     proves the ctrl branch dispatches pane.link.activate).
+//  2. DRAG-SELECT (copy mode) — prefix+[ enters copy mode; a staged
+//     down/drag/drag/up drag-select must grow the selection and
+//     copy_on_select must copy it on release.
+//  3. BORDER DRAG-RESIZE — a scratch tab is split, then a staged border
+//     drag must change the selected pane's rect.
+//  4. WHEEL SCROLL — terminal-mode wheel scrolls the pane scrollback;
+//     copy-mode wheel scrolls the copy view.
+//
+// Also verifies the host mouse-reporting DECSET enable/teardown sequences
+// and the preservation rule (8 panes, focus w9:p1Q, server never restarted,
+// no leaks). Frames are replayed via harness/render_capture into frames/.
+//
+// Usage (run the built binary in place, or pass --evidence/--repo):
+//   proof [--evidence DIR] [--repo DIR]
+//
+// The helpers live in mouse.support (entry modules are main-only).
+//
+// Live caveats (verified 2026-10-10, three runs): the "(1b) ctrl+click
+// link activation" evidence check is timing-sensitive — the staged
+// ctrl+click can be missed under heavy live-server load (observed once;
+// staged bytes identical — re-run on FAIL). The frame count tracks live
+// content churn (33 frames at evidence time, 320 on a busy session); the
+// check is `frames > 0`, like the original.
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let argv: Vec<str> = std.os.args()
+        let (opts, oerr) = mouse.support.parse_opts(argv)
+        if !oerr.is_empty() {
+            std.sys.Stdio.eprintln("proof: error: ${oerr}")
+            return 2
+        }
+        let (ev, repo) = mouse.support.resolve_paths(opts)
+        if ev.is_empty() || repo.is_empty() {
+            std.sys.Stdio.eprintln("proof: error: cannot locate the evidence/repo directories (run the built binary in place, or pass --evidence/--repo)")
+            return 2
+        }
+        let harness: str = "${repo}/harness/pty_harness"
+        let render: str = "${repo}/harness/render_capture"
+        let client: str = "${repo}/client/client"
+        let config: str = "${repo}/evidence/pane-layout/proof-config.toml"
+        let log_path: str = "${ev}/mouse-session.log"
+        let raw_path: str = "${ev}/mouse-session.raw"
+        let frames_dir: str = "${ev}/frames"
+        let steps: str = "${ev}/proof-run.log"
+        let focus_pane: str = "w9:p1Q"
+        let off_focus: str = "w6:p1" // the pre-script target so click-to-focus is observable
+        if !std.sys.Fs.exists(harness)? {
+            std.sys.Stdio.eprintln("proof: error: harness binary not found: ${harness} (cd ${repo}/harness && blood build)")
+            return 2
+        }
+        if !std.sys.Fs.exists(render)? {
+            std.sys.Stdio.eprintln("proof: error: render_capture binary not found: ${render} (cd ${repo}/harness && blood build)")
+            return 2
+        }
+        if !std.sys.Fs.exists(client)? {
+            std.sys.Stdio.eprintln("proof: error: client binary not found: ${client} (cd ${repo}/client && blood build)")
+            return 2
+        }
+
+        let failures: Vec<str> = Vec.new()
+
+        // The Python removes proof-run.log up front, then appends per step.
+        std.sys.write_text(steps, "")?
+        std.sys.Fs.make_dir_all(frames_dir)?
+
+        // 1. pre-run inventory -------------------------------------------------
+        let pre_raw: str = mouse.support.api("pane.list", "{}", "p6h-pre")?
+        let pre_cur = std.json.Cursor.new(std.bytes.of_str(pre_raw))
+        if pre_cur.get_field("error")?.is_some() {
+            let err_v = pre_cur.get_field("error")?
+            let err_repr: str = match err_v {
+                .Some(e) => {
+                    let ev2: std.json.Cursor = e
+                    mouse.support.py_value_repr(mut ev2)?
+                }
+                .None => "None"
+            }
+            mouse.support.step("PRE pane.list error: ${err_repr}", steps)?
+            return 1
+        }
+        let pre_inv = mouse.support.pane_inventory(pre_raw)?
+        let pre_entries: str = "["
+        pre_entries.push(std.text.join(pre_inv.entries_json, ", "))
+        pre_entries.push("]")
+        mouse.support.step("PRE panes (${pre_inv.ids.len()}): ${pre_entries}", steps)?
+        mouse.support.step("PRE focused: ${mouse.support.list_repr(pre_inv.focused)}", steps)?
+        // The focus pane's scroll state (the Python's pane.get probe).
+        let pre_scroll_raw: str = mouse.support.api("pane.get", "{\"pane_id\": \"${focus_pane}\"}", "p6h-pre-scroll")?
+        let pre_scroll_txt: str = mouse.support.scroll_json_of(pre_scroll_raw)?
+        mouse.support.step("PRE ${focus_pane} scroll: ${pre_scroll_txt}", steps)?
+        let srv_pre = mouse.support.server_line()?
+        let srv_pre_s: str = match srv_pre {
+            .Some(s) => s,
+            .None => "None"
+        }
+        mouse.support.step("PRE server: ${srv_pre_s}", steps)?
+        std.sys.write_text("${ev}/pane-list-before.json", mouse.support.pretty_json(pre_raw)?)?
+        let srv_pre_line: str = match srv_pre {
+            .Some(s) => s,
+            .None => ""
+        }
+        std.sys.write_text("${ev}/server-state.txt", "${srv_pre_line}\n")?
+
+        // 2. pre-script: move focus OFF the attach pane so click-to-focus is
+        //    observable (the click must move it back). --------------------------
+        let pre_script_raw: str = mouse.support.api("pane.focus", "{\"pane_id\": \"${off_focus}\"}", "p6h-pre-script")?
+        let pre_script_txt: str = mouse.support.result_or_error_json(pre_script_raw)?
+        mouse.support.step("PRE-SCRIPT pane.focus ${off_focus} -> ${mouse.support.first_chars(pre_script_txt, 200u64)}", steps)?
+        let chk_raw: str = mouse.support.api("pane.list", "{}", "p6h-pre-script-chk")?
+        let chk_inv = mouse.support.pane_inventory(chk_raw)?
+        mouse.support.step("PRE-SCRIPT focused: ${mouse.support.list_repr(chk_inv.focused)}", steps)?
+
+        // 3. canonical harness run (24x80) -------------------------------------
+        // Mouse bytes are staged raw via the --at key mechanism (the harness
+        // writes the payload bytes verbatim to the PTY master).
+        let cmd: Vec<str> = [
+            harness,
+            "--rows", "24",
+            "--cols", "80",
+            "--timeout", "26",
+            "--log", log_path,
+            "--raw", raw_path.clone(),
+            "--at", "0.3:resize:80x24",
+            "--at", "0.6:sigwinch",
+            // (1) CLICK-TO-FOCUS: SGR left down+up on the content area.
+            "--at", "2.0:key:\x1b[<0;11;6M",
+            "--at", "2.2:key:\x1b[<0;11;6m",
+            // (1b) Ctrl+click -> link activation (off a link: handled=false,
+            //      still proves the ctrl branch dispatches pane.link.activate).
+            "--at", "3.0:key:\x1b[<16;21;8M",
+            "--at", "3.2:key:\x1b[<16;21;8m",
+            // (4) TERMINAL-MODE WHEEL: up then down (scrollback scroll).
+            "--at", "4.0:key:\x1b[<64;10;5M",
+            "--at", "4.4:key:\x1b[<65;10;5M",
+            // enter copy mode (prefix+[).
+            "--at", "5.0:key:\x02",
+            "--at", "5.3:key:[",
+            // (2) DRAG-SELECT: down (anchor), drag, drag, up (copy_on_select).
+            "--at", "6.0:key:\x1b[<0;11;6M",
+            "--at", "6.4:key:\x1b[<32;16;9M",
+            "--at", "6.8:key:\x1b[<32;22;9M",
+            "--at", "7.2:key:\x1b[<0;22;9m",
+            // (4b) COPY-MODE WHEEL: scroll the copy view.
+            "--at", "8.0:key:\x1b[<64;10;10M",
+            "--at", "9.0:key:q",
+            // scratch tab for the resize proof: create, select it, split.
+            "--at", "10.0:key:\x02",
+            "--at", "10.3:key:c",
+            "--at", "11.0:key:\x02",
+            "--at", "11.3:key:9",
+            "--at", "12.0:key:\x02",
+            "--at", "12.3:key:|",
+            // (3) BORDER DRAG-RESIZE: left border dragged right (shrink),
+            //     then right border dragged left (grow).
+            "--at", "14.0:key:\x1b[<0;1;13M",
+            "--at", "14.4:key:\x1b[<32;6;13M",
+            "--at", "14.8:key:\x1b[<0;6;13m",
+            "--at", "15.6:key:\x1b[<0;80;13M",
+            "--at", "16.0:key:\x1b[<32;75;13M",
+            "--at", "16.4:key:\x1b[<0;75;13m",
+            // close the scratch tab, re-select the focus pane, FINAL click
+            // (restores server focus to w9:p1Q for a clean post-run inventory).
+            "--at", "17.5:key:\x02",
+            "--at", "17.8:key:X",
+            "--at", "18.5:key:\x02",
+            "--at", "18.8:key:5",
+            "--at", "20.0:key:\x1b[<0;11;6M",
+            "--at", "20.2:key:\x1b[<0;11;6m",
+            // detach.
+            "--at", "22.0:key:\x02",
+            "--at", "22.3:key:d",
+            "--", "sh", "-c", "exec ${client} --config ${config} ${focus_pane}",
+        ]
+        // The HARNESS cmd step line: CPython json.dumps of the argv list.
+        let cmd_json: str = "["
+        let ci: u64 = 0
+        while ci < cmd.len() {
+            if ci > 0u64 {
+                cmd_json.push(", ")
+            }
+            cmd_json.push(mouse.support.json_str(cmd[ci].clone()))
+            ci = ci + 1u64
+        }
+        cmd_json.push("]")
+        mouse.support.step("HARNESS cmd: ${cmd_json}", steps)?
+        let h = mouse.support.run_harness(cmd, 60_000_000_000)?
+        mouse.support.step("HARNESS exit=${h.code} after ${mouse.support.fmt_tenths(h.elapsed_ns)}s", steps)?
+        let err_stripped: str = mouse.support.strip_ws(h.stderr)
+        if !err_stripped.is_empty() {
+            mouse.support.step("HARNESS stderr: ${mouse.support.first_chars(err_stripped, 2000u64)}", steps)?
+        }
+        if h.timed_out {
+            failures.push("harness timeout")
+        } else if h.code != 0 {
+            failures.push("harness exit ${h.code}")
+        }
+
+        // 4. raw-byte evidence checks ------------------------------------------
+        let raw: Vec<u8> = std.sys.Fs.read(raw_path)?
+        let evidence_checks: Vec<(str, bool)> = [
+            ("host mouse DECSET enable (crossterm 1000/1002/1003/1015/1006)",
+                mouse.support.bytes_contains(raw, "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")),
+            ("host mouse teardown (herdr clear set)",
+                mouse.support.bytes_contains(raw, "\x1b[?1006l\x1b[?1016l\x1b[?1015l")),
+            ("(1) click-to-focus note",
+                mouse.support.bytes_contains(raw, "focus ${focus_pane} (click)")),
+            ("(1b) ctrl+click link activation note",
+                mouse.support.bytes_contains(raw, "link activate")),
+            ("(4) terminal-mode wheel scroll note",
+                mouse.support.bytes_contains(raw, "scrolled ${focus_pane} ->")),
+            ("(2) drag-select grew (characterwise selection status)",
+                mouse.support.bytes_contains(raw, "c sel")),
+            ("(2) copy_on_select copied on release",
+                mouse.support.bytes_contains(raw, "copied ") && mouse.support.bytes_contains(raw, " chars")),
+            ("(2) reverse-video selection highlight (P6f composed '7' attr)",
+                mouse.support.bytes_contains(raw, ";7;") || mouse.support.bytes_contains(raw, "\x1b[7m")),
+            // The Python checks the generic "resized w9:p" prefix — the
+            // resize happens on the SCRATCH pane (a fresh w9:pXX id), not the
+            // focus pane.
+            ("(3) border drag-resize changed the rect",
+                mouse.support.bytes_contains(raw, "resized w9:p")),
+        ]
+        for ec in evidence_checks.view_of() {
+            let verdict: str = if ec.1 { "ok" } else { "MISSING" }
+            mouse.support.step("EVIDENCE ${ec.0}: ${verdict}", steps)?
+            if !ec.1 {
+                failures.push("evidence: ${ec.0}")
+            }
+        }
+
+        // 5. frames -------------------------------------------------------------
+        let rcmd = std.sys.command(render)
+        std.sys.arg(mut rcmd, "--raw")
+        std.sys.arg(mut rcmd, raw_path)
+        std.sys.arg(mut rcmd, "--rows")
+        std.sys.arg(mut rcmd, "24")
+        std.sys.arg(mut rcmd, "--cols")
+        std.sys.arg(mut rcmd, "80")
+        std.sys.arg(mut rcmd, "--out")
+        std.sys.arg(mut rcmd, frames_dir)
+        std.sys.arg(mut rcmd, "--colors=1")
+        std.sys.timeout(mut rcmd, 60_000_000_000)
+        let fr = try {
+            std.sys.Process.run(rcmd)?
+        } catch {
+            std.sys.Nonzero { output: o } => o,
+            _ => ?
+        }
+        let fr_code: i64 = match fr.status {
+            std.sys.Exit.Code { code: c } => c.to_i64(),
+            std.sys.Exit.Signal { number: n } => -(n.to_i64()),
+            std.sys.Exit.Unknown => -2,
+        }
+        let entries = std.sys.Fs.list(frames_dir)?
+        let nframes: u64 = 0
+        for e in entries.view_of() {
+            if e.kind is .File && e.name.starts_with("frame-") && e.name.ends_with(".txt") {
+                nframes = nframes + 1u64
+            }
+        }
+        mouse.support.step("FRAMES: render_capture exit=${fr_code} frames=${nframes}", steps)?
+        if fr_code != 0 {
+            failures.push("render_capture exit ${fr_code}")
+        }
+        if nframes == 0u64 {
+            failures.push("no frames captured")
+        }
+
+        // 6. post-run inventory + preservation ---------------------------------
+        let post_raw: str = mouse.support.api("pane.list", "{}", "p6h-post")?
+        let post_inv = mouse.support.pane_inventory(post_raw)?
+        let post_entries: str = "["
+        post_entries.push(std.text.join(post_inv.entries_json, ", "))
+        post_entries.push("]")
+        mouse.support.step("POST panes (${post_inv.ids.len()}): ${post_entries}", steps)?
+        mouse.support.step("POST focused: ${mouse.support.list_repr(post_inv.focused)}", steps)?
+        let post_scroll_raw: str = mouse.support.api("pane.get", "{\"pane_id\": \"${focus_pane}\"}", "p6h-post-scroll")?
+        let post_scroll_txt: str = mouse.support.scroll_json_of(post_scroll_raw)?
+        mouse.support.step("POST ${focus_pane} scroll: ${post_scroll_txt}", steps)?
+        std.sys.write_text("${ev}/pane-list-after.json", mouse.support.pretty_json(post_raw)?)?
+
+        // scripted focus restoration if the final click did not land on the
+        // focus pane.
+        if !(post_inv.focused.len() == 1u64 && post_inv.focused[0] == focus_pane) {
+            let restore_raw: str = mouse.support.api("pane.focus", "{\"pane_id\": \"${focus_pane}\"}", "p6h-restore")?
+            let restore_cur = std.json.Cursor.new(std.bytes.of_str(restore_raw))
+            let restore_json: str = mouse.support.json_value(mut restore_cur)?
+            mouse.support.step("RESTORE pane.focus ${focus_pane} (was ${mouse.support.list_repr(post_inv.focused)}) -> ${mouse.support.first_chars(restore_json, 200u64)}", steps)?
+            let post2_raw: str = mouse.support.api("pane.list", "{}", "p6h-post-restore")?
+            let post2_inv = mouse.support.pane_inventory(post2_raw)?
+            mouse.support.step("POST-RESTORE focused: ${mouse.support.list_repr(post2_inv.focused)}", steps)?
+        }
+
+        let srv_post = mouse.support.server_line()?
+        let srv_post_s: str = match srv_post {
+            .Some(s) => s,
+            .None => "None"
+        }
+        mouse.support.step("POST server: ${srv_post_s}", steps)?
+        let venule_post = mouse.support.process_scan("client/client")?
+        mouse.support.step("POST leaked venule: ${mouse.support.str_list_json(venule_post)}", steps)?
+
+        // assertions ------------------------------------------------------------
+        let pre_ids: Vec<str> = pre_inv.ids.clone()
+        pre_ids.sort()
+        let post_ids: Vec<str> = post_inv.ids.clone()
+        post_ids.sort()
+        if post_inv.ids.len() != 8u64 {
+            failures.push("post pane count ${post_inv.ids.len()} != 8")
+        }
+        if pre_ids != post_ids {
+            failures.push("pane set changed: ${mouse.support.list_repr(pre_ids)} -> ${mouse.support.list_repr(post_ids)}")
+        }
+        if !(post_inv.focused.len() == 1u64 && post_inv.focused[0] == focus_pane) {
+            failures.push("post focus ${mouse.support.list_repr(post_inv.focused)} != ['${focus_pane}']")
+        }
+        if srv_pre.is_none() || srv_post.is_none() {
+            failures.push("server process missing pre/post")
+        } else {
+            let srv_pre_v = srv_pre.unwrap_or("")
+            let srv_post_v = srv_post.unwrap_or("")
+            let pid_pre: str = srv_pre_v.split(" ")[0].clone()
+            let pid_post: str = srv_post_v.split(" ")[0].clone()
+            if pid_pre != pid_post {
+                failures.push("server pid changed ${pid_pre} -> ${pid_post} (restarted!)")
+            }
+        }
+        if !venule_post.is_empty() {
+            failures.push("leaked venule: ${mouse.support.str_list_json(venule_post)}")
+        }
+
+        let verdict: str = if failures.len() == 0u64 { "PASS" } else { "FAIL" }
+        mouse.support.step("RESULT: ${verdict}", steps)?
+        for f in failures.view_of() {
+            mouse.support.step("  failure: ${f}", steps)?
+        }
+        if failures.len() == 0u64 { return 0 }
+        return 1
+    }
+}

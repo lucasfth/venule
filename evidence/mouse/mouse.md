@@ -148,9 +148,26 @@ scratch pane's rect — the host grid is 80x24 in all of them.)
 ## 6. Reproduce
 
 ```
-cd evidence/mouse && python3 proof.py        # exit 0 = PASS
+cd evidence/mouse && blood build mouse.proof -o proof
+./proof                # exit 0 = PASS (writes evidence/ in place)
+./proof --evidence /tmp/p6h-proof --repo /path/to/venule   # scratch copy
 ```
-The harness run is embedded in proof.py (24x80, proof-config = the P6e/P6g
-evidence/pane-layout/proof-config.toml). Frames land in frames/ (33 +
-manifest.txt); raw + log in mouse-session.raw/.log; inventories in
+
+The harness run is embedded in `proof.blood` (24x80, proof-config = the
+P6e/P6g evidence/pane-layout/proof-config.toml). Frames land in frames/
+(33 + manifest.txt); raw + log in mouse-session.raw/.log; inventories in
 pane-list-before/after.json; server-state.txt; proof-run.log.
+
+**Port note (2026-10-10):** the proof is now Blood (`package.blood` +
+`support.blood` + `proof.blood`; the Python original is deleted).
+`support.blood` carries the api transport, the CPython repr/json escaping
+and the pane/process scans; `proof.blood` is main-only (the build-entry
+rule) and mirrors the Python stage order. Two live caveats:
+(a) the "(1b) ctrl+click link activation" evidence check is
+timing-sensitive — the staged ctrl+click can be missed under heavy
+live-server load (observed once in three live runs with identical staged
+bytes; re-run on FAIL); (b) the frame count tracks live content churn
+(33 frames at evidence time; 320 on a busy session) — the check is
+`frames > 0`, like the original. The evidence-dir defaults resolve from
+the binary's own location (the Python hardcoded REPO-relative paths);
+`--evidence`/`--repo` override.

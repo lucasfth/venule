@@ -871,7 +871,7 @@ Deferred gaps (DESIGN §5): mouse drag-resize/drag-split; pane.move --tab /
 pane.neighbor/edges as venule actions; herdr's navigate-mode direct h/j/k/l
 pane focus; the resize-mode exit via a DIRECT resize_mode binding.
 
-## P6i status — fidelity bundle (parity push): 3/5 items + UG18 implemented and proven, 2026-12-28
+## P6i status — fidelity bundle (parity push): 5/5 items + UG18 implemented and proven, 2026-12-28
 
 Mission: the AUDIT §4 P6i fidelity bundle — five herdr-parity items plus the
 UG18 resize-reflow fix and the UG19 copy/search scope. Grounding read from
@@ -905,26 +905,38 @@ pane_id sets, focus preserved, pid 1672 never restarted, zero scratch leaks):
   `main.blood` forwards the payload via pane.send_text (herdr's server
   re-wraps for the pane app). Proof: a staged paste executes in the pane
   (`evidence/p6i/paste`). 1 new test (8 cases).
+- **Item 4 — copy-mode word motion + prompt-editor keys** (`aa3604e` +
+  `737012f`): client-side word/paragraph motion in copy mode
+  (`render.copy_word_motion`/`copy_paragraph_motion` mirroring herdr's atom
+  classes, COPY_MODE_WORD_SEPARATORS) bound to w/b/e/W/B/E/{/}, plus the
+  prompt-editor key table (`render.prompt_edit_apply`/`pe_render_cursor`
+  mirroring text_editor.rs handle_key — movement/kills/yank/insert-at-cursor)
+  for the rename + copy-search prompts. Proof: `g` reaches the top and `w`×30
+  crosses lines (`evidence/p6i/copy-motion`); ctrl+a homes the cursor and X
+  inserts AT it while the append-only form is absent (`evidence/p6i/
+  prompt-editor`). 10 new tests.
+- **Item 5 — agent notifications** (`95148e4` + harness `061bcb1`): parse
+  SemanticNotification (wire tag 14) in `endpoint.blood` (kind/title/body +
+  position None->BottomRight; queue cap 8 with oldest eviction; per-kind
+  durations), render the herdr-style card (`overlays.notification_card` +
+  `notification_position`), deliver via `--toast <system|tui|off>` (osascript
+  / composited card / drop). The harness VT now honors positioned cursor
+  moves so the floating card is captured. Proof: `herdr notification show`
+  fires one on demand (contrary to the original event-driven assumption) and
+  the card composites over the live view (`evidence/p6i/notification`).
+  7 new tests.
 
-**DESIGNED, DEFERRED** (budget; grounded + designed in `DESIGN-p6i.md`):
+**AT PARITY** (no implementation gap; grounded in `DESIGN-p6i.md` §7):
 
-- **Item 4 — copy-mode word motion + prompt-editor keys**: pane.copy_motion
-  (NextWordStart/PreviousWordStart/NextWordEnd) + the text_editor.rs key
-  table. Venule has copy mode (P6b) but no word motion.
-- **Item 5 — agent notifications**: SemanticNotification is wire tag 14
-  (verified vs the frozen-tag test); venule skips it and has no card render.
-  New UI surface (card + policy + settings wiring); agent state is already
-  visible in the sidebar, so the marginal gap is the transient toast. It is
-  EVENT-DRIVEN, so a live proof cannot trigger one on demand.
 - **UG19 — full-history copy/search**: AT PARITY — herdr itself caps API
   scrollback at 1000 lines (`api_helpers.rs:117`); venule's 1000 cap equals
   it. Full history is a server-side bound, not a venule gap.
 
-`blood test` 112/112 client (94 carried -> 106 after item 1 -> 108 after
-UG18 -> 111 after item 3 -> 112 after item 2). `blood check` ok; `blood
-lint` categories identical to baseline (needless_clone advice 15 -> 11, an
-improvement); `blood build` ok. Implementation head `a15ee18` (the
-design/progress docs sit on top of it; all pushed — origin/main == main).
+`blood test` 129/129 client (112 carried -> 117 after item 4a -> 122 after
+item 4b -> 129 after item 5) + 20/20 harness. `blood check` ok; `blood lint`
+categories identical to baseline (needless_clone advice 15 -> 11, an
+improvement); `blood build` ok. Item 4/5 code `aa3604e`/`737012f`/`95148e4`,
+harness `061bcb1`, proof evidence `810cc39` — all pushed (origin/main == main).
 
 Residual risk (DESIGN §8): UG7 (outer terminal focus integration) deferred
 — venule never sends ClientShellFocus, so it does not proactively re-claim

@@ -1,9 +1,9 @@
 # DESIGN — P6i: FIDELITY BUNDLE (PARITY PUSH)
 
-Status: **4 of 5 fidelity items implemented + PROVEN** on top of main
-(P8 @ 2895291), plus the UG18 resize-reflow fix. Items 4 (copy-mode word
-motion) and 5 (agent notifications) are **grounded + designed, deferred**
-(budget; see §7-§8), and UG19 is **at parity** (herdr itself caps at 1000
+Status: **5 of 5 fidelity items implemented + PROVEN** on top of main
+(P8 @ 2895291), plus the UG18 resize-reflow fix. Item 4 (copy-mode word
+motion + prompt-editor keys) and item 5 (agent notifications) are now
+**implemented + proven** (§5-§6); UG19 is **at parity** (herdr itself caps at 1000
 lines). Grounding read from the pinned herdr source `.refs/herdr-src`
 (rev 2ecf19a9, v0.9.5, protocol 22) — read-only — and LIVE-probed against
 the running server (pid 1672, never restarted; scratch-only mutations).
@@ -12,13 +12,15 @@ after every step; conventional commits, each increment pushed.
 
 Pushed SHAs (origin/main == main): `e3b711b` (item 1 CJK width),
 `5810061` (UG18 resize reflow), `4b550f9` (item 3 host tokens),
-`a15ee18` (item 2 bracketed paste).
+`a15ee18` (item 2 bracketed paste), `aa3604e`+`737012f` (item 4 copy-mode
+word motion + prompt-editor keys), `95148e4` (item 5 notification card),
+`061bcb1` (harness positioned-cursor VT), `810cc39` (item 4/5 proof evidence).
 
-Test total: **112/112** client tests pass (94 carried → 106 after item 1 →
-108 after UG18 → 111 after item 3 → 112 after item 2). `blood lint`
-categories identical to baseline (needless_clone advice 15 → 11, an
-improvement). Every proof preserves: pane.list 8=8, identical pane_id sets,
-focus preserved, server pid 1672 never restarted, zero scratch leaks.
+Test total: **129/129** client tests pass (112 carried → 117 item 4a → 122
+item 4b → 129 item 5), plus **20/20** harness tests. `blood lint` categories
+identical to baseline (needless_clone advice 15 → 11, an improvement). Every
+proof preserves: pane.list 8=8, identical pane_id sets, focus preserved,
+server pid 1672 never restarted, zero scratch leaks.
 
 ---
 
@@ -228,7 +230,7 @@ covers daily use.
 
 ---
 
-## 5. Item 4 — copy-mode word motion + prompt-editor keys (DESIGNED, DEFERRED)
+## 5. Item 4 — copy-mode word motion + prompt-editor keys (IMPLEMENTED, `aa3604e` + `737012f`)
 
 **herdr grounding.** The API method `pane.copy_motion` (params
 `pane_id`, `cursor{row,col}`, `motion`, `content_revision`; response
@@ -243,21 +245,61 @@ boundary, ctrl-u/ctrl-k/ctrl-w kill. `copy_mode.rs`:
 probe (`nc -U herdr.sock`): from cursor (5700,0), `next_word_start` → col 8,
 `previous_word_start` → col 0, `line_end` → col 36.
 
-**venule state.** Copy mode exists (P6b, `DESIGN-p6b-copy-mode.md`) —
-scrollback navigation + selection. No word motion; no prompt-editor keys.
+**venule gap (before).** Copy mode exists (P6b, `DESIGN-p6b-copy-mode.md`) —
+scrollback navigation + selection — but had NO word/paragraph motion (only
+h/j/k/l, g/G, ^, $), and the rename + copy-search prompts were APPEND-ONLY
+text boxes with no cursor.
 
-**Design (deferred — budget).** In copy mode, bind w/b/e to
-`pane.copy_motion` with `NextWordStart`/`PreviousWordStart`/`NextWordEnd`
-from the current cursor (the response carries the new cursor +
-content_revision). In the prompt editor, mirror `text_editor.rs
-handle_key`: alt-b/alt-f word boundary, ctrl-a/ctrl-e line start/end,
-ctrl-u/ctrl-k/ctrl-w kill. **Status:** grounded + designed; implementation
-deferred — interaction polish on an existing mode, lower user-visible
-impact than the four shipped items.
+**Implementation — item 4a (copy-mode word motion, `aa3604e`).** Venule's
+copy mode navigates a codepoint-indexed scrollback snapshot (`render.copy_lines`),
+so the motion is reproduced CLIENT-SIDE rather than via the server's
+`pane.copy_motion` API: `render.blood` gains private `word_class`/`cp_at`/
+`class_at`/`advance`/`retreat` and public `copy_word_motion(lines,row,col,
+motion,big)` (motion 0=w,1=b,2=e) + `copy_paragraph_motion(lines,row,col,
+direction)`, mirroring herdr's atom classes (`COPY_MODE_WORD_SEPARATORS`,
+`src/pane/terminal.rs:97` — the `!"#$%&'()*+,-./:;<=>?@[\]^`{|}~` punctuation
+set) with line boundaries as whitespace atoms, big-word merge, and paragraph
+blank-line scan. The `main.blood` copy router binds w/b/e/W/B/E/{/} between
+the `^` and `v` blocks; `{`/`}` clamp `copy_col` to the blank line's last
+codepoint. Edge motions return the cursor unchanged (herdr's `None → no move`,
+`panes.rs:365-370`).
+
+**Implementation — item 4b (prompt-editor key table, `737012f`).**
+`render.blood` gains `pe_class`/`pe_byte_at`/`pe_word_boundary`,
+`pe_render_cursor(text,col)` (a "_" glyph at the codepoint position) and
+`prompt_edit_apply(text,col,killed,label) -> (str,u64,str)` mirroring
+`text_editor.rs handle_key`: movement left/ctrl+b, right/ctrl+f, home/
+ctrl+a, end/ctrl+e, alt+b/alt+f; bs/ctrl+h, delete/ctrl+d; kills ctrl+u/
+ctrl+k/ctrl+w/alt+bs/alt+d; ctrl+y yank; printable insert AT the cursor
+(single-entry kill ring). `CopyFrameInput` gains `search_col`; `main.blood`
+carries `rename_col`/`rename_killed` + `search_col`/`search_killed`, sets the
+cursor on prompt entry (rename-pane prefills → cursor at end), renders the
+cursor via `pe_render_cursor`, and routes both dispatch blocks through
+`prompt_edit_apply`.
+
+**Tests.** 10 (5 item 4a: w crosses a line, b, e, paragraph, big-word;
+5 item 4b: movement, kills, yank, insert-at-cursor, cursor rendering).
+
+**Proof (`evidence/p6i/copy-motion`, `evidence/p6i/prompt-editor`).** Both
+run the real client read-only under the Blood harness. copy-motion: `g`
+reaches the top (`[COPY] r1/`), `w`×30 crosses line boundaries into the
+mid-scrollback (`r6`); the `│▸` gutter + `[COPY]` status render.
+prompt-editor: ctrl+a homes the cursor (`/_abc`), X inserts AT the cursor
+(`/X_abc`), and the append-only form (`/abcX_`) is absent. Both PASS with
+preservation holds.
+
+**Divergences.** (1) Word motion is CLIENT-SIDE (`render.copy_word_motion`
+over the scrollback snapshot), not the server's `pane.copy_motion` API —
+venule's copy mode is codepoint-indexed, so herdr's atom-class semantics are
+reproduced locally. (2) The omni picker filter stays append-only (it is a
+filter, not a TextEditor). (3) ctrl+backspace == ctrl+h in the byte world
+(one-char delete); `alt+bs` is the word-kill chord. (4) Non-ASCII letters
+classify as "other" (herdr uses Unicode `is_alphanumeric`), so only mixed
+ASCII+non-ASCII runs diverge.
 
 ---
 
-## 6. Item 5 — agent notifications (DESIGNED, DEFERRED)
+## 6. Item 5 — agent notifications (IMPLEMENTED, `95148e4` + harness `061bcb1`)
 
 **herdr grounding.** `wire.rs:1367 SemanticNotification { kind:
 SemanticNotificationKind (NeedsAttention/Finished/UpdateInstalled/Custom),
@@ -273,26 +315,48 @@ durations NeedsAttention 8s, Finished 5s, UpdateInstalled 3s, Custom 5s.
 `content_width = max(width(title), width(body)) + 6`, height 3 or 4,
 position from `ToastHerdrPosition`.
 
-**venule state.** A `settings_toast` config exists (system/tui/off,
-`main.blood:237/1109`) but there is NO SemanticNotification render path —
-notifications never render. Agent state IS rendered persistently in the
-sidebar (`status_label` working/done/input/blocked/idle/stale).
+**venule gap (before).** A `settings_toast` config exists (system/tui/off)
+but there was NO SemanticNotification render path — tag 14 was parsed
+nowhere and notifications never rendered. Agent state IS rendered
+persistently in the sidebar (`status_label` working/done/input/blocked/
+idle/stale), so the marginal gap was the transient toast only.
 
-**Design (deferred — budget; new UI surface).** Parse the
-SemanticNotification tag (14) in `process_message` — kind is a
-width-classed enum tag, title/body/sound/agent/workspace_id/tab_id/pane_id
-are Strings and 1-byte-tagged Options in the venule `Cur` decoder;
-store on the Session; when toast delivery = "tui", render the
-notification card as an overlay (bordered, title + body, positioned per
-`ToastHerdrPosition`) or, as a cheaper parity approximation, surface it as
-a transient status note. Queue + durations per
-`notification_policy.rs`. **Evidence caveat:** SemanticNotification is
-EVENT-DRIVEN (fired on agent done / needs-attention state changes), so a
-live proof cannot trigger one on demand — a unit test on synthetic tag-14
-bytes plus the note/card wiring is the practical evidence. **Status:**
-grounded + designed; implementation deferred — a new UI surface (card
-render + policy + settings wiring), and the agent state is already visible
-in the sidebar, so the marginal gap is the transient toast only.
+**Implementation (`95148e4` + harness `061bcb1`).** `endpoint.blood`: a
+`Notif { kind, title, body, position, ticks }` type + `Session.notif_current`
+/ `notif_queue` / `notif_ticks` / `notif_fired` / `toast_delivery`; the tag-14
+branch in `process_message` decodes kind/title/body and the
+sound/agent/workspace/tab/pane Options (discarded) + position (None →
+BottomRight, herdr's default); durations kind0=240/kind1=150/kind2=90/else=150
+ticks (30 ticks/s ≈ 33ms); `tick_notifications` decrements and promotes with
+herdr's `MAX_QUEUED_NOTIFICATIONS=8` cap (oldest evicted via re-slice).
+`overlays.blood`: `notification_card(title,body,kind,cols)` (width =
+max(title_w,body_w)+6 clamped to cols; height 3 no-body / 4 with; kind-colored
+status dot) + `notification_position(rows,cols,position,card)` (1-cell margin).
+`clipboard.blood`: `osascript_notify(title,body)` via `std.sys.spawn_stdin`.
+`main.blood`: a `--toast <delivery>` flag overrides `settings_toast`; "system"
+fires `osascript_notify` once (`notif_fired` latch), "tui" composites the card
+over `render_once` via `\x1b[y;xH`, "off" drops at arrival. `harness/vt.blood`:
+the replay VT now honors POSITIONED cursor moves (`row;col H`) — previously
+every `H` forced home (0,0), which dropped the floating card from the frames.
+
+**Tests.** 7 (3 endpoint: tag-14 parse, queue-cap-8 eviction, tick promotion
++ "off" drop; 4 overlays: card render, no-body 3-row, width clamp, position
+anchor).
+
+**Proof (`evidence/p6i/notification`).** The original design assumed
+SemanticNotification was event-driven only (no on-demand trigger). That was
+WRONG for the proof: `herdr notification show <title> --body <text>` fires one
+on demand (it returns `shown:true`). The proof runs the real client with
+`--toast tui`, fires `herdr notification show` mid-run, and verifies the
+server reported `shown:true` AND the card (`● title` / body, bordered) is
+composited into the replayed frames. PASS with preservation holds. The
+positioned-card capture depends on the `harness/vt.blood` positioned-`H` fix.
+
+**Divergences.** Venule's card approximates herdr's `render_notification_card`
+(basic SGR for the kind dot / dim border rather than herdr's surface1/accent
+palette; the "system" delivery fires a plain `osascript display notification`
+rather than herdr's NSUserNotification). `--toast` overrides the live config
+for a proof run without editing `~/.config/herdr/config.toml`.
 
 ---
 
@@ -320,8 +384,8 @@ venule gap.
   other viewer keeps ownership — venule neither steals nor is stolen from,
   but it also does not proactively re-claim on focus gain the way herdr's
   client does. Prerequisite for full activation parity.
-- **Item 4 / Item 5 deferred** (budget). Both grounded + designed above;
-  neither blocks the shipped items.
+- **Item 4 / Item 5 implemented + proven** (§5-§6). Neither blocks the
+  shipped items; both preserve server state (8=8, focus, pid 1672).
 - **Live-server coupling.** Every proof runs against the LIVE herdr server
   (pid 1672) and Lucas's persistent TUI (pid 25951) is a second client
   shell — the UG18 lease claim and the token rendering both depend on the

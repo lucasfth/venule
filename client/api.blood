@@ -331,6 +331,263 @@ pub fn pane_send_keys(pane_id: str, keys: Vec<str>) -> bool needs { std.sys.Unix
     true
 }
 
+// --- Pane layout management (P6e): split/zoom/resize/swap/move/close ------
+//
+// Param + result shapes grounded in herdr-src src/api/schema/panes.rs and
+// src/app/api/panes.rs (DESIGN-p6e-pane-layout.md §2). The TUI dispatch
+// params mirror src/client/shell/actions.rs:1030-1120: split carries
+// workspace_id + target_pane_id + direction (right|down) + focus:true;
+// swap uses the direction form (source/target stay None); resize omits
+// amount (server default 0.05, clamped [0, 0.5] — app/api/panes.rs:734-739);
+// zoom is mode:toggle. Every wrapper owns its Cursor pipeline (the P2
+// ownership rule): connect -> send -> recv -> close, check_error, extract.
+
+pub struct SplitOutcome {
+    pub pane_id: str // the NEW pane (response type pane_info)
+}
+
+// pane.split {workspace_id, target_pane_id, direction: right|down, focus}.
+// Response: {"type":"pane_info","pane":{PaneInfo}} (app/api/panes.rs:142).
+pub fn pane_split(workspace_id: str, target_pane_id: str, direction: str, focus: bool) -> SplitOutcome needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let ws_json = json_escape(workspace_id)
+    let target_json = json_escape(target_pane_id)
+    let dir_json = json_escape(direction)
+    let focus_json = if focus { "true" } else { "false" }
+    let req = "{\"id\":\"venule-pane-split\",\"method\":\"pane.split\",\"params\":{\"workspace_id\":\"${ws_json}\",\"target_pane_id\":\"${target_json}\",\"direction\":\"${dir_json}\",\"focus\":${focus_json}}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let pane = result.field("pane")?
+    SplitOutcome { pane_id: pane.str_or("pane_id", "")? }
+}
+
+pub struct ZoomOutcome {
+    pub changed: bool
+    pub zoomed: bool
+    pub focused_pane_id: str
+}
+
+// pane.zoom {pane_id, mode: toggle} — herdr's Zoom action (actions.rs:1099).
+// Response: {"type":"pane_zoom","zoom":PaneZoomResult} (panes.rs:572).
+pub fn pane_zoom(pane_id: str) -> ZoomOutcome needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-zoom\",\"method\":\"pane.zoom\",\"params\":{\"pane_id\":\"${pane_json}\",\"mode\":\"toggle\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let zoom = result.field("zoom")?
+    ZoomOutcome {
+        changed: zoom.bool_or("changed", false)?,
+        zoomed: zoom.bool_or("zoomed", false)?,
+        focused_pane_id: zoom.str_or("focused_pane_id", "")?
+    }
+}
+
+pub struct ResizeOutcome {
+    pub changed: bool
+    pub width: i64
+    pub height: i64
+    pub pane_id: str
+}
+
+// pane.resize {pane_id, direction} — amount OMITTED (server default 0.05,
+// herdr TUI parity, actions.rs:1112-1116). Response: {"type":"pane_resize",
+// "resize":PaneResizeResult} whose layout snapshot carries the new rect.
+pub fn pane_resize(pane_id: str, direction: str) -> ResizeOutcome needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let dir_json = json_escape(direction)
+    let req = "{\"id\":\"venule-pane-resize\",\"method\":\"pane.resize\",\"params\":{\"pane_id\":\"${pane_json}\",\"direction\":\"${dir_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let resize = result.field("resize")?
+    let changed = resize.bool_or("changed", false)?
+    let pid = resize.str_or("pane_id", "")?
+    let width: i64 = 0
+    let height: i64 = 0
+    // The result's layout snapshot carries every pane's rect (panes.rs:663-670);
+    // extract the resized pane's rect for the status-note proof. `layout` and
+    // `panes` are always present in PaneResizeResult, so direct .field() (no
+    // Option) + the pane_list match-style iteration: a pattern binding holding
+    // a copy of the array cursor rejects in-place next_elem
+    // (cannot_mutate_immutable_borrow).
+    let lay = resize.field("layout")?
+    let arr = lay.field("panes")?
+    for _i in 0..64 {
+        match arr.next_elem()? {
+            .Some(p) => {
+                let p_id = p.str_or("pane_id", "")?
+                if p_id == pid {
+                    let rect = p.get_field("rect")?
+                    if rect is .Some(r) {
+                        width = r.i64_or("width", 0)?
+                        height = r.i64_or("height", 0)?
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    ResizeOutcome { changed, width, height, pane_id: pid }
+}
+
+pub struct SwapOutcome {
+    pub changed: bool
+    pub source_pane_id: str
+    pub target_pane_id: str
+    pub focused_pane_id: str
+}
+
+// pane.swap {pane_id, direction} — the direction form (source/target None,
+// actions.rs:1042-1048). Response: {"type":"pane_swap","swap":PaneSwapResult}
+// (panes.rs:521-530).
+pub fn pane_swap(pane_id: str, direction: str) -> SwapOutcome needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let dir_json = json_escape(direction)
+    let req = "{\"id\":\"venule-pane-swap\",\"method\":\"pane.swap\",\"params\":{\"pane_id\":\"${pane_json}\",\"direction\":\"${dir_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let swap = result.field("swap")?
+    SwapOutcome {
+        changed: swap.bool_or("changed", false)?,
+        source_pane_id: swap.str_or("source_pane_id", "")?,
+        target_pane_id: swap.str_or("target_pane_id", "")?,
+        focused_pane_id: swap.str_or("focused_pane_id", "")?
+    }
+}
+
+pub struct FocusOutcome {
+    pub changed: bool
+    pub focused_pane_id: str // "" when the server reports no focus change
+}
+
+// pane.focus_direction {pane_id, direction} — herdr's FocusPane* actions
+// (actions.rs:1030-1040). Response: {"type":"pane_focus_direction",
+// "focus":PaneFocusDirectionResult} (panes.rs:646-654; focused_pane_id is
+// optional).
+pub fn pane_focus_direction(pane_id: str, direction: str) -> FocusOutcome needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let dir_json = json_escape(direction)
+    let req = "{\"id\":\"venule-pane-focus-dir\",\"method\":\"pane.focus_direction\",\"params\":{\"pane_id\":\"${pane_json}\",\"direction\":\"${dir_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let focus = result.field("focus")?
+    // focused_pane_id is Option<String> (panes.rs:652); str_or yields ""
+    // when the server omitted it (no focus change).
+    let focused = focus.str_or("focused_pane_id", "")?
+    FocusOutcome { changed: focus.bool_or("changed", false)?, focused_pane_id: focused }
+}
+
+pub struct MoveOutcome {
+    pub changed: bool
+    pub tab_id: str // the pane's tab AFTER the move (from result.move_result.pane)
+}
+
+// pane.move {pane_id, destination: {"type":"new_tab","workspace_id":...},
+// focus:true} — the herdr CLI's default focus (cli/pane.rs:786). herdr's TUI
+// has no move binding (KeybindAction lacks MovePane); venule drives the
+// NewTab destination from its own prefix+m extension (DESIGN-p6e §3.2).
+// Response: {"type":"pane_move","move_result":PaneMoveResult} (panes.rs:542).
+pub fn pane_move_new_tab(pane_id: str, workspace_id: str) -> MoveOutcome needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let ws_json = json_escape(workspace_id)
+    let req = "{\"id\":\"venule-pane-move\",\"method\":\"pane.move\",\"params\":{\"pane_id\":\"${pane_json}\",\"destination\":{\"type\":\"new_tab\",\"workspace_id\":\"${ws_json}\"},\"focus\":true}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let mv = result.field("move_result")?
+    let changed = mv.bool_or("changed", false)?
+    let tab_id: str = ""
+    match mv.get_field("pane")? {
+        .Some(p) => { tab_id = p.str_or("tab_id", "")? }
+        .None => { }
+    }
+    MoveOutcome { changed, tab_id }
+}
+
+pub struct LayoutInfo {
+    pub zoomed: bool
+    pub found: bool
+    pub width: i64
+    pub height: i64
+    pub focused_pane_id: str
+}
+
+// pane.layout {pane_id} — the zoom-state verification + the rect source for
+// the resize-mode entry note (PaneLayoutSnapshot, panes.rs:593-616).
+pub fn pane_layout_info(pane_id: str) -> LayoutInfo needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-layout\",\"method\":\"pane.layout\",\"params\":{\"pane_id\":\"${pane_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let layout = result.field("layout")?
+    let zoomed = layout.bool_or("zoomed", false)?
+    let focused = layout.str_or("focused_pane_id", "")?
+    let found = false
+    let width: i64 = 0
+    let height: i64 = 0
+    let arr = layout.field("panes")?
+    for _i in 0..64 {
+        match arr.next_elem()? {
+            .Some(p) => {
+                let p_id = p.str_or("pane_id", "")?
+                if p_id == pane_id {
+                    found = true
+                    let rect = p.get_field("rect")?
+                    if rect is .Some(r) {
+                        width = r.i64_or("width", 0)?
+                        height = r.i64_or("height", 0)?
+                    }
+                }
+            }
+            .None => break
+        }
+    }
+    LayoutInfo { zoomed, found, width, height, focused_pane_id: focused }
+}
+
+// pane.close {pane_id} (PaneTarget) — the close_pane binding's API call.
+// Response: {"type":"ok"} (app/api/panes.rs:1959-1963).
+pub fn pane_close(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-close\",\"method\":\"pane.close\",\"params\":{\"pane_id\":\"${pane_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// pane.focus {pane_id} (PaneTarget) — restores a pane's server focus. Used
+// by the P6e live test to put the pre-test focused pane back (the layout
+// operations carry focus:true, herdr parity); no binding drives it, so it
+// is priv (the P3b unwired_export pattern). Response: {"type":"ok"}.
+priv fn pane_focus(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-focus\",\"method\":\"pane.focus\",\"params\":{\"pane_id\":\"${pane_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
 // A venule scratch label prefix. The live lifecycle tests create focus:false
 // scratch with "venule-" labels; because they run concurrently, one test's
 // `before` snapshot can capture the other's scratch tab, which is then closed.
@@ -558,5 +815,121 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
         }
         assert !missing_p
         std.sys.Stdio.eprintln("scratch pane received text+enter, vocabulary gap confirmed, closed and verified gone")
+    }
+}
+
+// --- P6e: pane layout lifecycle (needs the running server — the
+// preservation rule holds: focus:false scratch tab, every layout operation
+// targets ONLY the scratch panes, the pre-test focused pane is restored at
+// the end (split/move carry focus:true — herdr parity), and the
+// scratch-aware identity checks exclude concurrent runs' venule-* scratch
+// (the P6b pattern).
+
+test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via the P6e API wrappers" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let before_pl = pane_list()?
+        let before_tl = tab_list()?
+        let orig_focus = ""
+        for b in 0..before_pl.len() {
+            if before_pl[b].focused { orig_focus = before_pl[b].pane_id.clone() }
+        }
+        let created = tab_create("venule-p6e-probe", false)?
+        let scratch_tab = created.0.clone()
+        let pane_a = created.1.clone()
+        let ws_parts = scratch_tab.split(":")
+        let scratch_ws = if ws_parts.len() > 0 { ws_parts[0].clone() } else { "" }
+        std.sys.Stdio.eprintln("P6e scratch: tab ${scratch_tab} pane ${pane_a} ws ${scratch_ws}")
+        // SPLIT — herdr TUI params (actions.rs:1049-1058): direction right,
+        // focus true. The response is the NEW pane (type pane_info).
+        let sp = pane_split(scratch_ws, pane_a, "right", true)?
+        let pane_b = sp.pane_id.clone()
+        assert !pane_b.is_empty() && pane_b != pane_a
+        let mid = pane_list()?
+        let in_tab: u64 = 0
+        for m in 0..mid.len() {
+            if mid[m].tab_id == scratch_tab { in_tab = in_tab + 1 }
+        }
+        assert in_tab == 2
+        // ZOOM toggle on, verified via pane.layout; then off (toggle restored).
+        let z1 = pane_zoom(pane_b)?
+        assert z1.changed
+        let li1 = pane_layout_info(pane_b)?
+        assert li1.zoomed && li1.found
+        let z2 = pane_zoom(pane_b)?
+        assert z2.changed // the toggle-off is a change too
+        let li2 = pane_layout_info(pane_b)?
+        assert !li2.zoomed
+        // RESIZE — amount omitted (server default 0.05, herdr parity); growing
+        // the right pane from ratio 0.5 must change (clamp is [0.1, 0.9]).
+        let rz = pane_resize(pane_b, "right")?
+        assert rz.changed
+        assert rz.width > 0
+        // FOCUS-DIRECTION — pane_b's left neighbor is pane_a (side by side).
+        let fo = pane_focus_direction(pane_b, "left")?
+        assert fo.changed
+        assert fo.focused_pane_id == pane_a
+        // SWAP — the direction form; pane_a's right neighbor is pane_b.
+        let sw = pane_swap(pane_a, "right")?
+        assert sw.changed
+        assert sw.source_pane_id == pane_a
+        // MOVE — the NewTab destination in the scratch pane's workspace.
+        let mv = pane_move_new_tab(pane_a, scratch_ws)?
+        assert mv.changed
+        assert !mv.tab_id.is_empty() && mv.tab_id != scratch_tab
+        // TEARDOWN: close pane_b, then the moved pane's new tab.
+        let cb = pane_close(pane_b)?
+        assert cb
+        let ct = tab_close(mv.tab_id)?
+        assert ct
+        let final_tl = tab_list()?
+        let final_pl = pane_list()?
+        let still_a = false
+        let still_b = false
+        let still_tab = false
+        for f in 0..final_pl.len() {
+            if final_pl[f].pane_id == pane_a { still_a = true }
+            if final_pl[f].pane_id == pane_b { still_b = true }
+        }
+        for f in 0..final_tl.len() {
+            if final_tl[f].tab_id == mv.tab_id { still_tab = true }
+        }
+        assert !still_a && !still_b && !still_tab
+        // Restore the pre-test server focus (layout ops carried focus:true).
+        if !orig_focus.is_empty() {
+            let fok = pane_focus(orig_focus)?
+            assert fok
+        }
+        // Preservation, identity-based and scratch-aware (P6b pattern).
+        let missing = false
+        for b in 0..before_tl.len() {
+            let bid = before_tl[b].tab_id.clone()
+            let scratch = is_venule_scratch(before_tl[b].label.clone())
+            let present = false
+            for f in 0..final_tl.len() {
+                if final_tl[f].tab_id == bid { present = true }
+            }
+            if !present && !scratch { missing = true }
+        }
+        assert !missing
+        let scratch_tids: Vec<str> = Vec.new()
+        for b in 0..before_tl.len() {
+            if is_venule_scratch(before_tl[b].label.clone()) { scratch_tids.push(before_tl[b].tab_id.clone()) }
+        }
+        let missing_p = false
+        for b in 0..before_pl.len() {
+            let pid = before_pl[b].pane_id.clone()
+            let ptid = before_pl[b].tab_id.clone()
+            let in_scratch = false
+            for s in 0..scratch_tids.len() {
+                if scratch_tids[s] == ptid { in_scratch = true }
+            }
+            let present = false
+            for f in 0..final_pl.len() {
+                if final_pl[f].pane_id == pid { present = true }
+            }
+            if !present && !in_scratch { missing_p = true }
+        }
+        assert !missing_p
+        std.sys.Stdio.eprintln("P6e lifecycle: split (2 panes), zoom on/off verified, resize changed, focus-direction, swap, move, close, gone; inventory preserved; focus restored")
     }
 }

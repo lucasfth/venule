@@ -27,8 +27,9 @@ namespace client
 // runs the bound command (navigation, tabs, panes, sidebar, detach,
 // reload). Unbound prefix keys report "prefix+<key>: unbound"; recognized
 // herdr fields without a venule action report "no venule action: <field>"
-// (venule performs no server-side layout operations — split/resize/zoom/
-// copy_mode stay server-side). prefix+r re-reads the config live.
+// (the P3b read-only note below is OBSOLETE — P6e drives the layout
+// operations). prefix+r re-reads the config live (or enters resize mode
+// when the resize_mode binding owns prefix+r — herdr parity).
 // prefix+c / prefix+shift+x create/close the selected tab's tab via the
 // API (tab.create focuses:false — documented divergence: herdr focuses the
 // new tab; venule keeps Lucas's focus) and refresh the pane snapshot.
@@ -75,6 +76,17 @@ namespace client
 // wrap-around, centered 1024-match window, exact total) are reproduced
 // in client.search (DESIGN §2.1-§2.2).
 //
+//
+// P6e (PANE LAYOUT parity, DESIGN-p6e-pane-layout.md): the layout fields
+// drive the herdr API — split (pane.split right/down, focus:true), zoom
+// (pane.zoom toggle, the state VERIFIED via pane.layout), resize mode
+// (herdr's Resize arm: h/j/k/l pane.resize, the binding's own right-hand
+// label + esc/enter exit, every other key drops — the prefix key included),
+// swap (pane.swap direction form), focus direction (pane.focus_direction —
+// upgraded from the P3b cycle approximation), close (pane.close), and move
+// (pane.move NewTab via venule's prefix+m extension — herdr has no TUI
+// move binding). Every layout change refreshes the pane/workspace
+// snapshots, adjusts the selection, and re-renders.
 // Exit codes: 0 quit; 2 host terminal init failed (not a tty); 3 no panes.
 // ---------------------------------------------------------------------------
 
@@ -215,6 +227,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let search_run_query = ""
         let search_run_repeat = false
 
+        // P6e: herdr's resize mode (input.rs:720-723 + route_resize_key
+        // 1042-1070) — a MODE, not a one-shot: while active every key is
+        // consumed (the prefix key included; herdr's Resize arm intercepts
+        // before prefix handling). Copy state is retained across it (herdr's
+        // copy_or_terminal_mode resumes the copy view on exit).
+        let resize_active = false
+
         // Initial render so the view appears immediately.
         render_once(panes, sel, rows, cols, sidebar_mode, groups, "")
 
@@ -325,6 +344,42 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             }
                         } else if client.keymaps.is_printable(label) {
                             rename_label.push(label)
+                        }
+                        continue
+                    }
+
+                    // --- P6e resize mode (herdr's Resize arm, input.rs:720-723
+                    // + route_resize_key 1042-1070): EVERY key is consumed —
+                    // esc/enter/the resize_mode binding's own right-hand label
+                    // exit; h/j/k/l + arrows resize the selected pane (pane.resize,
+                    // amount omitted — server default 0.05, herdr parity);
+                    // everything else (INCLUDING the prefix key) drops. Copy
+                    // state, if retained, resumes on exit. ---
+                    if resize_active {
+                        if label == "esc" || label == "enter" || client.keymaps.is_resize_exit_key(table, label) {
+                            resize_active = false
+                            note = "resize mode exit"
+                            note_ticks = 20
+                            continue
+                        }
+                        let dir = ""
+                        if label == "h" || label == "left" { dir = "left" }
+                        else if label == "j" || label == "down" { dir = "down" }
+                        else if label == "k" || label == "up" { dir = "up" }
+                        else if label == "l" || label == "right" { dir = "right" }
+                        if dir.is_empty() { continue }
+                        if total > 0 {
+                            let pid = panes[sel].pane_id.clone()
+                            // The result's layout snapshot carries the new rect —
+                            // the size-change proof rides the status note.
+                            let rz_fail = client.api.ResizeOutcome { changed: false, width: 0, height: 0, pane_id: "" }
+                            let rz = client.api.pane_resize(pid, dir) ?? rz_fail
+                            if rz.changed {
+                                note = "resized ${pid} ${dir} -> ${rz.width}x${rz.height}"
+                            } else {
+                                note = "resize ${dir}: unchanged"
+                            }
+                            note_ticks = 30
                         }
                         continue
                     }
@@ -772,6 +827,206 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             note = "ERR tab.close failed"
                                         }
                                         note_ticks = 30
+                                    }
+                                }
+                                // --- P6e: pane layout operations (DESIGN-p6e-
+                                // pane-layout.md §3.4). Every handler drives the
+                                // herdr API with herdr's TUI params (actions.rs:
+                                // 1030-1120), refreshes the snapshot, adjusts the
+                                // selection, notes the server state, and re-renders
+                                // (the 33ms loop redraws; need_clear on rebuilds). ---
+                                .SplitVertical => {
+                                    if total > 0 {
+                                        let old = panes[sel].pane_id.clone()
+                                        let ws = panes[sel].workspace_id.clone()
+                                        let tab = panes[sel].tab_id.clone()
+                                        // herdr TUI params (actions.rs:1049-1058):
+                                        // direction right (side by side), focus true.
+                                        let sp_fail = client.api.SplitOutcome { pane_id: "" }
+                                        let sp = client.api.pane_split(ws, old, "right", true) ?? sp_fail
+                                        let new_id = sp.pane_id.clone()
+                                        if new_id.is_empty() {
+                                            note = "ERR pane.split failed"
+                                            note_ticks = 30
+                                        } else {
+                                            panes = client.api.pane_list() ?? Vec.new()
+                                            workspaces = client.api.workspace_list() ?? Vec.new()
+                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            total = panes.len()
+                                            let new_sel = sel
+                                            let in_tab: u64 = 0
+                                            for i in 0..panes.len() {
+                                                if panes[i].tab_id == tab { in_tab = in_tab + 1 }
+                                                if panes[i].pane_id == new_id { new_sel = i }
+                                            }
+                                            sel = new_sel
+                                            note = "split ${old} -> ${new_id} (${in_tab} in ${tab})"
+                                            note_ticks = 40
+                                            need_clear = true
+                                        }
+                                    }
+                                }
+                                .SplitHorizontal => {
+                                    if total > 0 {
+                                        let old = panes[sel].pane_id.clone()
+                                        let ws = panes[sel].workspace_id.clone()
+                                        let tab = panes[sel].tab_id.clone()
+                                        // herdr TUI params: direction down (stacked).
+                                        let sp_fail = client.api.SplitOutcome { pane_id: "" }
+                                        let sp = client.api.pane_split(ws, old, "down", true) ?? sp_fail
+                                        let new_id = sp.pane_id.clone()
+                                        if new_id.is_empty() {
+                                            note = "ERR pane.split failed"
+                                            note_ticks = 30
+                                        } else {
+                                            panes = client.api.pane_list() ?? Vec.new()
+                                            workspaces = client.api.workspace_list() ?? Vec.new()
+                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            total = panes.len()
+                                            let new_sel = sel
+                                            let in_tab: u64 = 0
+                                            for i in 0..panes.len() {
+                                                if panes[i].tab_id == tab { in_tab = in_tab + 1 }
+                                                if panes[i].pane_id == new_id { new_sel = i }
+                                            }
+                                            sel = new_sel
+                                            note = "split ${old} -> ${new_id} (${in_tab} in ${tab})"
+                                            note_ticks = 40
+                                            need_clear = true
+                                        }
+                                    }
+                                }
+                                .Zoom => {
+                                    if total > 0 {
+                                        let pid = panes[sel].pane_id.clone()
+                                        let zo_fail = client.api.ZoomOutcome { changed: false, zoomed: false, focused_pane_id: "" }
+                                        let zo = client.api.pane_zoom(pid) ?? zo_fail
+                                        let li_fail = client.api.LayoutInfo { zoomed: false, found: false, width: 0, height: 0, focused_pane_id: "" }
+                                        let li = client.api.pane_layout_info(pid) ?? li_fail
+                                        if !zo.changed && !li.found {
+                                            note = "ERR pane.zoom failed"
+                                            note_ticks = 30
+                                        } else {
+                                            // The layout-verified state is authoritative.
+                                            let state = if li.zoomed { "ON" } else { "OFF" }
+                                            note = "zoom ${pid}: ${state} (pane.layout)"
+                                            note_ticks = 40
+                                            // Selection follows the server focus when
+                                            // the zoom moved it.
+                                            if !zo.focused_pane_id.is_empty() && zo.focused_pane_id != pid {
+                                                for i in 0..panes.len() {
+                                                    if panes[i].pane_id == zo.focused_pane_id { sel = i }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .ResizeMode => {
+                                    resize_active = true
+                                    // herdr's resize mode is silent; venule notes
+                                    // the selected pane's current rect from
+                                    // pane.layout — the size-change proof baseline.
+                                    let base = "resize mode — h/j/k/l · esc"
+                                    if total > 0 {
+                                        let pid = panes[sel].pane_id.clone()
+                                        let li_fail = client.api.LayoutInfo { zoomed: false, found: false, width: 0, height: 0, focused_pane_id: "" }
+                                        let li = client.api.pane_layout_info(pid) ?? li_fail
+                                        if li.found {
+                                            base = "resize ${li.width}x${li.height} — h/j/k/l · esc"
+                                        }
+                                    }
+                                    note = base
+                                    note_ticks = 60
+                                }
+                                .SwapPane { direction } => {
+                                    if total > 0 {
+                                        let pid = panes[sel].pane_id.clone()
+                                        // herdr TUI params (actions.rs:1042-1048):
+                                        // the direction form, source/target None.
+                                        let sw_fail = client.api.SwapOutcome { changed: false, source_pane_id: "", target_pane_id: "", focused_pane_id: "" }
+                                        let sw = client.api.pane_swap(pid, direction) ?? sw_fail
+                                        if sw.changed {
+                                            note = "swapped ${sw.source_pane_id} <-> ${sw.target_pane_id}"
+                                            note_ticks = 40
+                                            if !sw.focused_pane_id.is_empty() {
+                                                for i in 0..panes.len() {
+                                                    if panes[i].pane_id == sw.focused_pane_id { sel = i }
+                                                }
+                                            }
+                                        } else {
+                                            note = "swap ${direction}: no neighbor (unchanged)"
+                                            note_ticks = 30
+                                        }
+                                    }
+                                }
+                                .FocusPane { direction } => {
+                                    if total > 0 {
+                                        let pid = panes[sel].pane_id.clone()
+                                        let fo_fail = client.api.FocusOutcome { changed: false, focused_pane_id: "" }
+                                        let fo = client.api.pane_focus_direction(pid, direction) ?? fo_fail
+                                        if fo.changed && !fo.focused_pane_id.is_empty() {
+                                            for i in 0..panes.len() {
+                                                if panes[i].pane_id == fo.focused_pane_id { sel = i }
+                                            }
+                                            note = "focus ${direction} -> ${fo.focused_pane_id}"
+                                        } else {
+                                            // herdr has no fallback cycle —
+                                            // a missing neighbor is a no-op.
+                                            note = "no pane ${direction} (focus unchanged)"
+                                        }
+                                        note_ticks = 30
+                                    }
+                                }
+                                .ClosePane => {
+                                    if total > 0 {
+                                        let pid = panes[sel].pane_id.clone()
+                                        let closed = client.api.pane_close(pid) ?? false
+                                        if closed {
+                                            note = "closed ${pid}"
+                                            panes = client.api.pane_list() ?? Vec.new()
+                                            workspaces = client.api.workspace_list() ?? Vec.new()
+                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            total = panes.len()
+                                            if total == 0 { quit = true }
+                                            else {
+                                                // The server decides where focus
+                                                // lands; select it, else clamp.
+                                                let new_sel = if sel >= total { total - 1 } else { sel }
+                                                for i in 0..panes.len() {
+                                                    if panes[i].focused { new_sel = i }
+                                                }
+                                                sel = new_sel
+                                            }
+                                        } else {
+                                            note = "ERR pane.close failed"
+                                        }
+                                        note_ticks = 30
+                                    }
+                                }
+                                .MovePane => {
+                                    if total > 0 {
+                                        let pid = panes[sel].pane_id.clone()
+                                        let ws = panes[sel].workspace_id.clone()
+                                        // herdr CLI parity: the NewTab destination
+                                        // with focus:true (cli/pane.rs:786).
+                                        let mo_fail = client.api.MoveOutcome { changed: false, tab_id: "" }
+                                        let mo = client.api.pane_move_new_tab(pid, ws) ?? mo_fail
+                                        if mo.changed {
+                                            panes = client.api.pane_list() ?? Vec.new()
+                                            workspaces = client.api.workspace_list() ?? Vec.new()
+                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            total = panes.len()
+                                            // Selection stays on the moved pane.
+                                            for i in 0..panes.len() {
+                                                if panes[i].pane_id == pid { sel = i }
+                                            }
+                                            note = "moved ${pid} -> tab ${mo.tab_id}"
+                                            note_ticks = 40
+                                            need_clear = true
+                                        } else {
+                                            note = "move: unchanged"
+                                            note_ticks = 30
+                                        }
                                     }
                                 }
                                 .Recognized { field } => {

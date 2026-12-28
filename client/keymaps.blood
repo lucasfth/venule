@@ -38,10 +38,11 @@ namespace client.keymaps
 // venule ACTION MAPPING (documented decisions — venule is a read-only
 // client over a FLAT pane list; herdr's workspace>tab>pane hierarchy is
 // server-side):
-//   next/prev_tab, focus_pane_{down,right}/{up,left}, cycle_pane_next/
-//   previous, next/prev(_agent|_workspace) -> pane cycling (herdr's
-//   2-D pane focus is approximated 1-D; its navigate mode — direct
-//   h/j/k/l — is out of scope, venule has no navigate mode)
+//   next/prev_tab, cycle_pane_next/previous, next/prev(_agent|_workspace)
+//   -> pane cycling (herdr's 2-D pane focus is approximated 1-D for the
+//   CYCLE fields; the focus_pane_* fields are DIRECTIONAL since P6e —
+//   see below. herdr's navigate mode — direct h/j/k/l — is out of scope,
+//   venule has no navigate mode)
 //   switch_tab / focus_agent / switch_workspace digits -> select pane
 //   toggle_sidebar -> sidebar/grid toggle (P3a view)
 //   rename_tab -> rename flow (row 11); goto + omni/picker command
@@ -53,10 +54,10 @@ namespace client.keymaps
 //   tab.close on the selected pane's tab
 //   copy_mode -> the P6b copy view (scrollback navigation + selection +
 //   copy; DESIGN-p6b-copy-mode.md §3). herdr's binding is prefix+[.
-//   everything else in the herdr table (split/resize/zoom/help/settings/
-//   worktrees/...) -> Recognized: reported in the status line as
-//   "no venule action: <field>" (the client is read-only; those are
-//   server-side layout operations).
+//   everything else in the herdr table (help/settings/worktrees/...) ->
+//   Recognized: reported in the status line as "no venule action:
+//   <field>". (The P3b "read-only; layout stays server-side" note is
+//   OBSOLETE — P6e drives the layout operations; see below.)
 //
 // P6c (KEY DISPATCH parity, DESIGN-p6c-dispatch.md): the legacy P2 direct
 // aliases are REMOVED from client.main — bare q/Ctrl+C/n/p/s reach the
@@ -67,6 +68,19 @@ namespace client.keymaps
 // build time), then the prefix key, then pane pass-through. The table's
 // direct navigate_* bindings stay inert in terminal dispatch (herdr's
 // navigate registry only fires inside Navigate mode; venule has none).
+//
+// P6e (PANE LAYOUT parity, DESIGN-p6e-pane-layout.md): the layout fields
+// now drive the herdr API with herdr's TUI params (actions.rs:1030-1120) —
+// split_vertical/split_horizontal -> pane.split (direction right/down,
+// focus:true), zoom -> pane.zoom (mode toggle), resize_mode -> herdr's
+// resize MODE (client.main: h/j/k/l pane.resize while active; the
+// binding's own right-hand label + esc/enter exit), swap_pane_* ->
+// pane.swap (direction form), focus_pane_* -> pane.focus_direction
+// (UPGRADED from the P3b 1-D cycle approximation), close_pane ->
+// pane.close. pane.move has NO herdr TUI binding (KeybindAction lacks
+// MovePane; the CLI `herdr pane move` is the only surface), so venule
+// binds prefix+m -> move the selected pane to a new tab IFF the label is
+// free in the effective table (config-aware extension, DESIGN-p6e §3.2).
 // ---------------------------------------------------------------------------
 
 @derive(Eq)
@@ -82,6 +96,14 @@ pub enum VenuleAction {
     CloseTab
     ReloadConfig
     CopyMode // P6b: copy_mode binding -> enter the scrollback copy view
+    SplitVertical // P6e: split_vertical -> pane.split direction right (side by side)
+    SplitHorizontal // P6e: split_horizontal -> pane.split direction down (stacked)
+    Zoom // P6e: zoom -> pane.zoom mode toggle
+    ResizeMode // P6e: resize_mode -> herdr's resize mode (input.rs:1042-1070)
+    SwapPane { direction: str } // P6e: swap_pane_* -> pane.swap (direction form)
+    FocusPane { direction: str } // P6e: focus_pane_* -> pane.focus_direction
+    ClosePane // P6e: close_pane -> pane.close
+    MovePane // P6e: venule extension prefix+m -> pane.move NewTab (no herdr binding)
     Recognized { field: str } // in the herdr table, no venule action yet
 }
 
@@ -486,12 +508,31 @@ priv fn action_for_field(field: str, label: str) -> VenuleAction {
             if last >= 49 && last <= 57 { return .Select((last - 48).to_u64()) }
         }
     }
-    if field == "next_tab" || field == "focus_pane_down" || field == "focus_pane_right" || field == "cycle_pane_next" || field == "next_agent" || field == "next_workspace" {
+    if field == "next_tab" || field == "cycle_pane_next" || field == "next_agent" || field == "next_workspace" {
         return .CycleNext
     }
-    if field == "previous_tab" || field == "focus_pane_up" || field == "focus_pane_left" || field == "cycle_pane_previous" || field == "previous_agent" || field == "previous_workspace" {
+    if field == "previous_tab" || field == "cycle_pane_previous" || field == "previous_agent" || field == "previous_workspace" {
         return .CyclePrev
     }
+    // P6e: focus_pane_* drives herdr's directional pane focus
+    // (PaneFocusDirection, actions.rs:1030-1040) — UPGRADED from the P3b
+    // 1-D cycle approximation; the cycle fields above keep it.
+    if field == "focus_pane_left" { return .FocusPane { direction: "left" } }
+    if field == "focus_pane_down" { return .FocusPane { direction: "down" } }
+    if field == "focus_pane_up" { return .FocusPane { direction: "up" } }
+    if field == "focus_pane_right" { return .FocusPane { direction: "right" } }
+    // P6e: swap_pane_* -> pane.swap (direction form, actions.rs:1042-1048).
+    if field == "swap_pane_left" { return .SwapPane { direction: "left" } }
+    if field == "swap_pane_down" { return .SwapPane { direction: "down" } }
+    if field == "swap_pane_up" { return .SwapPane { direction: "up" } }
+    if field == "swap_pane_right" { return .SwapPane { direction: "right" } }
+    // P6e layout fields (DESIGN-p6e-pane-layout.md §3.1).
+    if field == "split_vertical" { return .SplitVertical }
+    if field == "split_horizontal" { return .SplitHorizontal }
+    if field == "zoom" { return .Zoom }
+    if field == "resize_mode" { return .ResizeMode }
+    if field == "close_pane" { return .ClosePane }
+    if field == "move_pane" { return .MovePane } // venule extension (prefix+m)
     if field == "toggle_sidebar" { return .ToggleSidebar }
     if field == "rename_tab" { return .RenameTab }
     if field == "goto" { return .Picker }
@@ -626,6 +667,13 @@ pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
         }
     }
 
+    // 4. P6e venule extension (DESIGN-p6e §3.2): herdr has NO TUI binding
+    // for pane move (KeybindAction lacks MovePane; CLI-only), so bind
+    // prefix+m -> MovePane IFF the label is free — a user/command binding
+    // on prefix+m wins (config-aware: this runs after all three sources).
+    if !has_binding(bindings, "m", true) {
+        bindings.push(KeyBinding { field: "move_pane", label: "m", prefix_mode: true, action: .MovePane })
+    }
     KeyTable { prefixes, bindings }
 }
 
@@ -673,6 +721,24 @@ pub fn find_direct_action(table: KeyTable, label: str) -> Option<VenuleAction> {
         return .Some(binding.action.clone())
     }
     .None
+}
+
+// P6e: herdr's resize-mode exit check (input.rs:1048-1055 +
+// keybinds.rs:255-265): inside resize mode, esc/enter always exit, and
+// the resize_mode binding's own right-hand label exits too (a
+// prefix-triggered binding's combo IS its right-hand key — bare `r`
+// exits when the binding is prefix+r). Config-faithful: scan the
+// effective table rather than hardcoding the label. herdr's
+// matches_direct_key exit path (a DIRECT resize_mode binding) is not
+// mirrored — no default or live config has one (documented).
+pub fn is_resize_exit_key(table: KeyTable, label: str) -> bool {
+    for b in 0..table.bindings.len() {
+        let binding = table.bindings[b]
+        if binding.field == "resize_mode" && binding.prefix_mode == true && binding.label == label {
+            return true
+        }
+    }
+    false
 }
 
 // --- Fixture tests (ACCEPTANCE row 9: key tables) ----------------------------
@@ -793,8 +859,15 @@ test "raw key bytes decode to the same label space" {
 test "field-to-action mapping covers the venule scope" {
     assert action_for_field("next_tab", "n") == .CycleNext
     assert action_for_field("previous_tab", "p") == .CyclePrev
-    assert action_for_field("focus_pane_down", "j") == .CycleNext
-    assert action_for_field("focus_pane_up", "k") == .CyclePrev
+    // P6e: focus_pane_* are DIRECTIONAL (pane.focus_direction), not cycles.
+    match action_for_field("focus_pane_down", "j") {
+        .FocusPane { direction } => assert direction == "down",
+        _ => assert false
+    }
+    match action_for_field("focus_pane_up", "k") {
+        .FocusPane { direction } => assert direction == "up",
+        _ => assert false
+    }
     assert action_for_field("cycle_pane_next", "tab") == .CycleNext
     assert action_for_field("next_agent", "ctrl+j") == .CycleNext
     assert action_for_field("previous_agent", "ctrl+k") == .CyclePrev
@@ -809,8 +882,15 @@ test "field-to-action mapping covers the venule scope" {
     assert action_for_field("close_tab", "shift+x") == .CloseTab
     // P6b: copy_mode now drives venule's copy view.
     assert action_for_field("copy_mode", "[") == .CopyMode
-    match action_for_field("split_vertical", "|") {
-        .Recognized { field } => assert field == "split_vertical",
+    // P6e: split/zoom/resize/close/move map to their actions.
+    assert action_for_field("split_vertical", "|") == .SplitVertical
+    assert action_for_field("split_horizontal", "-") == .SplitHorizontal
+    assert action_for_field("zoom", "z") == .Zoom
+    assert action_for_field("resize_mode", "r") == .ResizeMode
+    assert action_for_field("close_pane", "x") == .ClosePane
+    assert action_for_field("move_pane", "m") == .MovePane
+    match action_for_field("swap_pane_right", "L") {
+        .SwapPane { direction } => assert direction == "right",
         _ => assert false
     }
 }
@@ -827,15 +907,27 @@ test "build_table applies canonical config overrides and commands" {
     assert find_action(table, true, "r") is .Some(.ReloadConfig) // reload_config
     assert find_action(table, true, "T") is .Some(.RenameTab) // rename_tab default
     assert find_action(table, true, "b") is .Some(.ToggleSidebar) // toggle_sidebar default
-    assert find_action(table, true, "j") is .Some(.CycleNext) // focus_pane_down default
-    assert find_action(table, true, "k") is .Some(.CyclePrev) // focus_pane_up default
+    // P6e: focus_pane_* are DIRECTIONAL now (was the 1-D cycle).
+    match find_action(table, true, "j") {
+        .Some(.FocusPane { direction }) => assert direction == "down",
+        _ => assert false
+    }
+    match find_action(table, true, "k") {
+        .Some(.FocusPane { direction }) => assert direction == "up",
+        _ => assert false
+    }
     assert find_action(table, true, "7") is .Some(.Select(7)) // focus_agent digit
     assert find_action(table, true, "1") is .Some(.Select(1)) // switch_tab digit
     // goto = [] disables the default; the omni command binding takes over.
     assert find_action(table, true, "g") is .Some(.Picker)
-    // Unmapped fields are Recognized with their field name.
+    // P6e: zoom maps to its action (was Recognized in P3b); settings stays
+    // the Recognized example (no venule action).
     match find_action(table, true, "z") {
-        .Some(.Recognized { field }) => assert field == "zoom",
+        .Some(.Zoom) => { },
+        _ => assert false
+    }
+    match find_action(table, true, "s") {
+        .Some(.Recognized { field }) => assert field == "settings",
         _ => assert false
     }
     match find_action(table, true, "[") {
@@ -847,6 +939,66 @@ test "build_table applies canonical config overrides and commands" {
     assert find_action(table, false, "p") is .None
     // An unbound prefix key resolves to None (main reports "unbound").
     assert find_action(table, true, "f9") is .None
+    }
+}
+
+test "P6e: layout bindings are config-aware; prefix+m extension; resize_mode collision" {
+    provide { std.sys.SystemStdio } {
+        // The canonical fixture table: Lucas's split overrides + herdr's
+        // swap/close defaults + the prefix+m extension (label free) + the
+        // resize_mode collision (reload_config "prefix+r" disables the
+        // default resize_mode binding — herdr keybinds.rs:1099-1108 parity).
+        let table = build_table(fixture_cfg())
+        assert find_action(table, true, "|") is .Some(.SplitVertical)
+        assert find_action(table, true, "-") is .Some(.SplitHorizontal)
+        assert find_action(table, true, "v") is .None // override replaced the default
+        match find_action(table, true, "H") {
+            .Some(.SwapPane { direction }) => assert direction == "left",
+            _ => assert false
+        }
+        match find_action(table, true, "L") {
+            .Some(.SwapPane { direction }) => assert direction == "right",
+            _ => assert false
+        }
+        match find_action(table, true, "j") {
+            .Some(.FocusPane { direction }) => assert direction == "down",
+            _ => assert false
+        }
+        assert find_action(table, true, "x") is .Some(.ClosePane)
+        assert find_action(table, true, "m") is .Some(.MovePane)
+        // prefix+r reloads in the fixture (the collision); resize mode is
+        // unreachable there, so its exit-key scan finds nothing.
+        assert find_action(table, true, "r") is .Some(.ReloadConfig)
+        assert is_resize_exit_key(table, "r") == false
+        // Without the collision, the default resize_mode survives and its
+        // right-hand label exits resize mode (is_resize_exit_key).
+        let src = "[keys]\nprefix = \"ctrl+b\"\n"
+        let cfg = match client.config.parse(src) {
+            .Ok(c) => c,
+            .Err(e) => {
+                match e {
+                    .Parse { line, message } => fixture_fail(line, message)
+                }
+            }
+        }
+        let table2 = build_table(cfg)
+        assert find_action(table2, true, "r") is .Some(.ResizeMode)
+        assert is_resize_exit_key(table2, "r") == true
+        // The prefix+m extension yields to a user binding on the label.
+        let src3 = "[keys]\nnext_tab = \"prefix+m\"\n"
+        let cfg3 = match client.config.parse(src3) {
+            .Ok(c) => c,
+            .Err(e) => {
+                match e {
+                    .Parse { line, message } => fixture_fail(line, message)
+                }
+            }
+        }
+        let table3 = build_table(cfg3)
+        match find_action(table3, true, "m") {
+            .Some(.CycleNext) => { },
+            _ => assert false
+        }
     }
 }
 

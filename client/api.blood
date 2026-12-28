@@ -27,14 +27,24 @@ pub enum ApiError {
 }
 
 // Raw transport: one request, one connection. Reuses the herdr-probe api()
-// pattern verbatim (PROGRESS.md: recv_upto returns available data once the
-// server closes; a single call suffices for responses under the buffer size).
+// pattern (PROGRESS.md: the server closes after each response). P6h fixes
+// the read to ACCUMULATE until EOF: a single recv_upto returns only what
+// the kernel has buffered at the first read, truncating large responses —
+// the copy-mode 1000-line recent read of a dense pane (100-260KB of ANSI)
+// arrived in chunks and parsed as incomplete JSON (empty "[COPY] r1/0"
+// snapshot). This is the accumulate-until-drained pattern client.endpoint.
+// drain already uses; small responses are behaviorally identical (the
+// first recv drains, the next returns 0 at EOF). The 4MB guard bounds it.
 fn call(request: str) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed } {
     let fd: std.os.Fd = std.sys.Unix.connect("/Users/lucasfreytorreshanson/.config/herdr/herdr.sock")?
     defer std.sys.Net.close_quiet(move fd)
     std.sys.Net.send(fd, std.bytes.of_str(request))?
     let bytes = std.bytes.Bytes.new()
-    let _: u64 = std.sys.Net.recv_upto(fd, mut bytes, 262144)?
+    loop {
+        let got: u64 = std.sys.Net.recv_upto(fd, mut bytes, 262144)?
+        if got == 0 { break }
+        if bytes.len() > 4194304 { break }
+    }
     bytes.to_str()?
 }
 
@@ -625,12 +635,89 @@ pub fn pane_close(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fail
 }
 
 // pane.focus {pane_id} (PaneTarget) — restores a pane's server focus. Used
-// by the P6e live test to put the pre-test focused pane back (the layout
-// operations carry focus:true, herdr parity); no binding drives it, so it
-// is priv (the P3b unwired_export pattern). Response: {"type":"ok"}.
-priv fn pane_focus(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+// by the P6e live test to put the pre-test focused pane back and by the
+// P6h mouse click-to-focus path (DESIGN-p6h-mouse.md §3.3 — herdr's
+// pane-rect click pushes PaneFocus, mouse.rs:2274-2279). Response:
+// {"type":"ok"}.
+pub fn pane_focus(pane_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
     let pane_json = json_escape(pane_id)
     let req = "{\"id\":\"venule-pane-focus\",\"method\":\"pane.focus\",\"params\":{\"pane_id\":\"${pane_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// P6h: pane.get {pane_id} (PaneTarget) -> result.pane.scroll — the
+// ScrollMetrics {offset_from_bottom, max_offset_from_bottom, viewport_rows}
+// (herdr-src src/pane/terminal.rs:52-56; live-probe verified,
+// evidence/mouse/probe-api.log). found=false when the pane reports no
+// scroll state. The terminal-mode wheel path reads the CURRENT offset
+// before computing the next one (pane.scroll is absolute).
+@derive(Copy)
+pub struct ScrollInfo {
+    pub found: bool
+    pub offset: u64 // offset_from_bottom
+    pub max_offset: u64 // max_offset_from_bottom
+    pub viewport: u64 // viewport_rows
+}
+
+pub fn pane_get_scroll(pane_id: str) -> ScrollInfo needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-get-scroll\",\"method\":\"pane.get\",\"params\":{\"pane_id\":\"${pane_json}\"}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let pane = result.field("pane")?
+    match pane.get_field("scroll")? {
+        .Some(sc) => {
+            let off = 0
+            let max_off = 0
+            let view = 0
+            match sc.get_field("offset_from_bottom")? {
+                .Some(v) => { off = v.as_u64()? }
+                .None => { }
+            }
+            match sc.get_field("max_offset_from_bottom")? {
+                .Some(v) => { max_off = v.as_u64()? }
+                .None => { }
+            }
+            match sc.get_field("viewport_rows")? {
+                .Some(v) => { view = v.as_u64()? }
+                .None => { }
+            }
+            ScrollInfo { found: true, offset: off, max_offset: max_off, viewport: view }
+        }
+        .None => ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
+    }
+}
+
+// P6h: pane.scroll {pane_id, offset_from_bottom} (PaneScrollParams,
+// herdr-src api/schema/panes.rs:238-241) — the ABSOLUTE viewport offset
+// from the bottom (herdr's scrollbar/wheel scroll path, mouse.rs:53-96;
+// the server moves the ghostty viewport, pane_input.rs apply_scroll).
+// Response: a PaneInfo envelope; ok = an envelope without error.
+pub fn pane_scroll(pane_id: str, offset: u64) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-scroll\",\"method\":\"pane.scroll\",\"params\":{\"pane_id\":\"${pane_json}\",\"offset_from_bottom\":${offset}}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    true
+}
+
+// P6h: pane.link.activate {pane_id, viewport_row, col} — herdr's Ctrl+click
+// link activation (mouse.rs:948-990; PaneLinkActivateParams, api/schema/
+// panes.rs:44-52 — content_revision/offset_from_bottom are Option and are
+// omitted). Live-probed: {"type":"pane_link_activated","handled":bool};
+// handled=false off a link is still a successful call.
+pub fn pane_link_activate(pane_id: str, viewport_row: u64, col: u64) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-pane-link\",\"method\":\"pane.link.activate\",\"params\":{\"pane_id\":\"${pane_json}\",\"viewport_row\":${viewport_row},\"col\":${col}}}\n"
     let resp = call(req)?
     let raw = std.bytes.of_str(resp)
     let cursor = std.json.Cursor.new(raw)
@@ -1013,5 +1100,49 @@ test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via
         }
         assert !missing_p
         std.sys.Stdio.eprintln("P6e lifecycle: split (2 panes), zoom on/off verified, resize changed, focus-direction, swap, move, close, gone; inventory preserved; focus restored")
+    }
+}
+
+// --- P6h live scroll test (DESIGN-p6h-mouse.md §6): the terminal-mode wheel
+// path (pane.get scroll -> pane.scroll). Viewport-only state on a live pane
+// with scrollback; the offset is restored to its pre-test value, so the
+// preservation rule holds without a scratch tab. Skips gracefully when no
+// pane has scrollback (a fresh server).
+
+test "pane scroll lifecycle: viewport offset moves and restores over the live socket" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let pl = pane_list()?
+        let target_pid = ""
+        let orig: u64 = 0
+        let max_off: u64 = 0
+        let i: u64 = 0
+        while i < pl.len() {
+            let si = pane_get_scroll(pl[i].pane_id.clone())?
+            if si.found && si.max_offset > 0 {
+                target_pid = pl[i].pane_id.clone()
+                orig = si.offset
+                max_off = si.max_offset
+                break
+            }
+            i = i + 1
+        }
+        if target_pid.is_empty() {
+            std.sys.Stdio.eprintln("P6h scroll: no pane with scrollback — skipping (fresh server?)")
+            return
+        }
+        // Wheel-up parity: +mouse_scroll_lines (3, the herdr default) toward
+        // the scrollback, clamped at max; the server moves the viewport.
+        let step: u64 = 3
+        let want = if orig + step < max_off { orig + step } else { max_off }
+        let ok1 = pane_scroll(target_pid, want)?
+        assert ok1
+        let si2 = pane_get_scroll(target_pid)?
+        assert si2.found && si2.offset == want
+        // Restore the pre-test offset (view state only — no structural change).
+        let ok2 = pane_scroll(target_pid, orig)?
+        assert ok2
+        let si3 = pane_get_scroll(target_pid)?
+        assert si3.found && si3.offset == orig
+        std.sys.Stdio.eprintln("P6h scroll: ${target_pid} offset ${orig} -> ${want} -> ${orig} (viewport restored)")
     }
 }

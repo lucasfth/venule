@@ -248,6 +248,11 @@ pub struct CopyFrameInput {
     pub search_total: u64 // exact total (herdr search_total)
     pub search_current: u64 // index within search_matches
     pub search_has_current: bool // a current match exists
+    pub note: str // P6h: transient status note (empty = no segment)
+    // P6h: the transient status note (copy_on_select copy, wheel scroll,
+    // selection cleared). Empty = no note segment (byte-identical status —
+    // the pre-P6h behavior). Renders after "[COPY] r…/…" so it stays
+    // visible within the status width.
 }
 
 pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
@@ -288,7 +293,8 @@ pub fn copy_frame(rows: u64, cols: u64, input: CopyFrameInput) -> str {
         } else {
             " · q:exit esc:back v:vis V:line y:copy"
         }
-        "${base}${search_desc}${exit_hint}"
+        let note_part = if input.note.is_empty() { "" } else { " · ${cell(input.note, 40, "")}" }
+        "${base}${note_part}${search_desc}${exit_hint}"
     }
     let content_rows = if rows >= 3 { rows - 2 } else { 0 }
     let inner_w = if cols >= 4 { cols - 2 } else { cols }
@@ -419,7 +425,7 @@ test "copy_frame is a rows x cols grid with COPY chrome" {
     lines.push("alpha")
     lines.push("beta")
     lines.push("gamma")
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -447,7 +453,7 @@ test "copy_frame scrolls to top and marks the linewise selection" {
     lines.push("l4")
     lines.push("l5")
     // top=2: only l3..l5 are visible in a 3-row content area.
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 2, cursor_row: 3, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 2, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(5, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 5
@@ -472,7 +478,7 @@ test "copy_frame renders search highlights and the match count" {
     matches.push(client.search.Match { row: 1, sc: 0, ec: 11 })
     matches.push(client.search.Match { row: 3, sc: 5, ec: 16 })
     // Post-search state: the cursor sits on the first (current) match.
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "SNIPER-ALPHA", search_matches: matches, search_total: 2, search_current: 0, search_has_current: true, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "SNIPER-ALPHA", search_matches: matches, search_total: 2, search_current: 0, search_has_current: true, styles: Vec.new(), note: "" }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -496,7 +502,7 @@ test "copy_frame renders the search prompt line" {
     lines.push("l2 filler")
     // Cursor on row 1: row 0 renders plain so the contains() is exact
     // (the cursor cell is reverse-videoed, splitting its text).
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: true, search_marker: "/", search_typed: "SNIP", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: true, search_marker: "/", search_typed: "SNIP", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(6, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 6
@@ -509,7 +515,7 @@ test "copy_frame renders the search prompt line" {
 test "copy_frame shows not found for a zero-match query" {
     let lines: Vec<str> = Vec.new()
     lines.push("l1 filler")
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "ZZZNOPE", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "ZZZNOPE", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(5, 60, input)
     let rows_out = f.split("\r\n")
     assert rows_out[4].contains("ZZZNOPE not found")
@@ -543,7 +549,7 @@ test "selection_text slices per the documented convention" {
 test "copy_frame degrades on tiny sizes" {
     let lines: Vec<str> = Vec.new()
     lines.push("x")
-    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     assert copy_frame(0, 20, input) == ""
     assert copy_frame(1, 20, input) != ""
     assert copy_frame(2, 20, input).split("\r\n").len() == 2
@@ -554,7 +560,7 @@ test "copy_frame renders an empty snapshot without crashing" {
     // Empty copy_lines (failed read / empty pane): every content row is
     // blank and the status shows r1/0 — the router guards its own indexing,
     // but the frame itself must stay a valid rows x cols grid.
-    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new() }
+    let input = CopyFrameInput { pane_id: "w1:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles: Vec.new(), note: "" }
     let f = copy_frame(5, 40, input)
     let rows_out = f.split("\r\n")
     assert rows_out.len() == 5
@@ -792,7 +798,7 @@ test "copy_frame composes pane colors with search highlights (P6f over P6d)" {
     matches.push(client.search.Match { row: 0, sc: 4, ec: 6 })
     // Cursor on row 1 so the cursor-cell highlight does not split the
     // colored row's runs (row 0 keeps pure pane + search styles).
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "lin", search_matches: matches, search_total: 1, search_current: 0, search_has_current: true, styles }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 1, cursor_col: 0, sel_active: false, sel_linewise: false, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: true, search_query: "lin", search_matches: matches, search_total: 1, search_current: 0, search_has_current: true, styles, note: "" }
     let f = copy_frame(4, 40, input)
     let lines_out = f.split("\r\n")
     // The invariant holds over colored content.
@@ -824,7 +830,7 @@ test "copy_frame linewise selection over colored content keeps REVERSED on pane 
     let i: u64 = 0
     while i < 11 { row.push(idx); i = i + 1 }
     styles.push(row)
-    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles }
+    let input = CopyFrameInput { pane_id: "w9:p1", lines, top: 0, cursor_row: 0, cursor_col: 0, sel_active: true, sel_linewise: true, sel_anchor_row: 0, sel_anchor_col: 0, search_prompt: false, search_marker: "/", search_typed: "", search_active: false, search_query: "", search_matches: Vec.new(), search_total: 0, search_current: 0, search_has_current: false, styles, note: "" }
     let f = copy_frame(3, 40, input)
     let lines_out = f.split("\r\n")
     let ok = true

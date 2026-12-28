@@ -1,0 +1,511 @@
+namespace client.mouse
+
+// ---------------------------------------------------------------------------
+// client.mouse — P6h mouse-sequence parsing (DESIGN-p6h-mouse.md §3.2).
+//
+// herdr's host mouse model (grounding, DESIGN §1): crossterm 0.29
+// EnableMouseCapture — DECSET 1000/1002/1003/1015/1006 — so SGR (1006) is
+// the preferred encoding and EVERY host mouse report arrives as an SGR
+// escape sequence; 1003 also delivers bare-motion Moved events. This module
+// parses those sequences with crossterm-identical semantics (the vendored
+// crossterm 0.29.0 parser, src/event/sys/unix/parse.rs):
+//
+//   SGR   (parse_csi_sgr_mouse)    ESC [ < Cb ; Cx ; Cy M   (press/drag/wheel)
+//                                                  m   (release)
+//   X10   (parse_csi_normal_mouse) ESC [ M Cb Cx Cy  (6 bytes; Cb/coords +32)
+//   rxvt  (parse_csi_rxvt_mouse)   ESC [ Cb ; Cx ; Cy M   (Cb/coords +32)
+//
+//   Cb bit layout (parse_cb): button = (cb & 3) | ((cb & 192) >> 4);
+//   dragging = cb & 32; shift = cb & 4; alt = cb & 8; ctrl = cb & 16.
+//   kinds: (0,F)=Down(Left) (1,F)=Down(Middle) (2,F)=Down(Right)
+//          (0,T)=Drag(Left) (1,T)=Drag(Middle) (2,T)=Drag(Right)
+//          (3,F)=Up(Left)   (3,T)|(4,T)|(5,T)=Moved
+//          (4,F)=ScrollUp (5,F)=ScrollDown (6,F)=ScrollLeft (7,F)=ScrollRight
+//   SGR rule: a lowercase-m final re-encodes Down as Up (same button).
+//   Coordinates are 1-based; crossterm subtracts 1 (top-left = 0,0).
+//
+// parse_stream keeps client.keymaps.decode_keys UNTOUCHED: non-mouse bytes
+// pass through byte-identically (a chunk without mouse sequences decodes
+// exactly as before), and a trailing PARTIAL mouse sequence is carried to
+// the next poll read (split sequences reassemble; a lone trailing ESC still
+// decodes "esc" and a partial non-mouse CSI still decodes "alt+[" — the
+// existing decode_keys behavior). Malformed mouse candidates fall through
+// to decode_keys (today's noise path) instead of failing.
+//
+// Documented clamps (vs crossterm's wraps/panics on degenerate payloads):
+// coordinates below their +32/1 floor clamp to 0 instead of underflowing;
+// a partial carry longer than CARRY_CAP bytes is treated as malformed.
+// ---------------------------------------------------------------------------
+
+// crossterm MouseEventKind codes (DESIGN §3.2).
+pub const KIND_DOWN: u64 = 0
+pub const KIND_UP: u64 = 1
+pub const KIND_DRAG: u64 = 2
+pub const KIND_MOVED: u64 = 3
+pub const KIND_SCROLL_UP: u64 = 4
+pub const KIND_SCROLL_DOWN: u64 = 5
+pub const KIND_SCROLL_LEFT: u64 = 6
+pub const KIND_SCROLL_RIGHT: u64 = 7
+
+// crossterm MouseButton codes.
+pub const BUTTON_LEFT: u64 = 0
+pub const BUTTON_MIDDLE: u64 = 1
+pub const BUTTON_RIGHT: u64 = 2
+
+@derive(Copy)
+pub struct MouseEvent {
+    pub kind: u64 // KIND_* code
+    pub button: u64 // BUTTON_* (meaningful for Down/Up/Drag)
+    pub col: u64 // 0-based column
+    pub row: u64 // 0-based row
+    pub shift: bool
+    pub alt: bool
+    pub ctrl: bool
+}
+
+// crossterm parse_cb (src/event/sys/unix/parse.rs:763-811), mirrored.
+// Returns (kind, button, ok): ok != 0 -> the button code is unsupported
+// (crossterm errors the sequence; venule passes it through to decode_keys).
+priv fn cb_kind(cb: u64) -> (u64, u64, u64) {
+    let bn: u64 = (cb & 3) | ((cb & 192) >> 4)
+    let dragging: bool = (cb & 32) != 0
+    if !dragging {
+        if bn == 0 { return (KIND_DOWN, BUTTON_LEFT, 0) }
+        if bn == 1 { return (KIND_DOWN, BUTTON_MIDDLE, 0) }
+        if bn == 2 { return (KIND_DOWN, BUTTON_RIGHT, 0) }
+        if bn == 3 { return (KIND_UP, BUTTON_LEFT, 0) }
+        if bn == 4 { return (KIND_SCROLL_UP, 0, 0) }
+        if bn == 5 { return (KIND_SCROLL_DOWN, 0, 0) }
+        if bn == 6 { return (KIND_SCROLL_LEFT, 0, 0) }
+        if bn == 7 { return (KIND_SCROLL_RIGHT, 0, 0) }
+        return (0, 0, 1)
+    }
+    if bn == 0 { return (KIND_DRAG, BUTTON_LEFT, 0) }
+    if bn == 1 { return (KIND_DRAG, BUTTON_MIDDLE, 0) }
+    if bn == 2 { return (KIND_DRAG, BUTTON_RIGHT, 0) }
+    if bn == 3 || bn == 4 || bn == 5 { return (KIND_MOVED, 0, 0) }
+    return (0, 0, 1)
+}
+
+// Modifier bits from the raw Cb (parse_cb: shift=4, alt=8, ctrl=16).
+priv fn cb_shift(cb: u64) -> bool { (cb & 4) != 0 }
+priv fn cb_alt(cb: u64) -> bool { (cb & 8) != 0 }
+priv fn cb_ctrl(cb: u64) -> bool { (cb & 16) != 0 }
+
+// Carry cap: a partial mouse sequence longer than this is malformed (an
+// SGR payload is ~12 bytes; 64 is generous) — DESIGN §3.2.
+priv const CARRY_CAP: u64 = 64
+
+// Parse one input chunk (with the carried partial prefix) into mouse events,
+// the non-mouse remainder (for decode_keys) and the new carry (a trailing
+// partial mouse sequence). Returns (events, rest, carry).
+pub fn parse_stream(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<MouseEvent>, Vec<u8>, Vec<u8>) {
+    let events: Vec<MouseEvent> = Vec.new()
+    let rest: Vec<u8> = Vec.new()
+    let new_carry: Vec<u8> = Vec.new()
+    // work = carry ++ chunk (order-preserving).
+    let work: Vec<u8> = Vec.new()
+    let cn: u64 = carry.len()
+    let a: u64 = 0
+    while a < cn {
+        work.push(carry[a])
+        a = a + 1
+    }
+    let dn: u64 = chunk.len()
+    let b2: u64 = 0
+    while b2 < dn {
+        work.push(chunk[b2])
+        b2 = b2 + 1
+    }
+    let total: u64 = work.len()
+    let i: u64 = 0
+    while i < total {
+        let b = work[i]
+        if b != 27 {
+            // Not ESC: passes through to decode_keys byte-identically.
+            rest.push(b)
+            i = i + 1
+            continue
+        }
+        // ESC. A lone trailing ESC (or ESC + non-CSI) keeps the existing
+        // decode_keys behavior ("esc" / alt-chords); only ESC [ starts a
+        // mouse candidate.
+        if i + 1 >= total {
+            rest.push(27)
+            i = i + 1
+            continue
+        }
+        if work[i + 1] != 91 {
+            rest.push(27)
+            i = i + 1
+            continue
+        }
+        if i + 2 >= total {
+            // Trailing "ESC [": the existing decode_keys "alt+[" path.
+            rest.push(27)
+            i = i + 1
+            continue
+        }
+        let t = work[i + 2]
+        if t == 60 {
+            // --- SGR candidate: ESC [ < n ; n ; n (M|m) ---
+            // Field scan: up to 4+ ';'-separated numeric fields (crossterm
+            // parses the first three and ignores extras), then an M/m final.
+            let v0: u64 = 0
+            let v1: u64 = 0
+            let v2: u64 = 0
+            let nf: u64 = 0 // completed fields (semicolons seen)
+            let cur: u64 = 0
+            let fin: u64 = 0
+            let bad = false
+            let j: u64 = i + 3
+            while j < total {
+                let c = work[j]
+                if c >= 48 && c <= 57 {
+                    let d = (c - 48).to_u64()
+                    if !bad { cur = cur * 10 + d }
+                    if cur > 999999999 { bad = true }
+                    if nf == 0 { v0 = cur }
+                    else if nf == 1 { v1 = cur }
+                    else if nf == 2 { v2 = cur }
+                    j = j + 1
+                } else if c == 59 {
+                    nf = nf + 1
+                    cur = 0
+                    j = j + 1
+                } else if c == 77 || c == 109 {
+                    fin = c.to_u64()
+                    j = j + 1
+                    break
+                } else {
+                    bad = true
+                    break
+                }
+            }
+            if bad {
+                // Malformed: not a mouse sequence — decode_keys' noise path.
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            if fin == 0 {
+                // Ran out mid-sequence: carry it when plausible, else pass
+                // the ESC through (today's behavior).
+                if total - i <= CARRY_CAP {
+                    let k: u64 = i
+                    while k < total {
+                        new_carry.push(work[k])
+                        k = k + 1
+                    }
+                    i = total
+                    continue
+                }
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            // Complete: crossterm requires three parsed fields; Cb is a u8
+            // and the coords are u16 (parse failures -> the sequence is
+            // dropped; venule passes it through instead).
+            if nf < 2 || v0 > 255 || v1 > 65535 || v2 > 65535 {
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let (kind, button, ok) = cb_kind(v0)
+            if ok != 0 {
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let k2 = kind
+            // The SGR release rule: lowercase-m re-encodes Down as Up.
+            if fin == 109 && k2 == KIND_DOWN { k2 = KIND_UP }
+            let col = if v1 >= 1 { v1 - 1 } else { 0 }
+            let row = if v2 >= 1 { v2 - 1 } else { 0 }
+            events.push(MouseEvent { kind: k2, button, col, row, shift: cb_shift(v0), alt: cb_alt(v0), ctrl: cb_ctrl(v0) })
+            i = j
+            continue
+        }
+        if t == 77 {
+            // --- X10 candidate: ESC [ M Cb Cx Cy — exactly 6 bytes ---
+            if i + 5 >= total {
+                if total - i <= CARRY_CAP {
+                    let k: u64 = i
+                    while k < total {
+                        new_carry.push(work[k])
+                        k = k + 1
+                    }
+                    i = total
+                    continue
+                }
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let cbr = work[i + 3]
+            if cbr < 32 {
+                // crossterm's checked_sub(32) failure -> the sequence is
+                // dropped; venule passes it through.
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let cb = (cbr - 32).to_u64()
+            let (kind, button, ok) = cb_kind(cb)
+            if ok != 0 {
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let cx = work[i + 4]
+            let cy = work[i + 5]
+            // X10 coordinates carry +32 (top-left cell = 33). crossterm
+            // saturates then subtracts 1; venule clamps at 0 (documented).
+            let col = if cx >= 33 { (cx - 33).to_u64() } else { 0 }
+            let row = if cy >= 33 { (cy - 33).to_u64() } else { 0 }
+            events.push(MouseEvent { kind, button, col, row, shift: cb_shift(cb), alt: cb_alt(cb), ctrl: cb_ctrl(cb) })
+            i = i + 6
+            continue
+        }
+        if t >= 48 && t <= 57 {
+            // --- rxvt candidate: ESC [ n ; n ; n M — M final ONLY (crossterm
+            // dispatches a non-M final elsewhere; venule passes it through).
+            let v0: u64 = 0
+            let v1: u64 = 0
+            let v2: u64 = 0
+            let nf: u64 = 0
+            let cur: u64 = 0
+            let fin: u64 = 0
+            let bad = false
+            let j: u64 = i + 2 // rxvt has no '<' marker: work[i+2] IS the first digit
+            while j < total {
+                let c = work[j]
+                if c >= 48 && c <= 57 {
+                    let d = (c - 48).to_u64()
+                    if !bad { cur = cur * 10 + d }
+                    if cur > 999999999 { bad = true }
+                    if nf == 0 { v0 = cur }
+                    else if nf == 1 { v1 = cur }
+                    else if nf == 2 { v2 = cur }
+                    j = j + 1
+                } else if c == 59 {
+                    nf = nf + 1
+                    cur = 0
+                    j = j + 1
+                } else if c == 77 {
+                    fin = c.to_u64()
+                    j = j + 1
+                    break
+                } else {
+                    bad = true
+                    break
+                }
+            }
+            if bad {
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            if fin == 0 {
+                if total - i <= CARRY_CAP {
+                    let k: u64 = i
+                    while k < total {
+                        new_carry.push(work[k])
+                        k = k + 1
+                    }
+                    i = total
+                    continue
+                }
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            // rxvt Cb carries +32 and must fit a u8 (crossterm:
+            // next_parsed::<u8> then checked_sub(32)).
+            if nf < 2 || v0 < 32 || v0 > 255 || v1 > 65535 || v2 > 65535 {
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let cb = v0 - 32
+            let (kind, button, ok) = cb_kind(cb)
+            if ok != 0 {
+                rest.push(27)
+                i = i + 1
+                continue
+            }
+            let col = if v1 >= 1 { v1 - 1 } else { 0 }
+            let row = if v2 >= 1 { v2 - 1 } else { 0 }
+            events.push(MouseEvent { kind, button, col, row, shift: cb_shift(cb), alt: cb_alt(cb), ctrl: cb_ctrl(cb) })
+            i = j
+            continue
+        }
+        // ESC [ <other>: not a mouse candidate (CSI keys, DECSET responses,
+        // etc.) — the existing decode_keys path owns it.
+        rest.push(27)
+        i = i + 1
+    }
+    (events, rest, new_carry)
+}
+
+// ---------------------------------------------------------------------------
+// Tests — DESIGN-p6h-mouse.md §6 (parser unit fixtures; the crossterm
+// parse_cb truth table + the three encodings + carry + passthrough).
+// ---------------------------------------------------------------------------
+
+test "SGR press, release, drag, wheel and moved decode per the crossterm table" {
+    // Left press at (10,4) — crossterm subtracts 1 from the 1-based coords.
+    let (ev, rest, carry) = parse_stream(std.bytes.of_str("\x1b[<0;11;5M"), Vec.new())
+    assert ev.len() == 1 && rest.len() == 0 && carry.len() == 0
+    assert ev[0].kind == KIND_DOWN && ev[0].button == BUTTON_LEFT
+    assert ev[0].col == 10 && ev[0].row == 4
+    // Left release (m final): Down -> Up is the m-rule; cb 3 is Up directly.
+    let (ev2, _, _) = parse_stream(std.bytes.of_str("\x1b[<3;11;5m"), Vec.new())
+    assert ev2.len() == 1 && ev2[0].kind == KIND_UP && ev2[0].button == BUTTON_LEFT
+    // m final on cb 0 re-encodes Down as Up (the SGR release rule).
+    let (ev3, _, _) = parse_stream(std.bytes.of_str("\x1b[<0;11;5m"), Vec.new())
+    assert ev3.len() == 1 && ev3[0].kind == KIND_UP
+    // Left drag (cb 32 = 0|drag).
+    let (ev4, _, _) = parse_stream(std.bytes.of_str("\x1b[<32;3;7M"), Vec.new())
+    assert ev4.len() == 1 && ev4[0].kind == KIND_DRAG && ev4[0].button == BUTTON_LEFT
+    assert ev4[0].col == 2 && ev4[0].row == 6
+    // Middle/right presses (cb 1/2).
+    let (ev5, _, _) = parse_stream(std.bytes.of_str("\x1b[<1;2;2M"), Vec.new())
+    assert ev5.len() == 1 && ev5[0].kind == KIND_DOWN && ev5[0].button == BUTTON_MIDDLE
+    let (ev6, _, _) = parse_stream(std.bytes.of_str("\x1b[<2;2;2M"), Vec.new())
+    assert ev6.len() == 1 && ev6[0].kind == KIND_DOWN && ev6[0].button == BUTTON_RIGHT
+    // Wheel: cb 64..67 (DESIGN §1.2 — the server's 3-lines-per-notch scroll).
+    let (ev7, _, _) = parse_stream(std.bytes.of_str("\x1b[<64;1;1M"), Vec.new())
+    assert ev7.len() == 1 && ev7[0].kind == KIND_SCROLL_UP
+    let (ev8, _, _) = parse_stream(std.bytes.of_str("\x1b[<65;1;1M"), Vec.new())
+    assert ev8.len() == 1 && ev8[0].kind == KIND_SCROLL_DOWN
+    let (ev9, _, _) = parse_stream(std.bytes.of_str("\x1b[<66;1;1M"), Vec.new())
+    assert ev9.len() == 1 && ev9[0].kind == KIND_SCROLL_LEFT
+    let (ev10, _, _) = parse_stream(std.bytes.of_str("\x1b[<67;1;1M"), Vec.new())
+    assert ev10.len() == 1 && ev10[0].kind == KIND_SCROLL_RIGHT
+    // Moved (1003 bare motion): cb 35 = 3|drag.
+    let (ev11, _, _) = parse_stream(std.bytes.of_str("\x1b[<35;4;4M"), Vec.new())
+    assert ev11.len() == 1 && ev11[0].kind == KIND_MOVED
+    // Two sequences in one chunk decode in order.
+    let (ev12, rest12, _) = parse_stream(std.bytes.of_str("\x1b[<0;1;1Mx\x1b[<3;2;2m"), Vec.new())
+    assert ev12.len() == 2 && ev12[0].kind == KIND_DOWN && ev12[1].kind == KIND_UP
+    assert rest12.len() == 1 && rest12[0] == 120 // 'x' passes through
+}
+
+test "SGR modifier bits decode shift, alt and ctrl" {
+    // ctrl+left press: cb = 0|16.
+    let (ev, _, _) = parse_stream(std.bytes.of_str("\x1b[<16;5;5M"), Vec.new())
+    assert ev.len() == 1 && ev[0].kind == KIND_DOWN && ev[0].ctrl && !ev[0].shift && !ev[0].alt
+    // shift+left press: cb = 0|4.
+    let (ev2, _, _) = parse_stream(std.bytes.of_str("\x1b[<4;5;5M"), Vec.new())
+    assert ev2.len() == 1 && ev2[0].kind == KIND_DOWN && ev2[0].shift
+    // alt+left press: cb = 0|8.
+    let (ev3, _, _) = parse_stream(std.bytes.of_str("\x1b[<8;5;5M"), Vec.new())
+    assert ev3.len() == 1 && ev3[0].kind == KIND_DOWN && ev3[0].alt
+    // ctrl+wheel: cb = 64|16 (the wheel keeps its kind; mods ride along).
+    let (ev4, _, _) = parse_stream(std.bytes.of_str("\x1b[<80;5;5M"), Vec.new())
+    assert ev4.len() == 1 && ev4[0].kind == KIND_SCROLL_UP && ev4[0].ctrl
+}
+
+test "X10 and rxvt forms decode with their +32 offsets" {
+    // X10: ESC [ M + 32+cb, 32+col, 32+row (6 bytes; top-left = 33,33).
+    let x10: Vec<u8> = std.bytes.of_str("\x1b[M")
+    let xb: Vec<u8> = x10
+    xb.push(32) // cb 0 (left press) + 32
+    xb.push(33) // col 0 + 32
+    xb.push(34) // row 1 + 32
+    let (ev, rest, carry) = parse_stream(xb, Vec.new())
+    assert ev.len() == 1 && rest.len() == 0 && carry.len() == 0
+    assert ev[0].kind == KIND_DOWN && ev[0].button == BUTTON_LEFT
+    assert ev[0].col == 0 && ev[0].row == 1
+    // rxvt: Cb/coords carry +32, M final. cb 35-32=3 -> Up(Left).
+    let (ev3, _, _) = parse_stream(std.bytes.of_str("\x1b[35;11;5M"), Vec.new())
+    assert ev3.len() == 1 && ev3[0].kind == KIND_UP && ev3[0].col == 10 && ev3[0].row == 4
+    // rxvt press: cb 32-32=0 -> Down(Left).
+    let (ev4, _, _) = parse_stream(std.bytes.of_str("\x1b[32;11;5M"), Vec.new())
+    assert ev4.len() == 1 && ev4[0].kind == KIND_DOWN && ev4[0].col == 10 && ev4[0].row == 4
+    // rxvt with an 'm' final is NOT mouse (crossterm dispatches elsewhere).
+    let (ev5, rest5, _) = parse_stream(std.bytes.of_str("\x1b[32;11;5m"), Vec.new())
+    assert ev5.len() == 0 && rest5.len() == 10
+    // X10 with a sub-32 Cb is malformed (checked_sub failure) -> passthrough.
+    let xb2: Vec<u8> = std.bytes.of_str("\x1b[M")
+    let xb3: Vec<u8> = xb2
+    xb3.push(10)
+    xb3.push(33)
+    xb3.push(33)
+    let (ev6, rest6, _) = parse_stream(xb3, Vec.new())
+    assert ev6.len() == 0 && rest6.len() == 6
+}
+
+test "non-mouse chunks pass through byte-identically" {
+    // Keys, CSI keys, DEC responses and a lone ESC are decode_keys' domain.
+    let chunk = std.bytes.of_str("ab\x1b[A\x1b[?1006c\x1b")
+    let (ev, rest, carry) = parse_stream(chunk, Vec.new())
+    assert ev.len() == 0 && carry.len() == 0
+    assert rest.len() == chunk.len()
+    let z: u64 = 0
+    while z < chunk.len() {
+        assert rest[z] == chunk[z]
+        z = z + 1
+    }
+    // Empty chunk: nothing anywhere.
+    let (ev2, rest2, carry2) = parse_stream(Vec.new(), Vec.new())
+    assert ev2.len() == 0 && rest2.len() == 0 && carry2.len() == 0
+}
+
+test "split sequences reassemble through the carry" {
+    // An SGR sequence split across two poll reads.
+    let (ev1, rest1, carry1) = parse_stream(std.bytes.of_str("\x1b[<0;1"), Vec.new())
+    assert ev1.len() == 0 && rest1.len() == 0 && carry1.len() == 6
+    let (ev2, rest2, carry2) = parse_stream(std.bytes.of_str("0;5M"), carry1)
+    assert ev2.len() == 1 && ev2[0].kind == KIND_DOWN && ev2[0].col == 9 && ev2[0].row == 4
+    assert rest2.len() == 0 && carry2.len() == 0
+    // A carried partial that completes as NON-mouse falls back to decode_keys.
+    let (ev3, rest3, carry3) = parse_stream(std.bytes.of_str("\x1b[1;2"), Vec.new())
+    assert ev3.len() == 0 && carry3.len() == 5
+    let (ev4, rest4, carry4) = parse_stream(std.bytes.of_str("A"), carry3)
+    assert ev4.len() == 0 && carry4.len() == 0
+    // decode_keys on the reassembled remainder yields the arrow key.
+    let labels = client.keymaps.decode_keys(rest4)
+    assert labels.len() == 1 && labels[0] == "up"
+    // An oversized carry (> CARRY_CAP) is treated as malformed, not kept.
+    let big: Vec<u8> = std.bytes.of_str("\x1b[<")
+    let q: u64 = 0
+    while q < 70 {
+        big.push(49)
+        q = q + 1
+    }
+    let (ev5, rest5, carry5) = parse_stream(big, Vec.new())
+    assert ev5.len() == 0 && carry5.len() == 0 && rest5.len() == 73
+}
+
+test "malformed and unsupported button codes pass through" {
+    // Non-numeric field: not a mouse candidate.
+    let (ev, rest, carry) = parse_stream(std.bytes.of_str("\x1b[<abM"), Vec.new())
+    assert ev.len() == 0 && carry.len() == 0 && rest.len() == 6
+    // Missing fields (crossterm's third next_parsed fails): passthrough.
+    let (ev2, rest2, _) = parse_stream(std.bytes.of_str("\x1b[<5;5M"), Vec.new())
+    assert ev2.len() == 0 && rest2.len() == 7
+    // Unsupported button code (cb 200 -> bn 12): passthrough.
+    let (ev3, rest3, _) = parse_stream(std.bytes.of_str("\x1b[<200;5;5M"), Vec.new())
+    assert ev3.len() == 0 && rest3.len() == 11
+    // Cb beyond a u8: passthrough.
+    let (ev4, rest4, _) = parse_stream(std.bytes.of_str("\x1b[<256;5;5M"), Vec.new())
+    assert ev4.len() == 0 && rest4.len() == 11
+    // ESC not followed by '[' passes through (alt-chord territory).
+    let (ev5, rest5, _) = parse_stream(std.bytes.of_str("\x1bx"), Vec.new())
+    assert ev5.len() == 0 && rest5.len() == 2
+}
+
+test "mouse sequences interleave with keys in arrival order" {
+    // A realistic chunk: key, mouse press, key, mouse release.
+    let chunk = std.bytes.of_str("a\x1b[<0;5;5M\x1b[<3;5;5mb")
+    let (ev, rest, carry) = parse_stream(chunk, Vec.new())
+    assert ev.len() == 2
+    assert ev[0].kind == KIND_DOWN && ev[0].col == 4 && ev[0].row == 4
+    assert ev[1].kind == KIND_UP
+    assert carry.len() == 0
+    let labels = client.keymaps.decode_keys(rest)
+    assert labels.len() == 2 && labels[0] == "a" && labels[1] == "b"
+}

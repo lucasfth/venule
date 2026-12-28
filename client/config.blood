@@ -591,6 +591,24 @@ priv fn get_str_matrix(cfg: ParsedConfig, path: str) -> Vec<Vec<str>> {
     Vec.new()
 }
 
+// P6h: the [ui] mouse settings (herdr's UiConfig — herdr-src
+// src/config/model.rs:952-962 + defaults 1207-1212; DEFAULT_MOUSE_SCROLL_LINES
+// = 3 at src/config.rs:77). Lucas's live config overrides none of them
+// (verified — evidence/mouse/). Defaults mirror herdr: capture on, select-
+// copy on, 3 scroll lines per notch.
+pub fn ui_mouse_capture(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "ui.mouse_capture", true)
+}
+
+pub fn ui_copy_on_select(cfg: ParsedConfig) -> bool {
+    get_bool(cfg, "ui.copy_on_select", true)
+}
+
+pub fn ui_mouse_scroll_lines(cfg: ParsedConfig) -> u64 {
+    let v = get_int(cfg, "ui.mouse_scroll_lines", 3)
+    if v > 0 { v.to_u64() } else { 3u64 }
+}
+
 // --- herdr defaults + BindingConfig normalization ---------------------------
 
 // The herdr-src default key table (src/config/model.rs
@@ -937,5 +955,33 @@ test "integration smoke: live canonical config.toml parses" {
             }
         }
         assert ok
+    }
+}
+
+// --- P6h: [ui] mouse settings (DESIGN-p6h-mouse.md §3.3) -------------------
+
+test "ui mouse accessors honor [ui] overrides and fall back to herdr defaults" {
+    provide { std.sys.SystemStdio } {
+        // Overrides win.
+        let src1 = "[ui]\nmouse_capture = false\ncopy_on_select = false\nmouse_scroll_lines = 5\n"
+        let cfg1 = match parse(src1) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_mouse_capture(cfg1) == false
+        assert ui_copy_on_select(cfg1) == false
+        assert ui_mouse_scroll_lines(cfg1) == 5
+        // Absent keys -> herdr defaults (model.rs:1207-1212, config.rs:77).
+        let src2 = "[ui]\nsidebar_min_width = 26\n"
+        let cfg2 = match parse(src2) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_mouse_capture(cfg2) == true
+        assert ui_copy_on_select(cfg2) == true
+        assert ui_mouse_scroll_lines(cfg2) == 3
+        // A non-positive scroll-lines value clamps to the herdr default.
+        let src3 = "[ui]\nmouse_scroll_lines = 0\n"
+        let cfg3 = match parse(src3) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_mouse_scroll_lines(cfg3) == 3
+        // The LIVE canonical config (Lucas's) overrides none of the three.
+        let cfg4 = match parse(fixture_canonical()) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_mouse_capture(cfg4) == true
+        assert ui_copy_on_select(cfg4) == true
+        assert ui_mouse_scroll_lines(cfg4) == 3
     }
 }

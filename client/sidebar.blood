@@ -299,9 +299,9 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     let idx = sel + 1
     let hint_short = client.render.cell(hint, 40, "")
     let status = if hint_short.is_empty() {
-        "q:quit s:view n/p:cycle · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
+        "ctrl+b:commands · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
     } else {
-        "${hint_short} · q:quit s:view n/p:cycle · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
+        "${hint_short} · ctrl+b:commands · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
     }
     let title_label = "venule · agents · [${idx}/${total}] · ${sel_pane_id}"
     if rows == 1 { return client.render.cell(status, cols, "─") }

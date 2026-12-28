@@ -24,13 +24,16 @@ cd terminal-probe && ~/.blood/bin/blood build                    # PTY probe; ne
 #   perl -e 'alarm 20; exec @ARGV' -- script -q /tmp/probe.log ./terminal_probe
 
 # Client runtime — attach + pane grid + navigation + Ctrl+B key table (needs a real tty)
-cd client && ~/.blood/bin/blood build && ~/.blood/bin/blood test   # 23/23
-./client              # attach to the first pane; n/p cycle panes, q or Ctrl+C quits
+cd client && ~/.blood/bin/blood build && ~/.blood/bin/blood test   # 37/37
+./client              # attach to the first pane; bare keys type into the pane
+                      # (herdr parity — P6c); the detach binding quits (prefix+d
+                      # in the live config; prefix+q on herdr defaults)
 ./client w9:p43       # or attach directly by pane_id or 1-based index
-./client --sidebar    # machine-grouped agent sidebar; s toggles sidebar/grid
-# Ctrl+B prefix (live config): n/p next/prev tab, c/X create/close tab,
+./client --sidebar    # machine-grouped agent sidebar; prefix+b toggles sidebar/grid
+# Ctrl+B prefix (live config): n/p next/prev pane, c/X create/close tab,
 # Shift+T rename tab, g omni picker (type-to-filter, enter selects),
-# b sidebar toggle, r reload config. Integration proof: evidence/integration/
+# b sidebar toggle, [ copy mode, r reload config, d detach (quit).
+# Integration proof: evidence/integration/
 
 # Harness tools (Blood ports of the retired Python tools — parity-proven,
 # evidence/harness-parity/). Binaries are tracked; rebuild after changes:

@@ -6,7 +6,8 @@ namespace client
 //
 // pane.list -> select a pane (CLI arg: pane_id or 1-based index, else the
 // first pane) -> render its screen (pane.read source=visible) as a bordered
-// cell grid -> periodic redraw -> quit key exits cleanly with code 0 ->
+// cell grid -> periodic redraw -> the detach binding (prefix+q herdr
+// default; prefix+d in the live config) exits cleanly with code 0 ->
 // SIGWINCH re-renders at the new size.
 //
 // Selection (documented choice): an optional CLI argument picks the initial
@@ -14,7 +15,8 @@ namespace client
 // argument the first pane is selected.
 //
 // Agent sidebar (P3a, documented choice): the --sidebar CLI argument starts
-// in the machine-grouped sidebar view; the s key toggles between the
+// in the machine-grouped sidebar view; prefix+b (herdr's toggle_sidebar
+// default) toggles between the
 // sidebar and the pane grid within a session.
 //
 // P3b row 9 (key table, client.keymaps + client.config): at startup the
@@ -34,18 +36,30 @@ namespace client
 //
 //
 // P6a (input parity): the loop is no longer view-only. Every key that is not
-// herdr-owned — no active prefix binding, not a direct alias — is forwarded
-// to the SELECTED pane over the NDJSON API: printable text via pane.send_text,
-// special keys via pane.send_keys (client.keymaps.pane_input_for;
-// DESIGN-p6a-input-parity.md). The poll tick is 33ms (~30Hz redraw) so echoes
-// are instant; note TTLs scale to preserve their wall-clock durations. The
-// server focus is never touched — every input call carries an explicit
-// pane_id, so the preservation rule holds structurally.
-// Legacy P2 direct aliases remain (documented): q or Ctrl+C quit, n/p
-// cycle panes, s toggles the sidebar — handled BEFORE the key table, so
-// they work even when config redefines the prefix. The table's direct
-// bindings (herdr navigate mode) are parsed but not activated: venule has
-// no navigate mode.
+// herdr-owned is forwarded to the SELECTED pane over the NDJSON API:
+// printable text via pane.send_text, special keys via pane.send_keys
+// (client.keymaps.pane_input_for; DESIGN-p6a-input-parity.md). The poll
+// tick is 33ms (~30Hz redraw) so echoes are instant; note TTLs scale to
+// preserve their wall-clock durations. The server focus is never touched —
+// every input call carries an explicit pane_id, so the preservation rule
+// holds structurally.
+//
+// P6c (KEY DISPATCH parity, DESIGN-p6c-dispatch.md): dispatch follows
+// herdr's route_key_press order (src/client/shell/input.rs:610-739) —
+// overlays (picker/rename), prefix mode, copy mode, then terminal-mode
+// dispatch: (1) direct config bindings fire (client.keymaps.
+// find_direct_action; herdr's "unsafe direct keybinding" rule —
+// keybinds.rs:1110-1119 — drops unmodified printable direct bindings at
+// build time), (2) the prefix key enters prefix mode, (3) everything else
+// passes through to the pane. The legacy P2 aliases are REMOVED: bare
+// q/Ctrl+C/n/p/s type into the pane (herdr parity — herdr's defaults have
+// zero direct bindings, and Lucas's config has none either). Their
+// commands stay reachable via the table: detach (quit — prefix+q default,
+// prefix+d in the live config), next/prev pane (prefix+n/p), sidebar
+// (prefix+b). The prefix key pressed again EXITS prefix mode and sends the
+// literal prefix key to the pane (herdr's send-prefix, input.rs:694-698);
+// from copy mode the prefix enters prefix mode with the copy state
+// retained (input.rs:724-737).
 //
 // Exit codes: 0 quit; 2 host terminal init failed (not a tty); 3 no panes.
 // ---------------------------------------------------------------------------
@@ -154,8 +168,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let picker_sel: u64 = 0
         // P6b copy-mode state (DESIGN-p6b-copy-mode.md §3): a scrollback
         // snapshot + the selection being navigated. copy_active gates the
-        // copy-mode key router, which takes precedence over picker/rename/
-        // prefix/passthrough (herdr parity: route_copy_mode_key sees all keys).
+        // copy-mode key router (P6c, herdr parity: overlays and prefix mode
+        // precede it; the prefix key entered during copy mode is retained —
+        // DESIGN-p6c-dispatch.md §3.1).
         let copy_active = false
         let copy_lines: Vec<str> = Vec.new()
         let copy_top: u64 = 0
@@ -192,10 +207,135 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let keys = key_buf.slice(0, n.to_u64())
                 let labels = client.keymaps.decode_keys(keys)
                 for label in labels {
-                    // --- P6b copy mode: EVERY key is consumed by the copy
-                    // router (herdr parity). Gated by copy_active; it precedes
-                    // the picker/rename/prefix/passthrough branches.
-                    if copy_active {
+                    // --- P6c: herdr's dispatch order (route_key_press,
+                    // src/client/shell/input.rs:610-739; DESIGN-p6c-dispatch.md
+                    // §3). Overlays first (herdr gives overlays precedence over
+                    // modes, input.rs:638-641), then prefix mode, then copy
+                    // mode, then terminal-mode dispatch: (1) direct config
+                    // bindings fire, (2) the prefix key enters prefix mode,
+                    // (3) everything else passes through to the pane (the P6a
+                    // path). Prefix-mode commands and direct-binding actions
+                    // share the single dispatch match at the bottom.
+                    let action: Option<client.keymaps.VenuleAction> = .None
+
+                    // --- picker mode (row 12): type-to-filter pane list ---
+                    if picker_active {
+                        if label == "esc" {
+                            picker_active = false
+                            note = "picker cancelled"
+                            note_ticks = 20
+                        } else if label == "ctrl+c" {
+                            quit = true
+                        } else if label == "enter" {
+                            let matches = picker_matches(panes, picker_filter)
+                            if matches.len() == 0 {
+                                note = "picker: no matches"
+                                note_ticks = 20
+                            } else {
+                                let idx = if picker_sel >= matches.len() { matches.len() - 1 } else { picker_sel }
+                                sel = matches[idx]
+                                note = "selected ${panes[sel].pane_id} (omni)"
+                                note_ticks = 20
+                                picker_active = false
+                            }
+                        } else if label == "bs" || label == "ctrl+h" {
+                            if !picker_filter.is_empty() {
+                                let ln = picker_filter.len()
+                                let cut = ln - 1
+                                while cut > 0 && (picker_filter.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                picker_filter = picker_filter[0..cut].clone()
+                            }
+                            picker_sel = 0
+                        } else if label == "up" || label == "ctrl+p" {
+                            if picker_sel > 0 { picker_sel = picker_sel - 1 }
+                        } else if label == "down" || label == "ctrl+n" {
+                            let n = picker_matches(panes, picker_filter).len()
+                            if n > 0 && picker_sel < n - 1 { picker_sel = picker_sel + 1 }
+                        } else if client.keymaps.is_printable(label) {
+                            picker_filter.push(label)
+                            picker_sel = 0
+                        }
+                        continue
+                    }
+
+                    // --- rename mode (row 11): text input for the tab label ---
+                    if rename_mode {
+                        if label == "enter" {
+                            rename_mode = false
+                            if rename_label.is_empty() {
+                                note = "rename: empty label ignored"
+                                note_ticks = 20
+                            } else {
+                                let tab_id = panes[sel].tab_id.clone()
+                                let renamed = client.api.tab_rename(tab_id, rename_label) ?? false
+                                if renamed {
+                                    note = "renamed ${tab_id} -> ${rename_label}"
+                                } else {
+                                    note = "ERR tab.rename failed"
+                                }
+                                note_ticks = 30
+                            }
+                        } else if label == "esc" {
+                            rename_mode = false
+                            note = "rename cancelled"
+                            note_ticks = 20
+                        } else if label == "ctrl+c" {
+                            quit = true
+                        } else if label == "bs" || label == "ctrl+h" {
+                            // Delete the last codepoint (UTF-8 safe).
+                            let ln = rename_label.len()
+                            if ln > 0 {
+                                let cut = ln - 1
+                                while cut > 0 && (rename_label.byte(cut) & 192) == 128 { cut = cut - 1 }
+                                rename_label = rename_label[0..cut].clone()
+                            }
+                        } else if client.keymaps.is_printable(label) {
+                            rename_label.push(label)
+                        }
+                        continue
+                    }
+
+                    // --- prefix mode: the next key runs a command (herdr
+                    // Prefix arm, input.rs:686-715). ---
+                    if prefix_active {
+                        if label == "esc" {
+                            prefix_active = false
+                            note = "prefix cancelled"
+                            note_ticks = 20
+                            continue
+                        }
+                        if client.keymaps.is_prefix_key(table, label) {
+                            // P6c (herdr input.rs:694-698): the prefix key
+                            // pressed again EXITS prefix mode and forwards the
+                            // literal prefix key to the pane (tmux send-prefix).
+                            // Replaces P3b's "stay active".
+                            prefix_active = false
+                            let e = forward_label(panes, sel, label)
+                            if !e.is_empty() { note = e; note_ticks = 20 }
+                            continue
+                        }
+                        prefix_active = false
+                        match client.keymaps.find_action(table, true, label) {
+                            .Some(prefix_action) => { action = .Some(prefix_action) }
+                            .None => {
+                                note = "prefix+${label}: unbound"
+                                note_ticks = 20
+                                continue
+                            }
+                        }
+                    } else if copy_active {
+                        // --- P6b copy mode: EVERY key is consumed by the copy
+                        // router (herdr parity). P6c: herdr's Copy arm checks
+                        // the prefix key FIRST (input.rs:724-737) — from copy
+                        // mode the prefix enters prefix mode with the copy
+                        // state retained (commands dispatch above; copy
+                        // resumes after — herdr's return_mode = Copy).
+                        if client.keymaps.is_prefix_key(table, label) {
+                            prefix_active = true
+                            note = "prefix active — copy mode retained"
+                            note_ticks = 40
+                            continue
+                        }
                         let content_rows = if rows >= 3 { rows - 2 } else { 1 }
                         // herdr copy_mode_page_lines (src/copy_mode.rs:33-41):
                         // full = height-2, half = height/2, minimum 1.
@@ -315,242 +455,137 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             need_clear = true
                         }
                         continue
-                    }
-                    // --- picker mode (row 12): type-to-filter pane list ---
-                    if picker_active {
-                        if label == "esc" {
-                            picker_active = false
-                            note = "picker cancelled"
-                            note_ticks = 20
-                        } else if label == "ctrl+c" {
-                            quit = true
-                        } else if label == "enter" {
-                            let matches = picker_matches(panes, picker_filter)
-                            if matches.len() == 0 {
-                                note = "picker: no matches"
-                                note_ticks = 20
-                            } else {
-                                let idx = if picker_sel >= matches.len() { matches.len() - 1 } else { picker_sel }
-                                sel = matches[idx]
-                                note = "selected ${panes[sel].pane_id} (omni)"
-                                note_ticks = 20
-                                picker_active = false
-                            }
-                        } else if label == "bs" || label == "ctrl+h" {
-                            if !picker_filter.is_empty() {
-                                let ln = picker_filter.len()
-                                let cut = ln - 1
-                                while cut > 0 && (picker_filter.byte(cut) & 192) == 128 { cut = cut - 1 }
-                                picker_filter = picker_filter[0..cut].clone()
-                            }
-                            picker_sel = 0
-                        } else if label == "up" || label == "ctrl+p" {
-                            if picker_sel > 0 { picker_sel = picker_sel - 1 }
-                        } else if label == "down" || label == "ctrl+n" {
-                            let n = picker_matches(panes, picker_filter).len()
-                            if n > 0 && picker_sel < n - 1 { picker_sel = picker_sel + 1 }
-                        } else if client.keymaps.is_printable(label) {
-                            picker_filter.push(label)
-                            picker_sel = 0
-                        }
-                        continue
-                    }
-                    // --- rename mode (row 11): text input for the tab label ---
-                    if rename_mode {
-                        if label == "enter" {
-                            rename_mode = false
-                            if rename_label.is_empty() {
-                                note = "rename: empty label ignored"
-                                note_ticks = 20
-                            } else {
-                                let tab_id = panes[sel].tab_id.clone()
-                                let renamed = client.api.tab_rename(tab_id, rename_label) ?? false
-                                if renamed {
-                                    note = "renamed ${tab_id} -> ${rename_label}"
-                                } else {
-                                    note = "ERR tab.rename failed"
+                    } else {
+                        // --- terminal-mode dispatch (herdr Terminal arm,
+                        // input.rs:671-685): (1) direct config bindings fire
+                        // their command, (2) the prefix key enters prefix
+                        // mode, (3) everything else passes through to the
+                        // pane. The legacy P2 aliases (q/Ctrl+C/n/p/s) are
+                        // REMOVED (P6c): those keys type into the pane,
+                        // matching herdr's zero-direct-bindings default.
+                        match client.keymaps.find_direct_action(table, label) {
+                            .Some(direct_action) => { action = .Some(direct_action) }
+                            .None => {
+                                if client.keymaps.is_prefix_key(table, label) {
+                                    prefix_active = true
+                                    note = ""
+                                    note_ticks = 0
+                                    continue
                                 }
-                                note_ticks = 30
+                                // --- P6a input pass-through: keys herdr does
+                                // not own go to the SELECTED pane (the server
+                                // focus is never touched — every call carries
+                                // an explicit pane_id).
+                                let e = forward_label(panes, sel, label)
+                                if !e.is_empty() { note = e; note_ticks = 20 }
+                                continue
                             }
-                        } else if label == "esc" {
-                            rename_mode = false
-                            note = "rename cancelled"
-                            note_ticks = 20
-                        } else if label == "ctrl+c" {
-                            quit = true
-                        } else if label == "bs" || label == "ctrl+h" {
-                            // Delete the last codepoint (UTF-8 safe).
-                            let ln = rename_label.len()
-                            if ln > 0 {
-                                let cut = ln - 1
-                                while cut > 0 && (rename_label.byte(cut) & 192) == 128 { cut = cut - 1 }
-                                rename_label = rename_label[0..cut].clone()
-                            }
-                        } else if client.keymaps.is_printable(label) {
-                            rename_label.push(label)
                         }
-                        continue
                     }
-                    // --- prefix mode: the next key runs a command ---
-                    if prefix_active {
-                        if label == "esc" {
-                            prefix_active = false
-                            note = "prefix cancelled"
-                            note_ticks = 20
-                        } else if client.keymaps.is_prefix_key(table, label) {
-                            // Prefix key pressed again: stay active (herdr's
-                            // reserved-combo diagnostic is out of scope).
-                        } else {
-                            prefix_active = false
-                            match client.keymaps.find_action(table, true, label) {
-                                .Some(action) => {
-                                    match action {
-                                        .Quit => { quit = true }
-                                        .CycleNext => { sel = (sel + 1) % total }
-                                        .CyclePrev => { sel = if sel == 0 { total - 1 } else { sel - 1 } }
-                                        .Select(d) => {
-                                            if d >= 1 && d <= total {
-                                                sel = d - 1
-                                                note = "selected [${d}/${total}] ${panes[sel].pane_id}"
-                                                note_ticks = 20
-                                            } else {
-                                                note = "no pane ${d} (have ${total})"
-                                                note_ticks = 20
-                                            }
-                                        }
-                                        .ToggleSidebar => {
-                                            sidebar_mode = if sidebar_mode { false } else { true }
-                                            need_clear = true
-                                        }
-                                        .ReloadConfig => {
-                                            let (new_cfg, rnote, rok) = load_cfg(cfg_path)
-                                            if rok { table = client.keymaps.build_table(new_cfg) }
-                                            note = rnote
-                                            note_ticks = 30
-                                        }
-                                        .RenameTab => {
-                                            rename_mode = true
-                                            rename_label = ""
-                                            note = "rename tab: enter commits, esc cancels"
-                                            note_ticks = 40
-                                        }
-                                        .CopyMode => {
-                                            // P6b: enter copy mode on the selected pane —
-                                            // snapshot the scrollback (source=recent, the
-                                            // server's 1000-line cap), cursor at the live
-                                            // bottom (DESIGN-p6b-copy-mode.md §3).
-                                            let pid = panes[sel].pane_id.clone()
-                                            let text = client.api.pane_read_recent(pid, 1000) ?? ""
-                                            copy_lines = text.lines()
-                                            let content_rows = if rows >= 3 { rows - 2 } else { 1 }
-                                            copy_top = if copy_lines.len() > content_rows { copy_lines.len() - content_rows } else { 0 }
-                                            copy_cursor = if copy_lines.len() > 0 { copy_lines.len() - 1 } else { 0 }
-                                            copy_col = 0
-                                            copy_sel_active = false
-                                            copy_sel_linewise = false
-                                            copy_sel_anchor_row = 0
-                                            copy_sel_anchor_col = 0
-                                            copy_active = true
-                                            note = "copy mode — q:exit esc:back v/V:select y:copy"
-                                            note_ticks = 40
-                                            need_clear = true
-                                        }
-                                        .Picker => {
-                                            picker_active = true
-                                            picker_filter = ""
-                                            picker_sel = 0
-                                            note = ""
-                                            note_ticks = 0
-                                        }
-                                        .NewTab => {
-                                            let ids = client.api.tab_create("venule", false) ?? ("", "")
-                                            if ids.0.is_empty() {
-                                                note = "ERR tab.create failed"
-                                            } else {
-                                                note = "created tab ${ids.0} (unfocused)"
-                                                // Refresh the snapshot so the
-                                                // new pane is selectable.
-                                                panes = client.api.pane_list() ?? Vec.new()
-                                                workspaces = client.api.workspace_list() ?? Vec.new()
-                                                groups = client.sidebar.build_groups(panes, workspaces, machine)
-                                                total = panes.len()
-                                                if total > 0 && sel >= total { sel = total - 1 }
-                                            }
-                                            note_ticks = 30
-                                        }
-                                        .CloseTab => {
-                                            if total > 0 {
-                                                let tab_id = panes[sel].tab_id.clone()
-                                                let closed = client.api.tab_close(tab_id) ?? false
-                                                if closed {
-                                                    note = "closed ${tab_id}"
-                                                    panes = client.api.pane_list() ?? Vec.new()
-                                                    workspaces = client.api.workspace_list() ?? Vec.new()
-                                                    groups = client.sidebar.build_groups(panes, workspaces, machine)
-                                                    total = panes.len()
-                                                    if total == 0 { quit = true }
-                                                    else if sel >= total { sel = total - 1 }
-                                                } else {
-                                                    note = "ERR tab.close failed"
-                                                }
-                                                note_ticks = 30
-                                            }
-                                        }
-                                        .Recognized { field } => {
-                                            note = "no venule action: ${field}"
-                                            note_ticks = 20
-                                        }
+
+                    // --- action dispatch: prefix-mode command or direct
+                    // binding action — one shared match. ---
+                    match action {
+                        .Some(act) => {
+                            match act {
+                                .Quit => { quit = true }
+                                .CycleNext => { sel = (sel + 1) % total }
+                                .CyclePrev => { sel = if sel == 0 { total - 1 } else { sel - 1 } }
+                                .Select(d) => {
+                                    if d >= 1 && d <= total {
+                                        sel = d - 1
+                                        note = "selected [${d}/${total}] ${panes[sel].pane_id}"
+                                        note_ticks = 20
+                                    } else {
+                                        note = "no pane ${d} (have ${total})"
+                                        note_ticks = 20
                                     }
                                 }
-                                .None => {
-                                    note = "prefix+${label}: unbound"
+                                .ToggleSidebar => {
+                                    sidebar_mode = if sidebar_mode { false } else { true }
+                                    need_clear = true
+                                }
+                                .ReloadConfig => {
+                                    let (new_cfg, rnote, rok) = load_cfg(cfg_path)
+                                    if rok { table = client.keymaps.build_table(new_cfg) }
+                                    note = rnote
+                                    note_ticks = 30
+                                }
+                                .RenameTab => {
+                                    rename_mode = true
+                                    rename_label = ""
+                                    note = "rename tab: enter commits, esc cancels"
+                                    note_ticks = 40
+                                }
+                                .CopyMode => {
+                                    // P6b: enter copy mode on the selected pane —
+                                    // snapshot the scrollback (source=recent, the
+                                    // server's 1000-line cap), cursor at the live
+                                    // bottom (DESIGN-p6b-copy-mode.md §3).
+                                    let pid = panes[sel].pane_id.clone()
+                                    let text = client.api.pane_read_recent(pid, 1000) ?? ""
+                                    copy_lines = text.lines()
+                                    let content_rows = if rows >= 3 { rows - 2 } else { 1 }
+                                    copy_top = if copy_lines.len() > content_rows { copy_lines.len() - content_rows } else { 0 }
+                                    copy_cursor = if copy_lines.len() > 0 { copy_lines.len() - 1 } else { 0 }
+                                    copy_col = 0
+                                    copy_sel_active = false
+                                    copy_sel_linewise = false
+                                    copy_sel_anchor_row = 0
+                                    copy_sel_anchor_col = 0
+                                    copy_active = true
+                                    note = "copy mode — q:exit esc:back v/V:select y:copy"
+                                    note_ticks = 40
+                                    need_clear = true
+                                }
+                                .Picker => {
+                                    picker_active = true
+                                    picker_filter = ""
+                                    picker_sel = 0
+                                    note = ""
+                                    note_ticks = 0
+                                }
+                                .NewTab => {
+                                    let ids = client.api.tab_create("venule", false) ?? ("", "")
+                                    if ids.0.is_empty() {
+                                        note = "ERR tab.create failed"
+                                    } else {
+                                        note = "created tab ${ids.0} (unfocused)"
+                                        // Refresh the snapshot so the
+                                        // new pane is selectable.
+                                        panes = client.api.pane_list() ?? Vec.new()
+                                        workspaces = client.api.workspace_list() ?? Vec.new()
+                                        groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                        total = panes.len()
+                                        if total > 0 && sel >= total { sel = total - 1 }
+                                    }
+                                    note_ticks = 30
+                                }
+                                .CloseTab => {
+                                    if total > 0 {
+                                        let tab_id = panes[sel].tab_id.clone()
+                                        let closed = client.api.tab_close(tab_id) ?? false
+                                        if closed {
+                                            note = "closed ${tab_id}"
+                                            panes = client.api.pane_list() ?? Vec.new()
+                                            workspaces = client.api.workspace_list() ?? Vec.new()
+                                            groups = client.sidebar.build_groups(panes, workspaces, machine)
+                                            total = panes.len()
+                                            if total == 0 { quit = true }
+                                            else if sel >= total { sel = total - 1 }
+                                        } else {
+                                            note = "ERR tab.close failed"
+                                        }
+                                        note_ticks = 30
+                                    }
+                                }
+                                .Recognized { field } => {
+                                    note = "no venule action: ${field}"
                                     note_ticks = 20
                                 }
                             }
                         }
-                        continue
-                    }
-                    // --- prefix key enters prefix mode ---
-                    if client.keymaps.is_prefix_key(table, label) {
-                        prefix_active = true
-                        note = ""
-                        note_ticks = 0
-                        continue
-                    }
-                    // --- legacy P2 direct aliases (documented above) ---
-                    if label == "q" || label == "ctrl+c" { quit = true }
-                    else if label == "n" { sel = (sel + 1) % total }
-                    else if label == "p" { sel = if sel == 0 { total - 1 } else { sel - 1 } }
-                    else if label == "s" {
-                        sidebar_mode = if sidebar_mode { false } else { true }
-                        need_clear = true
-                    }
-                    else {
-                        // --- P6a input pass-through: keys herdr does not own
-                        // go to the SELECTED pane (DESIGN-p6a-input-parity.md
-                        // §4). The server focus is never touched: every call
-                        // carries an explicit pane_id.
-                        let pid = panes[sel].pane_id.clone()
-                        match client.keymaps.pane_input_for(label) {
-                            .Text(t) => {
-                                let ok = client.api.pane_send_text(pid, t) ?? false
-                                if !ok {
-                                    note = "ERR pane.send_text: ${label}"
-                                    note_ticks = 20
-                                }
-                            }
-                            .Keys(ks) => {
-                                let ok = client.api.pane_send_keys(pid, ks) ?? false
-                                if !ok {
-                                    note = "ERR pane.send_keys: ${label}"
-                                    note_ticks = 20
-                                }
-                            }
-                            .None => {
-                                note = "no pane input: ${label}"
-                                note_ticks = 20
-                            }
-                        }
+                        .None => { }
                     }
                 }
             }
@@ -642,6 +677,34 @@ priv fn initial_selection(panes: Vec<client.api.PaneRef>, arg: str) -> u64 {
     let n = std.num.parse_u64(arg) ?? 0
     if n >= 1 && n <= panes.len() { return n - 1 }
     0
+}
+
+// P6c: forward one decoded key label to the SELECTED pane — the P6a
+// pass-through path, extracted so herdr's double-prefix send (prefix key
+// pressed again, input.rs:694-698) shares one implementation. Returns the
+// status note ("" on success); the caller owns the note TTL. The server
+// focus is never touched: every call carries an explicit pane_id
+// (DESIGN-p6a-input-parity.md §4, DESIGN-p6c-dispatch.md §3.3).
+priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> str needs { std.sys.Unix, std.sys.Net } {
+    let pid = panes[sel].pane_id.clone()
+    match client.keymaps.pane_input_for(label) {
+        .Text(t) => {
+            let ok = client.api.pane_send_text(pid, t) ?? false
+            let msg = ""
+            if !ok { msg = "ERR pane.send_text: ${label}" }
+            msg
+        }
+        .Keys(ks) => {
+            let ok = client.api.pane_send_keys(pid, ks) ?? false
+            let msg = ""
+            if !ok { msg = "ERR pane.send_keys: ${label}" }
+            msg
+        }
+        .None => {
+            let msg = "no pane input: ${label}"
+            msg
+        }
+    }
 }
 
 // Read the selected pane's screen (grid view) or build the sidebar frame

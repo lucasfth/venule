@@ -109,7 +109,8 @@ Reproduce: see `evidence/sidebar-evidence.md`.
   indicator; the next key runs the bound command; unbound prefix keys and
   recognized-but-unimplemented herdr fields report in the status line;
   prefix+r re-reads the config live. Legacy P2 aliases (q/Ctrl+C/n/p/s)
-  remain, handled before the table (documented).
+  remain, handled before the table (documented). REMOVED in P6c — bare
+  q/n/p/s type into the pane per herdr parity (DESIGN-p6c-dispatch.md).
 - Capture (`evidence/keymap-session.log` + `evidence/frames/keymap-01..21`,
   staged PTY run, exit 0): config note ("config: 10 keybind overrides"),
   PREFIX indicator, prefix+n → [2/8], prefix+p → [1/8], prefix+b toggles

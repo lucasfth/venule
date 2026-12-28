@@ -55,9 +55,9 @@ pub fn frame(rows: u64, cols: u64, sel: u64, total: u64, input: FrameInput) -> s
     let idx = sel + 1
     let note_short = cell(input.note, 40, "")
     let status = if note_short.is_empty() {
-        "q:quit s:view n/p:cycle · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
+        "ctrl+b:commands · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
     } else {
-        "${note_short} · q:quit n/p · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
+        "${note_short} · ctrl+b:commands · [${idx}/${total}] ${input.pane_id} · ${cols}x${rows}"
     }
     if rows == 1 { return cell(status, cols, "─") }
     let title_short = cell(input.title, 30, "")

@@ -58,9 +58,15 @@ namespace client.keymaps
 //   "no venule action: <field>" (the client is read-only; those are
 //   server-side layout operations).
 //
-// Legacy P2 direct aliases (q, Ctrl+C, n, p, s) remain handled in
-// client.main BEFORE the table lookup (documented there); the table's
-// direct bindings (herdr navigate mode) are parsed but not activated.
+// P6c (KEY DISPATCH parity, DESIGN-p6c-dispatch.md): the legacy P2 direct
+// aliases are REMOVED from client.main — bare q/Ctrl+C/n/p/s reach the
+// pane. Terminal-mode dispatch follows herdr's route_key_press order
+// (src/client/shell/input.rs:671-685): direct config bindings fire first
+// (find_direct_action; herdr's "unsafe direct keybinding" rule —
+// keybinds.rs:1110-1119 — drops unmodified printable direct bindings at
+// build time), then the prefix key, then pane pass-through. The table's
+// direct navigate_* bindings stay inert in terminal dispatch (herdr's
+// navigate registry only fires inside Navigate mode; venule has none).
 // ---------------------------------------------------------------------------
 
 @derive(Eq)
@@ -514,6 +520,20 @@ priv fn has_binding(bindings: Vec<KeyBinding>, label: str, pm: bool) -> bool {
     false
 }
 
+// P6c: herdr's "unsafe direct keybinding" rule (reject_binding,
+// keybinds.rs:1110-1119): a direct binding on an unmodified printable char
+// would intercept typing, so herdr disables it at config time (the bare
+// key must keep reaching the pane). Shift counts as unmodified in herdr
+// (is_unmodified_printable, keybinds.rs:1569); venule's label space folds
+// shift into the char case, so is_printable covers it. Navigate fields are
+// exempt — herdr's reject_navigate_binding has no such check (the bare
+// h/j/k/l defaults are navigate-mode keys).
+priv fn unsafe_direct(field: str, label: str, prefix_mode: bool) -> bool {
+    if prefix_mode { return false }
+    if field.starts_with("navigate_") { return false }
+    is_printable(label)
+}
+
 // Build the effective key table. herdr parity (src/config/keybinds.rs:
 // BindingRegistry registers BindingSource::User BEFORE Default and a
 // conflicting later registration is disabled — "kept {first}, disabled
@@ -528,6 +548,14 @@ priv fn has_binding(bindings: Vec<KeyBinding>, label: str, pm: bool) -> bool {
 //   3. herdr defaults for unconfigured fields, skipping labels already taken
 //      (user kept, default disabled — e.g. reload_config "prefix+r" (user)
 //      wins over resize_mode "prefix+r" (default)).
+//
+// P6c: the "unsafe direct keybinding" rule (reject_binding,
+// keybinds.rs:1110-1119) applies at all three sites — a direct binding on
+// an unmodified printable label of a non-navigate field is DROPPED (herdr
+// disables it with a diagnostic; venule drops silently — documented,
+// matching the existing "venule skips silently" pattern for invalid
+// binding shapes). Navigate fields are exempt (herdr's navigate registry
+// has no such check).
 //
 // An unparseable user prefix keeps the default (herdr falls back too). Label
 // conflicts between two user bindings resolve to the FIRST (herdr's
@@ -555,6 +583,7 @@ pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
             let parsed = parse_binding_labels(raws[r])
             for p in 0..parsed.len() {
                 let (label, pm) = parsed[p]
+                if unsafe_direct(field, label, pm) { continue }
                 let action = action_for_field(field, label)
                 bindings.push(KeyBinding { field: field.clone(), label: label.clone(), prefix_mode: pm, action })
             }
@@ -569,6 +598,7 @@ pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
             let parsed = parse_binding_labels(cb.keys[r])
             for p in 0..parsed.len() {
                 let (label, pm) = parsed[p]
+                if unsafe_direct("command", label, pm) { continue }
                 let action: VenuleAction = if is_picker { .Picker } else { .Recognized { field: "command" } }
                 bindings.push(KeyBinding { field: "command", label: label.clone(), prefix_mode: pm, action })
             }
@@ -589,6 +619,7 @@ pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
         if contains_str(configured, field) { continue }
         for p in 0..parsed.len() {
             let (label, pm) = parsed[p]
+            if unsafe_direct(field, label, pm) { continue }
             if has_binding(bindings, label, pm) { continue }
             let action = action_for_field(field, label)
             bindings.push(KeyBinding { field: field.clone(), label: label.clone(), prefix_mode: pm, action })
@@ -613,6 +644,33 @@ pub fn find_action(table: KeyTable, prefix_mode: bool, label: str) -> Option<Ven
         if binding.prefix_mode == prefix_mode && binding.label == label {
             return .Some(binding.action.clone())
         }
+    }
+    .None
+}
+
+// P6c: terminal-mode direct-binding lookup (herdr route_key_press Terminal
+// arm — resolve_direct_binding fires BEFORE the prefix-key check and the
+// pane pass-through, src/client/shell/input.rs:672-684). Two herdr
+// exclusions, both grounded:
+//   - navigate_* fields live in herdr's separate navigate registry, which
+//     only fires inside Navigate mode (route_navigate_key, input.rs:751+;
+//     resolve_direct_binding does not scan navigate fields —
+//     src/input/keybindings.rs:99-160). venule has no navigate mode, so
+//     the bare h/j/k/l/up/down defaults stay inert here (herdr parity:
+//     they type into the pane in terminal mode).
+//   - the prefix combo itself is reserved in herdr's direct registry
+//     (reserve_prefix_keys, keybinds.rs:461-468) so no binding can hijack
+//     it before prefix mode starts; a direct binding on the prefix label
+//     resolves to None and client.main's prefix-key branch then enters
+//     prefix mode.
+pub fn find_direct_action(table: KeyTable, label: str) -> Option<VenuleAction> {
+    for b in 0..table.bindings.len() {
+        let binding = table.bindings[b]
+        if binding.prefix_mode == true { continue }
+        if binding.label != label { continue }
+        if binding.field.starts_with("navigate_") { continue }
+        if is_prefix_key(table, binding.label) { continue }
+        return .Some(binding.action.clone())
     }
     .None
 }
@@ -791,6 +849,60 @@ test "build_table applies canonical config overrides and commands" {
     assert find_action(table, true, "f9") is .None
     }
 }
+
+test "P6c: terminal-mode direct dispatch (herdr parity)" {
+    provide { std.sys.SystemStdio } {
+        // 1. herdr's "unsafe direct keybinding" rule (reject_binding,
+        // keybinds.rs:1110-1119): unmodified printable direct bindings on
+        // action + command fields are disabled at config time — the bare
+        // keys must keep typing. Modified chords survive.
+        let src = "[keys]\nnext_tab = \"n\"\n\n[[keys.command]]\nkey = \"g\"\ntype = \"shell\"\ncommand = \"echo hi\"\n"
+        let cfg = match client.config.parse(src) {
+            .Ok(c) => c,
+            .Err(e) => {
+                match e {
+                    .Parse { line, message } => fixture_fail(line, message)
+                }
+            }
+        }
+        let table = build_table(cfg)
+        assert find_action(table, false, "n") is .None
+        assert find_direct_action(table, "n") is .None
+        assert find_direct_action(table, "g") is .None
+        // 2. Modified direct chords fire in terminal dispatch.
+        let src2 = "[keys]\nnext_tab = \"ctrl+alt+]\"\n\n[[keys.command]]\nkey = \"ctrl+g\"\ntype = \"shell\"\ncommand = \"echo omni picker\"\n"
+        let cfg2 = match client.config.parse(src2) {
+            .Ok(c) => c,
+            .Err(e) => {
+                match e {
+                    .Parse { line, message } => fixture_fail(line, message)
+                }
+            }
+        }
+        let table2 = build_table(cfg2)
+        assert find_direct_action(table2, "ctrl+alt+]") is .Some(.CycleNext)
+        match find_direct_action(table2, "ctrl+g") {
+            .Some(.Picker) => { },
+            _ => assert false
+        }
+        // Prefix-scoped bindings are not direct.
+        assert find_direct_action(table2, "ctrl+j") is .None
+    }
+    provide { std.sys.SystemStdio } {
+        // 3. The canonical fixture table: navigate defaults are inert in
+        // terminal dispatch (herdr's navigate registry only fires in
+        // Navigate mode; venule has none); the prefix combo is reserved;
+        // prefix-scoped bindings never resolve as direct.
+        let table = build_table(fixture_cfg())
+        assert find_direct_action(table, "h") is .None
+        assert find_direct_action(table, "j") is .None
+        assert find_direct_action(table, "up") is .None
+        assert find_direct_action(table, "ctrl+b") is .None
+        assert find_direct_action(table, "n") is .None
+        assert find_direct_action(table, "d") is .None
+    }
+}
+
 
 test "is_printable gates text input to single codepoints" {
     assert is_printable("n") == true

@@ -219,6 +219,10 @@ pub struct Snapshot {
     pub focused_pane_id: str
     pub workspaces: Vec<SnapshotWorkspace>
     pub tabs: Vec<SnapshotTab>
+    // P-AUDIT S9: the pane projection (ClientShellPane, wire.rs:1057-1068)
+    // — herdr's agent rows build from the endpoint's OWN snapshot
+    // (agent_sidebar.rs:250-300), never from a separate api read.
+    pub panes: Vec<SnapshotPane>
     pub commands: Vec<ManifestEntry>
     // P10/UG17 (DESIGN-p10 §1): the agent projection — herdr's agent panel
     // rows come from THIS array (agents only; the server projection carries
@@ -449,23 +453,68 @@ pub struct SnapshotWorkspace {
     pub worktree_label: str
 }
 
+// P-AUDIT S9: one pane of the snapshot projection (ClientShellPane,
+// wire.rs:1057-1068) — the endpoint's own pane inventory. herdr's agent
+// row build (agent_sidebar.rs:250-300) requires the agent's workspace in
+// the SAME snapshot (the row is dropped otherwise) and treats the pane
+// as optional (its label feeds the client.patch title chain). venule
+// previously sourced pane metadata from the LOCAL api list even for a
+// remote endpoint (the S9 divergence). The cwd/foreground_cwd/
+// right_click_passthrough fields are not decoded (venule does not read
+// them).
+pub struct SnapshotPane {
+    pub pane_id: str
+    pub workspace_id: str
+    pub tab_id: str
+    pub label: str
+    pub focused: bool
+}
+
 // Persistent endpoint session. rx holds partial-frame leftovers between
 // drains; main.blood owns the fd (from_raw/close_quiet linear pattern).
 // P6i item 5: a queued SemanticNotification (wire tag 14, wire.rs:1367).
 // kind: 0 NeedsAttention, 1 Finished, 2 UpdateInstalled, 3 Custom.
 // position: 0 TopLeft, 1 TopRight, 2 BottomLeft, 3 BottomRight (herdr
 // default). ticks: display duration in 33ms ticks (herdr
-// notification_duration: 8/5/3/5 seconds -> 240/150/90/150).
+// notification_duration: 8/5/3/5 seconds -> 240/150/90/150.
+// P-AUDIT V3: workspace_id/tab_id/pane_id keep herdr's SemanticNotification
+// option fields (wire.rs:1367) — the delivery-policy target identity
+// (notification_policy.rs:252-277 notification_target_is_active).
 pub struct Notif {
     pub kind: u64
     pub title: str
     pub body: str
     pub position: u64
     pub ticks: u64
+    pub workspace_id: str
+    pub tab_id: str
+    pub pane_id: str
 }
 
 pub fn empty_notif() -> Notif {
-    Notif { kind: 0, title: "", body: "", position: 3, ticks: 0 }
+    Notif { kind: 0, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "" }
+}
+
+// P-AUDIT V3: herdr ClientPendingNotification (notification_policy.rs:
+// 128-142) — an arrival awaiting its delivery deadline. deadline_ticks
+// counts down at ~30Hz; validate_state = delay > 0 || Finished (:139);
+// expires_ticks is the completion-evidence grace (COMPLETION_EVIDENCE_
+// GRACE 1s, :4); recheck_ticks is the AwaitingSnapshot recheck interval
+// (COMPLETION_RECHECK_INTERVAL 50ms, :5-6 — venule rounds to 2 ticks).
+pub struct PendingNotif {
+    pub event: Notif
+    pub deadline_ticks: u64
+    pub validate_state: bool
+    pub expires_ticks: u64
+    pub recheck_ticks: u64
+}
+
+// P-AUDIT V3: herdr ClientShellNotificationEffect::System/Terminal
+// (notification_policy.rs:222-249) — a due notification's delivery
+// effect; main.blood drains the queue each tick.
+pub struct NotifEffect {
+    pub channel: str // "system" | "terminal"
+    pub event: Notif
 }
 
 pub struct Session {
@@ -479,16 +528,24 @@ pub struct Session {
     // P7: the latest server-rendered tiled surface (the desktop view's
     // content source — DESIGN-p7). Updated on every PaneSurface push.
     pub surface: SurfaceState
-    // P6i item 5: agent notifications (SemanticNotification, wire tag 14).
-    // notif_current is the visible toast (empty title = none); notif_queue
-    // holds pending notifications (max 8, oldest evicted — herdr
-    // notification_policy.rs MAX_QUEUED_NOTIFICATIONS). toast_delivery is
-    // synced from main.blood's settings_toast each tick; "off" drops a
-    // notification at arrival (herdr's delivery gate).
+    // P6i item 5 / P-AUDIT V3: agent notifications (SemanticNotification,
+// wire tag 14) under herdr's notification_policy. notif_pending holds
+// arrivals awaiting their delivery deadline (ui.toast.delay_seconds —
+// notification_policy.rs:105-110); due pendings pass validation
+// (:292-345) and the delivery gate (:218-249): "tui" queues the visible
+// card (notif_current/notif_queue — cap 8, oldest evicted),
+// "system"/"terminal" push a NotifEffect for main.blood to deliver
+// (client.sysnotif / client.termnotify), suppressed when the target is
+// active AND the outer window is not definitely unfocused (:196-197,
+// 252-277). outer_focused tracks the host focus reports (-1 unknown,
+// 0 lost, 1 gained — herdr state.rs:951).
+    pub notif_pending: Vec<PendingNotif>
+    pub notif_delay_ticks: u64
+    pub outer_focused: i64
+    pub notif_effects: Vec<NotifEffect>
     pub notif_current: Notif
     pub notif_queue: Vec<Notif>
     pub notif_ticks: u64
-    pub notif_fired: bool
     pub toast_delivery: str
     // P9 (UG7): host-terminal integration — decoded server effects that
     // main.blood applies to the host writer after each drain.
@@ -548,6 +605,7 @@ pub fn empty_snapshot() -> Snapshot {
         focused_pane_id: "",
         workspaces: Vec.new(),
         tabs: Vec.new(),
+        panes: Vec.new(),
         commands: Vec.new(),
         agents: Vec.new(),
         agent_order: Vec.new(),
@@ -614,10 +672,13 @@ pub fn new_session() -> Session {
         popup: empty_popup(),
         popup_closed: false,
         surface: empty_surface(),
+        notif_pending: Vec.new(),
+        notif_delay_ticks: 30,
+        outer_focused: -1,
+        notif_effects: Vec.new(),
         notif_current: empty_notif(),
         notif_queue: Vec.new(),
         notif_ticks: 0,
-        notif_fired: false,
         toast_delivery: "system",
         pending_title: "",
         pending_bells: 0,
@@ -1085,6 +1146,29 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         }
         .None => { }
     }
+    // P-AUDIT S9: the pane projection (ClientShellPane, wire.rs:1057-1068):
+    // label is Option (null when the pane carries none) -> "" via str_or.
+    let panes_out: Vec<SnapshotPane> = Vec.new()
+    match cur0.get_field("panes")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..256 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        panes_out.push(SnapshotPane {
+                            pane_id: x.str_or("pane_id", "")?,
+                            workspace_id: x.str_or("workspace_id", "")?,
+                            tab_id: x.str_or("tab_id", "")?,
+                            label: x.str_or("label", "")?,
+                            focused: x.bool_or("focused", false)?
+                        })
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
     // P10/UG17: the agent projection (ClientShellAgent, wire.rs:1070-1086)
     // — herdr's agent panel rows come from THIS array (agents only). The
     // Option<String> identity fields degrade to "" via str_or; the herdr
@@ -1218,6 +1302,7 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         focused_pane_id: cur0.str_or("focused_pane_id", "")?,
         workspaces: ws_out,
         tabs: tabs_out,
+        panes: panes_out,
         commands: cmds,
         agents: agents_out,
         agent_order: order_out,
@@ -2006,36 +2091,71 @@ pub fn process_message(move payload: Vec<u8>, mut s: Session) {
         // PaneSurface — decode up to the popup field.
         decode_pane_surface(mut c, mut s)
     } else if tag == 14 {
-        // P6i item 5: SemanticNotification { kind, title, body?, sound?,
-        // agent?, workspace_id?, tab_id?, pane_id?, position? } (wire.rs:1367).
-        // "off" delivery drops the notification at arrival (herdr's
-        // notification_policy delivery gate). Option fields are 1-byte tags;
-        // sound/agent/workspace_id/tab_id/pane_id are not rendered by venule's
-        // card (it shows kind/title/body/position only), so they are decoded
-        // and discarded. kind/position enum tags are width-classed ints.
+        // P6i item 5 / P-AUDIT V3: SemanticNotification { kind, title,
+        // body?, sound?, agent?, workspace_id?, tab_id?, pane_id?,
+        // position? } (wire.rs:1367) under herdr's notification_policy:
+        // an arrival becomes a PENDING notification with a delivery
+        // deadline (receive_notification, notification_policy.rs:103-146):
+        // delay = Custom ? 0 : ui.toast.delay_seconds; a pane-targeted
+        // arrival REPLACES same-pane pending/queued entries and clears a
+        // matching visible card (with promotion). "off" drops at arrival
+        // (venule's pre-existing gate; herdr gates at delivery too — the
+        // effect gate in tick_notifications honours both). Option fields
+        // are 1-byte tags; sound/agent are decoded and discarded (venule
+        // has no sound player — documented divergence). kind/position
+        // enum tags are width-classed ints.
         let kind: u64 = cur_int(mut c)
         let title: str = cur_str(mut c)
         let body: str = if cur_flag(mut c) { cur_str(mut c) } else { "" }
         if cur_flag(mut c) { let _snd: u64 = cur_int(mut c) }
         if cur_flag(mut c) { let _ag: str = cur_str(mut c) }
-        if cur_flag(mut c) { let _ws: str = cur_str(mut c) }
-        if cur_flag(mut c) { let _tb: str = cur_str(mut c) }
-        if cur_flag(mut c) { let _pn: str = cur_str(mut c) }
+        let workspace_id: str = if cur_flag(mut c) { cur_str(mut c) } else { "" }
+        let tab_id: str = if cur_flag(mut c) { cur_str(mut c) } else { "" }
+        let pane_id: str = if cur_flag(mut c) { cur_str(mut c) } else { "" }
         let position: u64 = if cur_flag(mut c) { cur_int(mut c) } else { 3 }
         if s.toast_delivery != "off" {
             // herdr notification_duration (notification_policy.rs:15-21):
             // NeedsAttention 8s, Finished 5s, UpdateInstalled 3s, Custom 5s.
             let dur: u64 = if kind == 0 { 240 } else if kind == 1 { 150 } else if kind == 2 { 90 } else { 150 }
-            let n = Notif { kind, title, body, position, ticks: dur }
-            if s.notif_current.title.is_empty() {
-                s.notif_current = n
-                s.notif_ticks = dur
-                s.notif_fired = false
-            } else {
-                // queue cap 8, oldest evicted (herdr MAX_QUEUED_NOTIFICATIONS).
-                if s.notif_queue.len() == 8 { s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len()) }
-                s.notif_queue.push(n)
+            let n = Notif { kind, title, body, position, ticks: dur, workspace_id, tab_id, pane_id: pane_id.clone() }
+            // herdr receive_notification :105-110 — the delay gate.
+            let delay_ticks = if kind == 3 { 0 } else { s.notif_delay_ticks }
+            // herdr :113-127 — per-pane replacement of pending + queued,
+            // and a matching visible card cleared with promotion.
+            if pane_id.len() > 0 {
+                let np: Vec<PendingNotif> = Vec.new()
+                let xi: u64 = 0
+                while xi < s.notif_pending.len() {
+                    let x = s.notif_pending[xi].clone()
+                    xi = xi + 1
+                    if x.event.pane_id != pane_id { np.push(x) }
+                }
+                s.notif_pending = np
+                let nq: Vec<Notif> = Vec.new()
+                let yi: u64 = 0
+                while yi < s.notif_queue.len() {
+                    let x = s.notif_queue[yi].clone()
+                    yi = yi + 1
+                    if x.pane_id != pane_id { nq.push(x) }
+                }
+                s.notif_queue = nq
+                if s.notif_current.pane_id == pane_id {
+                    // herdr cleared_visible :121-125 — None + promote.
+                    s.notif_current = empty_notif()
+                    s.notif_ticks = 0
+                    if s.notif_queue.len() > 0 {
+                        let promoted = s.notif_queue[0].clone()
+                        let pticks = promoted.ticks
+                        s.notif_current = promoted
+                        s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len())
+                        s.notif_ticks = pticks
+                    }
+                }
             }
+            // herdr :139 — completion evidence is advisory: validate when
+            // the arrival waited (delay > 0) or the kind is Finished.
+            let validate = delay_ticks > 0 || kind == 1
+            s.notif_pending.push(PendingNotif { event: n, deadline_ticks: delay_ticks, validate_state: validate, expires_ticks: 30, recheck_ticks: 2 })
         }
     } else if tag == 19 {
         // P6j: PaneSurfacePatch — the retained-surface live update for
@@ -2124,25 +2244,116 @@ pub fn drain(ep_fd: std.os.Fd, mut s: Session) needs { std.sys.Net } fails { std
     }
 }
 
-// P6i item 5: per-tick notification timing (herdr notification_policy's
-// deadline + promote_queued_notification). Decrements the visible toast's
-// countdown; at zero promotes the next queued notification or clears it.
+// P6i item 5 / P-AUDIT V3: per-tick notification policy (herdr
+// notification_policy.rs tick_notifications :147-249). Two stages:
+//   1. the visible card's deadline — at zero promote the next queued
+//      notification or clear it (promote_queued_notification :55-63);
+//   2. every PENDING arrival past its delivery deadline — completion-
+//      evidence validation (:292-345), then the delivery gate: "off"
+//      drops, "tui" queues the visible card when the target is NOT
+//      active, "system"/"terminal" push the external effect unless
+//      suppressed (target active AND outer focus not definitely lost).
+// herdr re-runs tick on every receive (:145); venule's ~30Hz loop makes
+// a same-tick Custom notification land on the next tick (<=33ms).
+pub fn validate_notification(snap: Snapshot, ev: Notif) -> u64 {
+    // herdr notification_validation :292-345. Returns 0 Current,
+    // 1 AwaitingSnapshot, 2 Stale.
+    if ev.pane_id.len() == 0 {
+        // No projected pane to verify: a Finished notification carries no
+        // independently trustworthy completion state (herdr :296-301);
+        // every other kind is Current.
+        if ev.kind == 1 { return 2 }
+        return 0
+    }
+    let found = false
+    let agent_status = ""
+    for a in snap.agents {
+        if a.pane_id == ev.pane_id { found = true; agent_status = a.agent_status.clone() }
+    }
+    if !found { return 1 }
+    if ev.kind == 0 && agent_status == "blocked" { return 0 }
+    if ev.kind == 1 && agent_status == "done" { return 0 }
+    if ev.kind == 1 && agent_status == "working" { return 1 }
+    if ev.kind == 2 || ev.kind == 3 { return 0 }
+    return 2
+}
+
+// herdr notification_target_is_active :252-277 — venule carries a single
+// endpoint connection, so the endpoint-identity half is always true; the
+// tab/workspace focus comparison is the operative half.
+pub fn notification_target_active(s: Session, ev: Notif) -> bool {
+    if ev.tab_id.len() > 0 { return s.snapshot.focused_tab_id == ev.tab_id }
+    if ev.workspace_id.len() > 0 { return s.snapshot.focused_workspace_id == ev.workspace_id }
+    false
+}
+
 pub fn tick_notifications(mut s: Session) {
-    if s.notif_current.title.is_empty() { return }
-    if s.notif_ticks > 0 { s.notif_ticks = s.notif_ticks - 1 }
-    if s.notif_ticks == 0 {
-        if s.notif_queue.len() > 0 {
-            let promoted = s.notif_queue[0].clone()
-            let pticks = promoted.ticks
-            s.notif_current = promoted
-            s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len())
-            s.notif_ticks = pticks
-            s.notif_fired = false
-        } else {
-            s.notif_current = empty_notif()
-            s.notif_ticks = 0
+    // Stage 1: the visible card deadline (herdr :152-162).
+    if !s.notif_current.title.is_empty() {
+        if s.notif_ticks > 0 { s.notif_ticks = s.notif_ticks - 1 }
+        if s.notif_ticks == 0 {
+            if s.notif_queue.len() > 0 {
+                let promoted = s.notif_queue[0].clone()
+                let pticks = promoted.ticks
+                s.notif_current = promoted
+                s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len())
+                s.notif_ticks = pticks
+            } else {
+                s.notif_current = empty_notif()
+                s.notif_ticks = 0
+            }
         }
     }
+    // Stage 2: due pendings -> validation -> delivery gate (herdr
+    // :168-249). The recheck re-arm mirrors :180-190 (deadline = the
+    // 50ms recheck interval, capped at the grace expiry).
+    let remaining: Vec<PendingNotif> = Vec.new()
+    let pi: u64 = 0
+    while pi < s.notif_pending.len() {
+        let p = s.notif_pending[pi].clone()
+        pi = pi + 1
+        if p.deadline_ticks > 0 {
+            p.deadline_ticks = p.deadline_ticks - 1
+            if p.deadline_ticks > 0 { remaining.push(p); continue }
+        }
+        if p.validate_state {
+            let v = validate_notification(s.snapshot, p.event)
+            if v == 1 && p.expires_ticks > 0 {
+                let rc = p.recheck_ticks
+                p.deadline_ticks = if rc < p.expires_ticks { rc } else { p.expires_ticks }
+                p.expires_ticks = p.expires_ticks - p.deadline_ticks
+                remaining.push(p)
+                continue
+            }
+            if v != 0 { continue }
+        }
+        let target_active = notification_target_active(s, p.event)
+        let suppress_external = target_active && s.outer_focused != 0
+        let d = s.toast_delivery
+        if d == "off" { continue }
+        if d == "tui" {
+            // herdr :219-227 — the in-TUI card only when the target is
+            // NOT the focused surface.
+            if !target_active {
+                if s.notif_current.title.is_empty() {
+                    let eticks = p.event.ticks
+                    s.notif_current = p.event
+                    s.notif_ticks = eticks
+                } else {
+                    // queue cap 8, oldest evicted (MAX_QUEUED_NOTIFICATIONS).
+                    if s.notif_queue.len() == 8 { s.notif_queue = s.notif_queue.slice(1, s.notif_queue.len()) }
+                    s.notif_queue.push(p.event)
+                }
+            }
+            continue
+        }
+        if suppress_external { continue }
+        // herdr :228-249 — the external delivery effect (the title/body
+        // ride verbatim; client/notifications.rs:176-184 delivers).
+        let channel = if d == "system" { "system" } else { "terminal" }
+        s.notif_effects.push(NotifEffect { channel, event: p.event })
+    }
+    s.notif_pending = remaining
 }
 
 // --- command manifest resolution ------------------------------------------------
@@ -2579,6 +2790,30 @@ test "snapshot JSON parsing extracts the command manifest and focused ids" {
     }
 }
 
+test "snapshot JSON parsing extracts the pane projection (audit S9)" {
+    provide { std.sys.SystemStdio } {
+        // ClientShellPane (wire.rs:1057-1068): the endpoint's own pane
+        // inventory — label is Option (null degrades to "").
+        let data: str = "{\"revision\":9,\"panes\":[{\"pane_id\":\"w9:p1\",\"workspace_id\":\"w9\",\"tab_id\":\"w9:t1\",\"label\":\"snap pane\",\"focused\":true},{\"pane_id\":\"w6:p2\",\"workspace_id\":\"w6\",\"tab_id\":\"w6:t1\",\"label\":null,\"focused\":false}]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.panes.len() == 2
+        assert s.snapshot.panes[0].pane_id == "w9:p1"
+        assert s.snapshot.panes[0].workspace_id == "w9"
+        assert s.snapshot.panes[0].tab_id == "w9:t1"
+        assert s.snapshot.panes[0].label == "snap pane"
+        assert s.snapshot.panes[0].focused
+        assert s.snapshot.panes[1].label.is_empty() // null -> ""
+        assert !s.snapshot.panes[1].focused
+        // An absent panes array degrades to empty.
+        let s2: Session = new_session()
+        let r2: Option<std.json.Bad> = try { { parse_snapshot("{\"revision\":1}", mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        assert s2.snapshot.panes.len() == 0
+    }
+}
+
 test "a synthetic PaneSurface captures the tiled surface (cells, pane rects, splits)" {
     provide { std.sys.SystemStdio } {
     // P7: the main frame is KEPT (the P6g decoder discarded it). Build a
@@ -2996,73 +3231,95 @@ test "snapshot parsing extracts host-summary tokens from the herdr object (HashM
 }
 
 
-test "tag 14 parses a SemanticNotification into visible + queue" {
+// P-AUDIT V3 test helper: one SemanticNotification frame payload with the
+// option fields set explicitly (the wire shape endpoint.blood decodes).
+priv fn notif_test_payload(kind: u64, title: str, body: str, has_body: bool, ws: str, tab: str, pane: str) -> Vec<u8> {
+    let p: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut p, 14) // ServerMessage::SemanticNotification tag
+    wc_push(mut p, kind)
+    wc_str(mut p, title)
+    if has_body { wc_push(mut p, 1); wc_str(mut p, body) } else { wc_push(mut p, 0) }
+    wc_push(mut p, 0) // sound None
+    wc_push(mut p, 0) // agent None
+    if ws.len() > 0 { wc_push(mut p, 1); wc_str(mut p, ws) } else { wc_push(mut p, 0) }
+    if tab.len() > 0 { wc_push(mut p, 1); wc_str(mut p, tab) } else { wc_push(mut p, 0) }
+    if pane.len() > 0 { wc_push(mut p, 1); wc_str(mut p, pane) } else { wc_push(mut p, 0) }
+    wc_push(mut p, 0) // position None -> BottomRight default
+    let f: std.bytes.Bytes = framed(p)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    all.slice(4, all.len())
+}
+
+test "tag 14 parses a SemanticNotification into the pending delivery policy" {
     provide { std.sys.SystemStdio } {
-        // n1: NeedsAttention with a body -> visible (no current yet).
-        let p: std.bytes.Bytes = std.bytes.Bytes.new()
-        wc_push(mut p, 14) // ServerMessage::SemanticNotification tag
-        wc_push(mut p, 0) // kind NeedsAttention
-        wc_str(mut p, "n1")
-        wc_push(mut p, 1); wc_str(mut p, "b1") // body Some
-        wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0) // sound/agent/ws/tab/pane/pos None
-        let f: std.bytes.Bytes = framed(p)
-        let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
-        let payload: Vec<u8> = all.slice(4, all.len())
+        // n1: NeedsAttention with a body -> PENDING behind the 1s delay
+        // (notification_policy.rs:105-110); NOT visible on arrival (audit
+        // V3 timing: herdr fires the delivery effect at the deadline).
+        let payload = notif_test_payload(0, "n1", "b1", true, "", "", "")
         let s: Session = new_session()
+        s.toast_delivery = "tui"
         process_message(move payload, mut s)
+        assert s.notif_current.title.is_empty() // the delay gates the card
+        assert s.notif_pending.len() == 1
+        assert s.notif_pending[0].event.title == "n1"
+        assert s.notif_pending[0].event.body == "b1"
+        assert s.notif_pending[0].event.kind == 0
+        assert s.notif_pending[0].event.position == 3 // None -> BottomRight
+        assert s.notif_pending[0].event.ticks == 240 // NeedsAttention 8s * 30
+        assert s.notif_pending[0].deadline_ticks == 30 // 1s delay * 30Hz
+        assert s.notif_pending[0].validate_state // delay > 0 (herdr :139)
+        // 29 ticks: still pending.
+        let t: u64 = 0
+        while t < 29 { tick_notifications(mut s); t = t + 1 }
+        assert s.notif_current.title.is_empty()
+        assert s.notif_pending.len() == 1
+        // The 30th tick: due -> validate (no pane, kind 0 -> Current) ->
+        // the in-TUI card (herdr :219-227).
+        tick_notifications(mut s)
         assert s.notif_current.title == "n1"
-        assert s.notif_current.body == "b1"
-        assert s.notif_current.kind == 0
-        assert s.notif_current.position == 3 // None -> BottomRight default
-        assert s.notif_current.ticks == 240 // NeedsAttention 8s * 30
+        assert s.notif_current.ticks == 240
         assert s.notif_ticks == 240
+        assert s.notif_pending.len() == 0
         assert s.notif_queue.len() == 0
-        // n2: Finished, no body -> queued (current visible).
-        let p2: std.bytes.Bytes = std.bytes.Bytes.new()
-        wc_push(mut p2, 14)
-        wc_push(mut p2, 1) // kind Finished
-        wc_str(mut p2, "n2")
-        wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0); wc_push(mut p2, 0) // all None
-        let f2: std.bytes.Bytes = framed(p2)
-        let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
-        let payload2: Vec<u8> = all2.slice(4, all2.len())
+        // n2: Finished, no pane — herdr :296-301: no independently
+        // trustworthy completion state -> Stale -> dropped at the deadline.
+        let payload2 = notif_test_payload(1, "n2", "", false, "", "", "")
         process_message(move payload2, mut s)
-        assert s.notif_queue.len() == 1
-        assert s.notif_queue[0].title == "n2"
-        assert s.notif_queue[0].ticks == 150 // Finished 5s * 30
-        assert s.notif_current.title == "n1" // unchanged
+        assert s.notif_pending.len() == 1
+        let t2: u64 = 0
+        while t2 < 30 { tick_notifications(mut s); t2 = t2 + 1 }
+        assert s.notif_pending.len() == 0 // dropped (stale)
+        assert s.notif_queue.len() == 0
     }
 }
 
-test "notification queue caps at 8 and evicts the oldest" {
+test "notification queue caps at 8 and evicts the oldest (herdr MAX_QUEUED_NOTIFICATIONS)" {
     provide { std.sys.SystemStdio } {
         let s: Session = new_session()
+        s.toast_delivery = "tui"
         let idx: u64 = 0
         while idx < 10 {
-            let p: std.bytes.Bytes = std.bytes.Bytes.new()
-            wc_push(mut p, 14)
-            wc_push(mut p, 3) // kind Custom
-            wc_str(mut p, "m${idx}")
-            wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
-            let f: std.bytes.Bytes = framed(p)
-            let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
-            let payload: Vec<u8> = all.slice(4, all.len())
+            // Custom: zero delay, no validation (herdr :105-110, :139).
+            let payload = notif_test_payload(3, "m${idx}", "", false, "", "", "")
             process_message(move payload, mut s)
             idx = idx + 1
         }
-        // m0 visible; m1..m8 queued; m9 evicts m1 (cap 8).
+        // All ten are zero-delay pendings; one tick promotes them in
+        // order: m0 visible; m1..m8 queued; m9 evicts m1 (cap 8).
+        tick_notifications(mut s)
         assert s.notif_current.title == "m0"
         assert s.notif_queue.len() == 8
         assert s.notif_queue[0].title == "m2"
+        assert s.notif_queue[7].title == "m9"
     }
 }
 
 test "tick_notifications promotes at deadline; off drops at arrival" {
     provide { std.sys.SystemStdio } {
         let s: Session = new_session()
-        s.notif_current = Notif { kind: 0, title: "a", body: "", position: 3, ticks: 240 }
+        s.notif_current = Notif { kind: 0, title: "a", body: "", position: 3, ticks: 240, workspace_id: "", tab_id: "", pane_id: "" }
         s.notif_ticks = 1
-        s.notif_queue.push(Notif { kind: 1, title: "b", body: "", position: 3, ticks: 150 })
+        s.notif_queue.push(Notif { kind: 1, title: "b", body: "", position: 3, ticks: 150, workspace_id: "", tab_id: "", pane_id: "" })
         tick_notifications(mut s)
         assert s.notif_current.title == "b" // a expired -> promote b
         assert s.notif_ticks == 150
@@ -3073,17 +3330,146 @@ test "tick_notifications promotes at deadline; off drops at arrival" {
         // "off" delivery drops a notification at arrival.
         let s2: Session = new_session()
         s2.toast_delivery = "off"
-        let p: std.bytes.Bytes = std.bytes.Bytes.new()
-        wc_push(mut p, 14)
-        wc_push(mut p, 0)
-        wc_str(mut p, "dropped")
-        wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0)
-        let f: std.bytes.Bytes = framed(p)
-        let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
-        let payload: Vec<u8> = all.slice(4, all.len())
+        let payload = notif_test_payload(0, "dropped", "", false, "", "", "")
         process_message(move payload, mut s2)
         assert s2.notif_current.title.is_empty()
         assert s2.notif_queue.len() == 0
+        assert s2.notif_pending.len() == 0
+    }
+}
+
+test "system delivery fires the external effect; tui shows the card (audit V3)" {
+    provide { std.sys.SystemStdio } {
+        // Default delivery "system": a Custom notification (zero delay)
+        // fires the external effect once — herdr :228-249 + the platform
+        // adapter (client/notifications.rs:176-184).
+        let s: Session = new_session()
+        let payload = notif_test_payload(3, "done!", "pane finished", true, "", "", "")
+        process_message(move payload, mut s)
+        assert s.notif_effects.len() == 0 // not before the tick
+        tick_notifications(mut s)
+        assert s.notif_effects.len() == 1
+        assert s.notif_effects[0].channel == "system"
+        assert s.notif_effects[0].event.title == "done!"
+        assert s.notif_effects[0].event.body == "pane finished"
+        assert s.notif_current.title.is_empty() // no in-TUI card (herdr)
+        // "terminal" delivery picks the terminal channel.
+        let s2: Session = new_session()
+        s2.toast_delivery = "terminal"
+        let payload2 = notif_test_payload(3, "done!", "", false, "", "", "")
+        process_message(move payload2, mut s2)
+        tick_notifications(mut s2)
+        assert s2.notif_effects.len() == 1
+        assert s2.notif_effects[0].channel == "terminal"
+        // "tui" delivery shows the card instead of an effect.
+        let s3: Session = new_session()
+        s3.toast_delivery = "tui"
+        let payload3 = notif_test_payload(3, "done!", "", false, "", "", "")
+        process_message(move payload3, mut s3)
+        tick_notifications(mut s3)
+        assert s3.notif_effects.len() == 0
+        assert s3.notif_current.title == "done!"
+    }
+}
+
+test "external delivery is suppressed when the target is active and focused (herdr :196-197, 252-277)" {
+    provide { std.sys.SystemStdio } {
+        let s: Session = new_session() // system delivery, outer focus unknown
+        s.snapshot.focused_tab_id = "w9:t1"
+        s.outer_focused = 1 // the window is focused
+        // The event's tab IS the focused tab -> target active -> the
+        // external effect is suppressed while the window is focused.
+        let payload = notif_test_payload(0, "attn", "", false, "", "w9:t1", "")
+        process_message(move payload, mut s)
+        let t: u64 = 0
+        while t < 30 { tick_notifications(mut s); t = t + 1 }
+        assert s.notif_effects.len() == 0 // suppressed
+        assert s.notif_current.title.is_empty() // system delivery: no card
+        // Focus LOST (outer_focused = 0): the same notification fires —
+        // suppress_external requires != Some(false).
+        s.outer_focused = 0
+        let payload2 = notif_test_payload(0, "attn", "", false, "", "w9:t1", "")
+        process_message(move payload2, mut s)
+        let t2: u64 = 0
+        while t2 < 30 { tick_notifications(mut s); t2 = t2 + 1 }
+        assert s.notif_effects.len() == 1
+        assert s.notif_effects[0].channel == "system"
+        // An unfocused target fires even with the window focused.
+        let s2: Session = new_session()
+        s2.snapshot.focused_tab_id = "w6:t1"
+        s2.outer_focused = 1
+        let payload3 = notif_test_payload(0, "attn", "", false, "", "w9:t1", "")
+        process_message(move payload3, mut s2)
+        let t3: u64 = 0
+        while t3 < 30 { tick_notifications(mut s2); t3 = t3 + 1 }
+        assert s2.notif_effects.len() == 1 // target not active -> fires
+    }
+}
+
+test "validate_notification follows herdr's completion-evidence rules (:292-345)" {
+    let snap = empty_snapshot()
+    // No pane_id: Finished is Stale (no trustworthy completion state),
+    // every other kind Current.
+    assert validate_notification(snap, Notif { kind: 1, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "" }) == 2
+    assert validate_notification(snap, Notif { kind: 0, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "" }) == 0
+    assert validate_notification(snap, Notif { kind: 3, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "" }) == 0
+    // Pane absent from the projection: AwaitingSnapshot.
+    assert validate_notification(snap, Notif { kind: 1, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 1
+    let snap2 = empty_snapshot()
+    let ag = client.endpoint.SnapshotAgent { pane_id: "w9:pX", workspace_id: "w9", tab_id: "w9:t1", name: "", has_name: false, display_agent: "", has_display_agent: false, agent: "", has_agent: false, title: "", has_title: false, terminal_title: "", terminal_title_stripped: "", agent_status: "working", state_change_seq: 0, state_labels: Vec.new(), tokens: Vec.new(), focused: false }
+    snap2.agents.push(ag)
+    // Finished + agent working: AwaitingSnapshot (the recheck path).
+    assert validate_notification(snap2, Notif { kind: 1, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 1
+    // Finished + agent done: Current.
+    snap2.agents[0].agent_status = "done"
+    assert validate_notification(snap2, Notif { kind: 1, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 0
+    // NeedsAttention + agent blocked: Current; + working: Stale.
+    snap2.agents[0].agent_status = "blocked"
+    assert validate_notification(snap2, Notif { kind: 0, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 0
+    snap2.agents[0].agent_status = "working"
+    assert validate_notification(snap2, Notif { kind: 0, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 2
+    // UpdateInstalled/Custom: always Current when a pane is projected.
+    snap2.agents[0].agent_status = "idle"
+    assert validate_notification(snap2, Notif { kind: 2, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 0
+    assert validate_notification(snap2, Notif { kind: 3, title: "", body: "", position: 3, ticks: 0, workspace_id: "", tab_id: "", pane_id: "w9:pX" }) == 0
+}
+
+test "a pane-targeted arrival replaces same-pane pending/visible entries (herdr :113-127)" {
+    provide { std.sys.SystemStdio } {
+        let s: Session = new_session()
+        s.toast_delivery = "tui"
+        s.notif_delay_ticks = 0 // deterministic promotion within one tick
+        // A pending on p1, then a visible card on p1 + a queued on p2.
+        let pay_old = notif_test_payload(0, "pend1", "", false, "", "", "p1")
+        process_message(move pay_old, mut s)
+        assert s.notif_pending.len() == 1
+        s.notif_current = Notif { kind: 0, title: "old", body: "", position: 3, ticks: 240, workspace_id: "", tab_id: "", pane_id: "p1" }
+        s.notif_ticks = 240
+        s.notif_queue.push(Notif { kind: 3, title: "q2", body: "", position: 3, ticks: 150, workspace_id: "", tab_id: "", pane_id: "p2" })
+        // A new p1 arrival replaces the same-pane pending AND clears the
+        // visible p1 card, promoting the p2 queued entry (herdr
+        // cleared_visible :121-125).
+        let pay_new = notif_test_payload(0, "new1", "", false, "", "", "p1")
+        process_message(move pay_new, mut s)
+        assert s.notif_current.title == "q2" // the p1 card cleared -> promote
+        assert s.notif_current.pane_id == "p2"
+        assert s.notif_queue.len() == 0
+        assert s.notif_pending.len() == 1
+        assert s.notif_pending[0].event.title == "new1"
+        // A p2 arrival leaves the p1 entry alone (per-pane scoping).
+        let pay_p2 = notif_test_payload(3, "q3", "", false, "", "", "p2")
+        process_message(move pay_p2, mut s)
+        assert s.notif_pending.len() == 2
+        let found_new = false
+        let found_q3 = false
+        let i: u64 = 0
+        while i < s.notif_pending.len() {
+            if s.notif_pending[i].event.title == "new1" { found_new = true }
+            if s.notif_pending[i].event.title == "q3" { found_q3 = true }
+            i = i + 1
+        }
+        assert found_new
+        assert found_q3
     }
 }
 

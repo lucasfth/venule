@@ -280,10 +280,35 @@ pub fn canonical_agent_label(name: str) -> str {
 // The machine token elides in this context: herdr's agent panel builds
 // rows with machine=None (agent_sidebar.rs:70, reached from sidebar.rs
 // render_agent_panel); the machine identity rides the group header.
-fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, tabs: Vec<client.endpoint.SnapshotTab>, a: client.endpoint.SnapshotAgent, want: str, indicators: str, layout: Vec<Vec<str>>) -> Option<client.sidebar.SidebarRow> {
+// P-AUDIT S9: herdr builds the row from the endpoint's OWN snapshot
+// (agent_sidebar.rs:250-300): the agent's workspace must be present in
+// the snapshot projection or the row is DROPPED (:258-261); the pane is
+// optional (:267-270 — its label feeds the client.patch title chain,
+// absent -> the chain falls through). The snapshot is the primary source
+// for the workspace + pane labels; the api lists remain the degraded
+// fallback and the flat selection index space (pane_index).
+fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, tabs: Vec<client.endpoint.SnapshotTab>, snap_ws: Vec<client.endpoint.SnapshotWorkspace>, snap_panes: Vec<client.endpoint.SnapshotPane>, a: client.endpoint.SnapshotAgent, want: str, indicators: str, layout: Vec<Vec<str>>) -> Option<client.sidebar.SidebarRow> {
     let pidx = pane_index_of(panes, want)
-    if pidx < 0 { return Option.None }
-    let wlabel = workspace_label_for(workspaces, a.workspace_id)
+    let wlabel = ""
+    let pane_label = ""
+    let snap_mode = snap_ws.len() > 0 || snap_panes.len() > 0
+    if snap_mode {
+        let ws_found = false
+        for w in snap_ws {
+            if w.workspace_id == a.workspace_id { wlabel = w.label.clone(); ws_found = true }
+        }
+        if !ws_found { return Option.None }
+        for i in 0..snap_panes.len() {
+            if snap_panes[i].pane_id == want { pane_label = snap_panes[i].label.clone() }
+        }
+    } else {
+        if pidx < 0 { return Option.None }
+        wlabel = workspace_label_for(workspaces, a.workspace_id)
+        pane_label = panes[pidx.to_u64()].label.clone()
+    }
+    // The flat selection index when the pane is absent from the api list
+    // (herdr keeps the row — the pane is optional); 0 keeps the field total.
+    let pidx_u = if pidx >= 0 { pidx.to_u64() } else { 0 }
     let label = agent_label_chain(a)
     let dot = status_icon(a.agent_status, indicators)
     // herdr agent_sidebar.rs:274-280: the tab label shows when the
@@ -297,7 +322,7 @@ fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.Work
     }
     // herdr agent_sidebar.rs:302-306 pane token: the agent title when
     // present, else the pane label (client.patch keeps this chain).
-    let pane_title = if a.has_title { a.title.clone() } else { panes[pidx.to_u64()].label.clone() }
+    let pane_title = if a.has_title { a.title.clone() } else { pane_label.clone() }
     // client.patch compact detection (agent_sidebar.rs @@ -310 hunk).
     let compact = false
     if layout.len() == 2 {
@@ -325,10 +350,10 @@ fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.Work
         let session_title = if a.has_title { a.title.clone() } else { "" }
         let session_name = if a.has_name { a.name.clone() } else { "" }
         let needs_input = lookup_agent_token(a.tokens, "needs_input") == "true"
-        let title = client.sidebar.resolve_title(agent_raw, session_title, session_name, panes[pidx.to_u64()].label.clone(), a.terminal_title_stripped.clone(), tab_label.clone(), wlabel)
+        let title = client.sidebar.resolve_title(agent_raw, session_title, session_name, pane_label.clone(), a.terminal_title_stripped.clone(), tab_label.clone(), wlabel)
         let row_icon = client.sidebar.product_icon(agent_raw, display_raw, profile)
         let status = client.sidebar.status_label(a.agent_status, needs_input, false)
-        return Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: row_icon, title, status_label: status, focused: a.focused, rendered_rows: Vec.new() })
+        return Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx_u, icon: row_icon, title, status_label: status, status: a.agent_status.clone(), stale: false, focused: a.focused, rendered_rows: Vec.new() })
     }
     // Token rows (the upstream path — every non-default layout).
     let rendered: Vec<str> = Vec.new()
@@ -364,8 +389,8 @@ fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.Work
         let full = " ${dot}"
         rendered.push(full)
     }
-    let title = if label.trim().len() > 0 { label.clone() } else { client.sidebar.resolve_title(panes[pidx.to_u64()].agent, panes[pidx.to_u64()].agent_title, "", panes[pidx.to_u64()].label, panes[pidx.to_u64()].title, "", wlabel) }
-    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: dot, title, status_label: agent_state_text(a), focused: a.focused, rendered_rows: rendered })
+    let title = if label.trim().len() > 0 { label.clone() } else if snap_mode { client.sidebar.resolve_title("", "", "", pane_label.clone(), "", "", wlabel) } else { client.sidebar.resolve_title(panes[pidx.to_u64()].agent, panes[pidx.to_u64()].agent_title, "", panes[pidx.to_u64()].label, panes[pidx.to_u64()].title, "", wlabel) }
+    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx_u, icon: dot, title, status_label: agent_state_text(a), status: a.agent_status.clone(), stale: false, focused: a.focused, rendered_rows: rendered })
 }
 
 // S6: the canonical-label table lives in config.blood (rows_by_agent key
@@ -404,7 +429,7 @@ pub fn build_sidebar_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<clie
                 }
             }
         }
-        let row_opt = agent_row_for(panes, workspaces, snap.tabs, a, want, indicators, layout)
+        let row_opt = agent_row_for(panes, workspaces, snap.tabs, snap.workspaces.clone(), snap.panes.clone(), a, want, indicators, layout)
         match row_opt { .Some(r) => rows.push(r), .None => { } }
     }
     let group: client.sidebar.SidebarGroup = client.sidebar.SidebarGroup { machine: machine.clone(), workspace_id: "__agents__", workspace_label: "agents", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" }
@@ -644,6 +669,7 @@ test "build_sidebar_groups lists agents in one flat globally ordered list" {
         focused_pane_id: "w9:p1Q",
         workspaces: Vec.new(),
         tabs: Vec.new(),
+        panes: Vec.new(),
         commands: Vec.new(),
         agents,
         agent_order: Vec.new(),
@@ -692,6 +718,7 @@ test "build_sidebar_groups lists agents in one flat globally ordered list" {
         focused_pane_id: "w9:p1Q",
         workspaces: Vec.new(),
         tabs: Vec.new(),
+        panes: Vec.new(),
         commands: Vec.new(),
         agents: snap.agents.clone(),
         agent_order: Vec.new(),
@@ -728,6 +755,7 @@ test "build_sidebar_groups lists agents in one flat globally ordered list" {
         focused_pane_id: "",
         workspaces: Vec.new(),
         tabs: Vec.new(),
+        panes: Vec.new(),
         commands: Vec.new(),
         agents: Vec.new(),
         agent_order: Vec.new(),
@@ -782,6 +810,7 @@ test "build_sidebar_groups keeps every snapshot workspace (AUDIT item 3 / herdr 
         focused_pane_id: "w9:p1Q",
         workspaces: sws.clone(),
         tabs: Vec.new(),
+        panes: Vec.new(),
         commands: Vec.new(),
         agents,
         agent_order: Vec.new(),
@@ -853,6 +882,7 @@ fn mk_snap(move agents: Vec<client.endpoint.SnapshotAgent>, move tabs: Vec<clien
         focused_pane_id: "",
         workspaces: Vec.new(),
         tabs,
+        panes: Vec.new(),
         commands: Vec.new(),
         agents,
         agent_order: Vec.new(),
@@ -927,7 +957,7 @@ test "default layout renders the client.patch compact product row" {
     tokens.push(("needs_input", "true"))
     tokens.push(("agent_profile", "huginn"))
     a.tokens = tokens
-    let row1_opt = agent_row_for(panes, wss, tabs, a, "w9:p1", "dots", layout)
+    let row1_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a, "w9:p1", "dots", layout)
     match row1_opt {
         .Some(row) => {
             // rendered_rows empty -> the fixed compact line renders.
@@ -946,7 +976,7 @@ test "default layout renders the client.patch compact product row" {
     let a2 = mk_agent("w9:p1", "blocked", 2, "w9")
     a2.display_agent = "huginn"
     a2.has_display_agent = true
-    let row2_opt = agent_row_for(panes, wss, tabs, a2, "w9:p1", "dots", layout)
+    let row2_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a2, "w9:p1", "dots", layout)
     match row2_opt {
         .Some(row) => {
             assert row.icon == "π"
@@ -961,12 +991,50 @@ test "default layout renders the client.patch compact product row" {
     let r0: Vec<str> = Vec.new()
     r0.push("state_icon")
     layout2.push(r0)
-    let row3_opt = agent_row_for(panes, wss, tabs, a2, "w9:p1", "dots", layout2)
+    let row3_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a2, "w9:p1", "dots", layout2)
     match row3_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
             assert row.rendered_rows[0] == " ●"
         }
+        .None => assert false
+    }
+}
+
+test "agent rows build from the endpoint snapshot; workspace required, pane optional (audit S9)" {
+    // herdr agent_sidebar.rs:250-300 — the workspace must be present in
+    // the endpoint's OWN snapshot (missing -> the row is dropped,
+    // :258-261); the pane is optional (:267-270 — its label feeds the
+    // client.patch title chain; absent -> the chain falls through to the
+    // tab/workspace labels). The snapshot labels win over the api lists.
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane label"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    let layout = client.config.ui_sidebar_agent_rows_default()
+    let a = mk_agent("w9:p1", "working", 1, "w9")
+    let sws: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    sws.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "Personal", focused: true, agent_status: "working", branch: "", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "" })
+    let sps: Vec<client.endpoint.SnapshotPane> = Vec.new()
+    sps.push(client.endpoint.SnapshotPane { pane_id: "w9:p1", workspace_id: "w9", tab_id: "w9:t1", label: "snap pane label", focused: true })
+    match agent_row_for(panes, wss, tabs, sws, sps, a, "w9:p1", "dots", layout) {
+        .Some(r) => assert r.title == "snap pane label",
+        .None => assert false
+    }
+    // The workspace missing from the snapshot -> the row is dropped even
+    // though the api list carries it (herdr :258-261).
+    let sws2: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    sws2.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "EcoRay", focused: false, agent_status: "idle", branch: "", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "" })
+    match agent_row_for(panes, wss, tabs, sws2, sps, a, "w9:p1", "dots", layout) {
+        .Some(_) => assert false,
+        .None => { }
+    }
+    // The pane missing from the snapshot -> the row STAYS (herdr: pane
+    // optional); the title chain falls through to the workspace label.
+    let sps2: Vec<client.endpoint.SnapshotPane> = Vec.new()
+    match agent_row_for(panes, wss, tabs, sws, sps2, a, "w9:p1", "dots", layout) {
+        .Some(r) => assert r.title == "Personal",
         .None => assert false
     }
 }
@@ -1039,7 +1107,7 @@ test "token rows elide missing values with herdr separators and indents" {
     r1.push("terminal_title_stripped")
     r1.push("$$missing") // $missing — absent from the token map
     layout.push(r1)
-    let row_opt = agent_row_for(panes, wss, tabs, a, "w9:p1", "dots", layout)
+    let row_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a, "w9:p1", "dots", layout)
     match row_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 2
@@ -1069,7 +1137,7 @@ test "tab token follows the tab_count/custom_label rule" {
     // Single default tab -> elides -> the single state-icon fallback.
     let t1: Vec<client.endpoint.SnapshotTab> = Vec.new()
     t1.push(mk_tab("w9:t1", "w9", 1, "first", false))
-    let row1_opt = agent_row_for(panes, wss, t1, a.clone(), "w9:p1", "dots", layout.clone())
+    let row1_opt = agent_row_for(panes, wss, t1, Vec.new(), Vec.new(), a.clone(), "w9:p1", "dots", layout.clone())
     match row1_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
@@ -1081,7 +1149,7 @@ test "tab token follows the tab_count/custom_label rule" {
     // without custom_label (herdr tab_count > 1).
     let t2 = t1.clone()
     t2.push(mk_tab("w9:t2", "w9", 2, "second", false))
-    let row2_opt = agent_row_for(panes, wss, t2, a.clone(), "w9:p1", "dots", layout.clone())
+    let row2_opt = agent_row_for(panes, wss, t2, Vec.new(), Vec.new(), a.clone(), "w9:p1", "dots", layout.clone())
     match row2_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
@@ -1092,7 +1160,7 @@ test "tab token follows the tab_count/custom_label rule" {
     // A single CUSTOM tab shows its label.
     let t3: Vec<client.endpoint.SnapshotTab> = Vec.new()
     t3.push(mk_tab("w9:t1", "w9", 1, "renamed", true))
-    let row3_opt = agent_row_for(panes, wss, t3, a, "w9:p1", "dots", layout)
+    let row3_opt = agent_row_for(panes, wss, t3, Vec.new(), Vec.new(), a, "w9:p1", "dots", layout)
     match row3_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
@@ -1114,7 +1182,7 @@ test "pane token falls back to the pane label" {
     layout.push(r0)
     // No agent title -> the pane label (herdr agent_sidebar.rs:302-306).
     let a = mk_agent("w9:p1", "idle", 1, "w9")
-    let row1_opt = agent_row_for(panes, wss, tabs, a.clone(), "w9:p1", "dots", layout.clone())
+    let row1_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a.clone(), "w9:p1", "dots", layout.clone())
     match row1_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
@@ -1125,7 +1193,7 @@ test "pane token falls back to the pane label" {
     // The agent title wins when present.
     a.has_title = true
     a.title = "task title"
-    let row2_opt = agent_row_for(panes, wss, tabs, a, "w9:p1", "dots", layout)
+    let row2_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a, "w9:p1", "dots", layout)
     match row2_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
@@ -1146,7 +1214,7 @@ test "empty or fully-elided layouts render the single state-icon row" {
     // all-elided layout both fall back to herdr's single state-icon row
     // at indent 1 (render_agent_row rows.is_empty()).
     let empty_layout: Vec<Vec<str>> = Vec.new()
-    let row1_opt = agent_row_for(panes, wss, tabs, a.clone(), "w9:p1", "dots", empty_layout)
+    let row1_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a.clone(), "w9:p1", "dots", empty_layout)
     match row1_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1
@@ -1158,7 +1226,7 @@ test "empty or fully-elided layouts render the single state-icon row" {
     let r0: Vec<str> = Vec.new()
     r0.push("machine") // elides in the agent-panel context
     machine_only.push(r0)
-    let row2_opt = agent_row_for(panes, wss, tabs, a.clone(), "w9:p1", "symbols", machine_only)
+    let row2_opt = agent_row_for(panes, wss, tabs, Vec.new(), Vec.new(), a.clone(), "w9:p1", "symbols", machine_only)
     match row2_opt {
         .Some(row) => {
             assert row.rendered_rows.len() == 1

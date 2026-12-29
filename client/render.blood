@@ -1778,6 +1778,11 @@ priv fn diff_segment(mut out: str, prev_line: str, new_line: str, oro: u64, oco:
     // Emit runs of consecutive dirty codepoints: CUP + SGR (when the style
     // changed) + text. The cursor advances inline after a written run
     // (herdr's next_inline_col — render_ansi.rs:1032-1046).
+    // P-AUDIT V5: a dirty run splits at a STYLE boundary — a run spanning
+    // cells with different styles re-emits its SGR per span. The old
+    // single-SGR-per-run emission flattened e.g. a product row's subtext0
+    // title + overlay0 status label into one run when the whole row
+    // changed (discovered capturing the V5 status frames).
     let wrote: bool = false
     let have_inline: bool = false
     let inline_pos: u64 = 0
@@ -1786,7 +1791,12 @@ priv fn diff_segment(mut out: str, prev_line: str, new_line: str, oro: u64, oco:
     while k2 < n_cp {
         if !dp[k2] { k2 = k2 + 1; continue }
         let j2: u64 = k2 + 1
-        while j2 < n_cp && dp[j2] { j2 = j2 + 1 }
+        while j2 < n_cp && dp[j2] {
+            let s_cur = if k2 < ns.len() { ns[k2] } else { client.ansi.default_style() }
+            let s_next = if j2 < ns.len() { ns[j2] } else { client.ansi.default_style() }
+            if !client.ansi.same_style(s_cur, s_next) { break }
+            j2 = j2 + 1
+        }
         let cup_col: u64 = oco + n_off[k2]
         if !(have_inline && inline_pos == cup_col) {
             out.push("\x1b[${oro + 1};${cup_col + 1}H")
@@ -2124,4 +2134,31 @@ test "blitter: diff frames render identically to full-frame frames" {
     assert grids_equal(snap_a[2], snap_b[2])
     assert grids_equal(snap_a[3], snap_b[3])
     assert grids_equal(snap_a[4], snap_b[5])
+}
+
+test "blitter: a dirty run spanning a style boundary re-emits the SGR per span (audit V5)" {
+    let red = client.theme.rgb(243, 139, 168)
+    let blue = client.theme.rgb(137, 180, 250)
+    let green = client.theme.rgb(166, 227, 161)
+    let s_red = client.ansi.sgr_for(client.ansi.CellStyle { fg: red, bg: 0, modifier: 0 })
+    let s_blue = client.ansi.sgr_for(client.ansi.CellStyle { fg: blue, bg: 0, modifier: 0 })
+    let s_green = client.ansi.sgr_for(client.ansi.CellStyle { fg: green, bg: 0, modifier: 0 })
+    // AA stays red; BB flips blue->green and CC flips red->blue — the
+    // whole BB+CC span is dirty, straddling a style boundary in the new
+    // line. The old single-SGR-per-run emission painted CC with BB's
+    // green; the dirty run must split per style span.
+    let f1 = "\x1b[H${s_red}AA${s_blue}BB${s_red}CC"
+    let f2 = "\x1b[H${s_red}AA${s_green}BB${s_blue}CC"
+    let b = client.render.blit_new()
+    let o1 = client.render.blit(mut b, f1, 1, 20)
+    let o2 = client.render.blit(mut b, f2, 1, 20)
+    assert o2.contains(s_green) // the BB span re-emits green
+    assert o2.contains(s_blue) // the CC span re-emits blue (not flattened)
+    // The replayed grids match the full-frame path.
+    let sa = o1
+    sa.push(o2)
+    let sb2 = "\x1b[H${f1}\x1b[H${f2}"
+    let (ga, _) = mini_replay(sa, 1, 20)
+    let (gb, _) = mini_replay(sb2, 1, 20)
+    assert grids_equal(ga, gb)
 }

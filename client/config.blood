@@ -1524,6 +1524,18 @@ pub fn ui_toast_delivery(cfg: ParsedConfig) -> str {
     get_str(cfg, "ui.toast.delivery", "")
 }
 
+// ui.toast.delay_seconds — herdr ToastConfig (model.rs:201; DEFAULT 1,
+// model.rs:1253; validated 0..=3600 — MAX_TOAST_DELAY_SECONDS model.rs:12,
+// model.rs:1300-1307 rejects an oversized value; venule clamps instead).
+// Audit V3 timing: the delay gates WHEN the delivery effect fires —
+// notification_policy.rs:105-110 sets the pending deadline to now + delay
+// (a Custom notification fires immediately, delay 0), and the effect is
+// emitted only once the deadline passes (tick_notifications :171-176).
+pub fn ui_toast_delay_seconds(cfg: ParsedConfig) -> u64 {
+    let d = get_int(cfg, "ui.toast.delay_seconds", 1)
+    if d < 0 { 0u64 } else if d > 3600 { 3600u64 } else { d.to_u64() }
+}
+
 // Map a herdr toast-delivery config value to venule's vocabulary.
 pub fn toast_delivery_venule(delivery: str) -> str {
     if delivery == "system" { return "system" }
@@ -1789,6 +1801,24 @@ test "toast delivery mappings keep herdr's four choices distinct (audit O2)" {
     let t2 = apply_toast_edit("", toast_delivery_herdr("tui"))
     assert t2.contains("delivery = \"herdr\"")
     assert t2.contains("[ui.toast]")
+}
+
+test "ui.toast.delay_seconds reads herdr's default 1 and clamps the range (audit V3)" {
+    // herdr model.rs:1253 defaults delay_seconds to 1; :1300-1307 rejects
+    // values above MAX_TOAST_DELAY_SECONDS (3600, model.rs:12) — venule
+    // clamps instead of failing the config load.
+    provide { std.sys.SystemStdio } {
+        let c0 = match parse("[ui.toast]\ndelivery = \"system\"\n") { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_toast_delay_seconds(c0) == 1 // the herdr default
+        let c1 = match parse("[ui.toast]\ndelay_seconds = 2\n") { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_toast_delay_seconds(c1) == 2
+        let c2 = match parse("[ui.toast]\ndelay_seconds = 0\n") { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_toast_delay_seconds(c2) == 0 // immediate (Custom-like)
+        let c3 = match parse("[ui.toast]\ndelay_seconds = 99999\n") { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_toast_delay_seconds(c3) == 3600 // clamped to the max
+        let c4 = match parse("") { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        assert ui_toast_delay_seconds(c4) == 1 // absent section -> default
+    }
 }
 
 test "host appearance protocol + auto light/dark resolution (audit O2)" {

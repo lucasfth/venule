@@ -1,0 +1,13 @@
+# S6 B1: a configured shared agent-row layout (no rows_by_agent).
+onboarding = false
+[terminal]
+default_shell = "zsh"
+[theme]
+name = "catppuccin"
+[ui]
+sidebar_min_width = 26
+sidebar_max_width = 100
+sidebar_width = 90
+[ui.sidebar.agents]
+rows = [["state_text", "agent"], ["workspace", "tab", "pane", "terminal_title_stripped", "$summary", "$nope"]]
+row_gap = 0

@@ -201,30 +201,175 @@ fn pane_index_of(panes: Vec<client.api.PaneRef>, pane_id: str) -> i64 {
 // attach to those groups (attach_tokens / workspace_icon). Rows inside a
 // group stay AGENTS-ONLY (P10/UG17). Agents whose workspace is absent from
 // the snapshot keep the append behavior (degraded snapshot).
-fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, tabs: Vec<client.endpoint.SnapshotTab>, a: client.endpoint.SnapshotAgent, want: str, indicators: str, machine: str, layout: Vec<Vec<str>>) -> Option<client.sidebar.SidebarRow> {
+// S6: herdr detect/mod.rs:198-241 lookup_agent + agent_label:124-149 —
+// the canonical label of the raw server agent string (path basename,
+// alias table, the muse-bin-<digit> versioned launcher). "" when
+// unrecognized — herdr's None makes rows_for_agent fall back to the
+// shared rows (herdr-src config/sidebar.rs:432-438).
+pub fn canonical_agent_label(name: str) -> str {
+    if name.len() == 0 { return "" }
+    // path_basename (detect/mod.rs:889-893): the last non-empty '/'- or
+    // '\\' separated component; the whole string otherwise (herdr's
+    // unwrap_or(path)). Byte-level scan: UTF-8 continuation bytes never
+    // match the ASCII slashes (the config parser's scanner trick), so
+    // slicing by byte index is UTF-8 safe.
+    let base = name.clone()
+    let comp_start: u64 = 0
+    let i: u64 = 0
+    let n = name.len()
+    while i < n {
+        let c = name.byte(i)
+        if c == 47 || c == 92 {
+            if i > comp_start { base = name[comp_start..i].clone() }
+            comp_start = i + 1
+        }
+        i = i + 1
+    }
+    if comp_start < n { base = name[comp_start..].clone() }
+    if base == "pi" { return "pi" }
+    if base == "claude" || base == "claude-code" { return "claude" }
+    if base == "codex" { return "codex" }
+    if base == "gemini" { return "gemini" }
+    if base == "cursor" || base == "cursor-agent" { return "cursor" }
+    if base == "devin" || base == "devin-cli" || base == "devin cli" { return "devin" }
+    if base == "agy" || base == "antigravity" || base == "antigravity-cli" { return "agy" }
+    if base == "cline" || base == ".cline" { return "cline" }
+    if base == "omp" { return "omp" }
+    if base == "mastracode" || base == "mastra-code" || base == "mastra code" { return "mastracode" }
+    if base == "opencode" || base == "opencode2" || base == "open-code" { return "opencode" }
+    if base == "copilot" || base == "github-copilot" || base == "ghcs" { return "copilot" }
+    if base == "kimi" || base == "kimi-code" || base == "kimi code" { return "kimi" }
+    if base == "kiro" || base == "kiro-cli" { return "kiro" }
+    if base == "droid" { return "droid" }
+    if base == "amp" || base == "amp-local" { return "amp" }
+    if base == "grok" || base == "grok-build" { return "grok" }
+    if base == "hermes" || base == "hermes-agent" { return "hermes" }
+    if base == "kilo" || base == "kilo-code" || base == "kilo code" { return "kilo" }
+    if base == "qodercli" || base == "qoderclicn" || base == "qoder" || base == "qodercn" { return "qodercli" }
+    if base == "qwen" || base == "qwen-code" || base == "qwen code" { return "qwen" }
+    if base == "letta" || base == "letta-code" || base == "letta code" { return "letta" }
+    if base == "maki" { return "maki" }
+    if base == "muse" || base == "muse-code" || base == "muse-cli" { return "muse" }
+    // is_muse_versioned_binary (detect/mod.rs:237-241): muse-bin-<digit>...
+    if base.starts_with("muse-bin-") && base.len() > 9 {
+        let d = base.byte(9)
+        if d >= 48 && d <= 57 { return "muse" }
+    }
+    ""
+}
+
+// S6 audit: one agent row from the EFFECTIVE layout — herdr's
+// rows_for_agent result (config/sidebar.rs:432-438): the rows_by_agent
+// override when the agent's canonical label has one, else the shared
+// rows (herdr's default when [ui.sidebar.agents] is absent — see
+// client.config.ui_sidebar_agent_rows). The caller resolves it.
+//
+// client.patch (Lucas's LIVE herdr — where it diverges from upstream it
+// WINS) renders the compact product row when the layout is exactly
+// herdr's default two-row pattern (agent_sidebar.rs render_product_row +
+// the compact detection in the @@ -310,11 +332 hunk): " <product icon>
+// <title> <pad> <status>" with the client.patch title chain and the
+// "input" status override; state_labels do NOT apply on that path.
+// Any other layout renders herdr's token rows: ui/sidebar/tokens.rs
+// resolution (missing values elide, empty rows drop — tokens.rs:75-116),
+// agent_sidebar.rs render_agent_row geometry (indent 1 on the first
+// RENDERED row, 3 after; a single space after state_icon and " · "
+// between other adjacent values — tokens.rs:180-187) and the all-empty
+// fallback single state-icon row (render_agent_row rows.is_empty()).
+//
+// The machine token elides in this context: herdr's agent panel builds
+// rows with machine=None (agent_sidebar.rs:70, reached from sidebar.rs
+// render_agent_panel); the machine identity rides the group header.
+fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.WorkspaceRef>, tabs: Vec<client.endpoint.SnapshotTab>, a: client.endpoint.SnapshotAgent, want: str, indicators: str, layout: Vec<Vec<str>>) -> Option<client.sidebar.SidebarRow> {
     let pidx = pane_index_of(panes, want)
     if pidx < 0 { return Option.None }
     let wlabel = workspace_label_for(workspaces, a.workspace_id)
     let label = agent_label_chain(a)
-    let title = if label.trim().len() > 0 { label.clone() } else { client.sidebar.resolve_title(panes[pidx.to_u64()].agent, panes[pidx.to_u64()].agent_title, panes[pidx.to_u64()].label, panes[pidx.to_u64()].title, wlabel) }
+    let dot = status_icon(a.agent_status, indicators)
+    // herdr agent_sidebar.rs:274-280: the tab label shows when the
+    // agent's workspace carries multiple tabs OR the tab has a custom
+    // label (tab_count > 1 || tab.custom_label); else it elides.
+    let tab_count: u64 = 0
+    for t in tabs { if t.workspace_id == a.workspace_id { tab_count = tab_count + 1 } }
     let tab_label = ""
-    for t in tabs { if t.tab_id == a.tab_id && t.custom_label { tab_label = t.label.clone() } }
+    for t in tabs {
+        if t.tab_id == a.tab_id && (tab_count > 1 || t.custom_label) { tab_label = t.label.clone() }
+    }
+    // herdr agent_sidebar.rs:302-306 pane token: the agent title when
+    // present, else the pane label (client.patch keeps this chain).
+    let pane_title = if a.has_title { a.title.clone() } else { panes[pidx.to_u64()].label.clone() }
+    // client.patch compact detection (agent_sidebar.rs @@ -310 hunk).
+    let compact = false
+    if layout.len() == 2 {
+        let r0 = layout[0]
+        let r1 = layout[1]
+        if r0.len() == 4 && r1.len() == 1 {
+            if r0[0] == "state_icon" && r0[1] == "machine" && r0[2] == "workspace" && r0[3] == "tab" && r1[0] == "agent" {
+                compact = true
+            }
+        }
+    }
+    if compact {
+        // client.patch render_product_row content: product icon (the
+        // raven needs pi + huginn display + the agent_profile TOKEN —
+        // client.patch product_icon reads tokens.get("agent_profile")),
+        // the title chain [agent title, session name, pane label,
+        // terminal title (the "π - " prefix stripped for Pi), tab label,
+        // workspace label] and the status label ("input" for
+        // blocked + needs_input token "true", else status_text).
+        // rendered_rows stays empty so sidebar_frame renders the fixed
+        // compact line (agent_row_line).
+        let agent_raw = if a.has_agent { a.agent.clone() } else { "" }
+        let display_raw = if a.has_display_agent { a.display_agent.clone() } else { "" }
+        let profile = lookup_agent_token(a.tokens, "agent_profile")
+        let session_title = if a.has_title { a.title.clone() } else { "" }
+        let session_name = if a.has_name { a.name.clone() } else { "" }
+        let needs_input = lookup_agent_token(a.tokens, "needs_input") == "true"
+        let title = client.sidebar.resolve_title(agent_raw, session_title, session_name, panes[pidx.to_u64()].label.clone(), a.terminal_title_stripped.clone(), tab_label.clone(), wlabel)
+        let row_icon = client.sidebar.product_icon(agent_raw, display_raw, profile)
+        let status = client.sidebar.status_label(a.agent_status, needs_input, false)
+        return Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: row_icon, title, status_label: status, focused: a.focused, rendered_rows: Vec.new() })
+    }
+    // Token rows (the upstream path — every non-default layout).
     let rendered: Vec<str> = Vec.new()
     for ri in 0..layout.len() {
         let line = ""
         let has = false
+        let prev = ""
         for ti in 0..layout[ri].len() {
             let token = layout[ri][ti]
-            let value = if token == "state_icon" { status_icon(a.agent_status, indicators) } else if token == "state_text" { agent_state_text(a) } else if token == "machine" { machine.clone() } else if token == "workspace" { wlabel.clone() } else if token == "tab" { tab_label.clone() } else if token == "pane" { a.title.clone() } else if token == "agent" { label.clone() } else if token == "terminal_title" { a.terminal_title.clone() } else if token == "terminal_title_stripped" { a.terminal_title_stripped.clone() } else { lookup_agent_token(a.tokens, token) }
-            if value.is_empty() { continue }
-            if has { line.push(" · ") }
+            let value = if token == "state_icon" { dot.clone() } else if token == "state_text" { agent_state_text(a) } else if token == "machine" { "" } else if token == "workspace" { wlabel.clone() } else if token == "tab" { tab_label.clone() } else if token == "pane" { pane_title.clone() } else if token == "agent" { label.clone() } else if token == "terminal_title" { a.terminal_title.clone() } else if token == "terminal_title_stripped" { a.terminal_title_stripped.clone() } else { lookup_agent_token(a.tokens, token) }
+            if value.len() == 0 { continue }
+            if has {
+                // herdr tokens.rs:180-187 separator(): a single space
+                // after state_icon, " · " between other adjacent values.
+                if prev == "state_icon" { line.push(" ") } else { line.push(" · ") }
+            }
             line.push(value)
             has = true
+            prev = token.clone()
         }
-        if has { rendered.push("   ${line}") }
+        if has {
+            // herdr render_agent_row: indent 1 on the first RENDERED
+            // row, 3 after (the index runs over resolved rows, not the
+            // configured layout).
+            let indent = if rendered.len() == 0 { " " } else { "   " }
+            let full = "${indent}${line}"
+            rendered.push(full)
+        }
     }
-    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: status_icon(a.agent_status, indicators), title, status_label: agent_state_text(a), focused: a.focused, rendered_rows: rendered })
+    if rendered.len() == 0 {
+        // herdr render_agent_row fallback: an all-elided layout renders
+        // one state-icon row (indent 1).
+        let full = " ${dot}"
+        rendered.push(full)
+    }
+    let title = if label.trim().len() > 0 { label.clone() } else { client.sidebar.resolve_title(panes[pidx.to_u64()].agent, panes[pidx.to_u64()].agent_title, "", panes[pidx.to_u64()].label, panes[pidx.to_u64()].title, "", wlabel) }
+    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: dot, title, status_label: agent_state_text(a), focused: a.focused, rendered_rows: rendered })
 }
+
+// S6: the canonical-label table lives in config.blood (rows_by_agent key
+// validation); this module owns the raw-agent-string mapping above.
 
 fn lookup_agent_token(tokens: Vec<(str, str)>, name: str) -> str {
     let key = if name.starts_with("$$") { name[1..].clone() } else { name.clone() }
@@ -238,12 +383,28 @@ pub fn build_sidebar_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<clie
     }
     let ordered = ordered_agent_ids(snap.agents.clone(), snap.agent_order.clone(), snap.agent_view_label, sort)
     // Herdr's agent panel is one flat list; ordering is global, not scoped to workspaces.
+    // S6: the shared layout (herdr's default when [ui.sidebar.agents] is
+    // absent) and the per-agent rows_by_agent overrides are read once.
+    let shared_rows = client.config.ui_sidebar_agent_rows(cfg)
+    let overrides = client.config.ui_sidebar_agent_rows_by_agent(cfg)
     let rows: Vec<client.sidebar.SidebarRow> = Vec.new()
     for want in ordered {
         let found: Option<client.endpoint.SnapshotAgent> = Option.None
         for a in snap.agents { if a.pane_id == want { found = Option.Some(a.clone()) } }
         let a = match found { .Some(x) => x, .None => { continue } }
-        let row_opt = agent_row_for(panes, workspaces, snap.tabs, a, want, indicators, machine, client.config.ui_sidebar_agent_rows(cfg))
+        // herdr rows_for_agent (config/sidebar.rs:432-438): the override
+        // for the agent's canonical label, else the shared rows.
+        let canonical = if a.has_agent { canonical_agent_label(a.agent) } else { "" }
+        let layout = shared_rows.clone()
+        if canonical.len() > 0 {
+            for pair in overrides {
+                if pair.0 == canonical {
+                    layout = pair.1.clone()
+                    break
+                }
+            }
+        }
+        let row_opt = agent_row_for(panes, workspaces, snap.tabs, a, want, indicators, layout)
         match row_opt { .Some(r) => rows.push(r), .None => { } }
     }
     let group: client.sidebar.SidebarGroup = client.sidebar.SidebarGroup { machine: machine.clone(), workspace_id: "__agents__", workspace_label: "agents", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 }
@@ -512,9 +673,14 @@ test "build_sidebar_groups lists agents in one flat globally ordered list" {
     assert groups[0].rows.len() == 2
     assert groups[0].rows[0].pane_id == "w9:p42"
     assert groups[0].rows[0].pane_index == 2 // flat index into panes
-    assert groups[0].rows[0].icon == "●" // working -> dots
+    // S6: the default layout is client.patch's compact product row — the
+    // icon is the PRODUCT glyph (pi -> π; the raven needs the
+    // agent_profile token, absent here), not the status dot.
+    assert groups[0].rows[0].icon == "π"
     assert groups[0].rows[0].status_label == "working"
-    assert groups[0].rows[0].title == "huginn"
+    // S6: the client.patch title chain — the agent title ("Remove Nook")
+    // wins over the display-agent label chain.
+    assert groups[0].rows[0].title == "Remove Nook"
     assert groups[0].rows[1].pane_id == "w9:p1Q"
     assert groups[0].rows[1].pane_index == 1
     assert groups[0].rows[1].focused
@@ -551,9 +717,9 @@ test "build_sidebar_groups lists agents in one flat globally ordered list" {
     let g2 = build_sidebar_groups(panes, wss, "mac", snap2, "priority", "symbols", empty_config())
     assert g2.len() == 1
     assert g2[0].rows[0].pane_id == "w9:p42" // global working(2) > idle(1)
-    assert g2[0].rows[0].icon == "◐" // symbols indicator
+    assert g2[0].rows[0].icon == "π" // product glyph (compact row)
     assert g2[0].rows[1].pane_id == "w9:p1Q"
-    assert g2[0].rows[1].icon == "○"
+    assert g2[0].rows[1].icon == "π"
     // Degraded endpoint: no agents -> the P3a all-panes fallback.
     let snap3 = client.endpoint.Snapshot {
         boot_id: "",
@@ -644,7 +810,7 @@ test "build_sidebar_groups keeps every snapshot workspace (AUDIT item 3 / herdr 
     assert groups[0].workspace_id == "__agents__"
     assert groups[0].rows.len() == 1
     assert groups[0].rows[0].pane_id == "w9:p1Q"
-    assert groups[0].rows[0].icon == "○"
+    assert groups[0].rows[0].icon == "π" // S6: compact product row (pi)
     // workspace token metadata remains available to the workspace section via snapshot.
     assert sws.len() == 2
 }
@@ -668,4 +834,336 @@ test "agent_cycle wraps from the focused agent (herdr actions.rs:902-925)" {
     // agent_at: in range / out of range.
     assert agent_at(agents.clone(), Vec.new(), "", "spaces", 1) == "w9:p2"
     assert agent_at(agents.clone(), Vec.new(), "", "spaces", 9) == ""
+}
+
+// --- S6 fixture tests: agent-row token parity ------------------------------
+//
+// Citations: herdr-src config/sidebar.rs (AgentsSidebarConfig defaults
+// 440-455, rows_by_agent 404-438, validate_sidebar_rows 24-39, token
+// parsing 236-252), ui/sidebar/tokens.rs (resolution 67-116,
+// separator 180-187), client/shell/agent_sidebar.rs (tab rule 274-280,
+// pane token 302-306, machine=None 70, render_agent_row indent/fallback
+// 322-370), client.patch (compact product row + title/status chains).
+
+fn mk_snap(move agents: Vec<client.endpoint.SnapshotAgent>, move tabs: Vec<client.endpoint.SnapshotTab>) -> client.endpoint.Snapshot {
+    client.endpoint.Snapshot {
+        boot_id: "b",
+        focused_workspace_id: "",
+        focused_tab_id: "",
+        focused_pane_id: "",
+        workspaces: Vec.new(),
+        tabs,
+        commands: Vec.new(),
+        agents,
+        agent_order: Vec.new(),
+        agent_view_label: "",
+        update_available: false,
+        update_version: "",
+        update_install_command: "",
+        latest_release_notes_available: false,
+        integration_updates_available: false,
+        worktree_directory: "",
+        config_diagnostic: "",
+        has_release_notes: false,
+        release_notes_version: "",
+        release_notes_body: "",
+        release_notes_preview: false,
+        has_announcement: false,
+        announcement_version: "",
+        announcement_id: "",
+        announcement_title: "",
+        announcement_body: "",
+        announcement_preview: false
+    }
+}
+
+priv fn cfg_of(src: str) -> client.config.ParsedConfig {
+    match client.config.parse(src) {
+        .Ok(c) => c,
+        // A parse failure yields the empty config; the section-default
+        // assertions below fail loudly in that case.
+        .Err(_) => empty_config()
+    }
+}
+
+fn mk_tab(move tab_id: str, move ws: str, number: i64, move label: str, custom: bool) -> client.endpoint.SnapshotTab {
+    client.endpoint.SnapshotTab { tab_id, workspace_id: ws, number, label, custom_label: custom, zoomed: false, focused: false, agent_status: "unknown" }
+}
+
+test "canonical_agent_label follows herdr's lookup table" {
+    // detect/mod.rs:198-241 — aliases canonicalize; path-qualified names
+    // use the basename (path_basename 889-893).
+    assert canonical_agent_label("pi") == "pi"
+    assert canonical_agent_label("claude") == "claude"
+    assert canonical_agent_label("claude-code") == "claude"
+    assert canonical_agent_label("/usr/local/bin/claude-code") == "claude"
+    assert canonical_agent_label("cursor-agent") == "cursor"
+    assert canonical_agent_label("ghcs") == "copilot"
+    assert canonical_agent_label(".cline") == "cline"
+    assert canonical_agent_label("kiro-cli") == "kiro"
+    assert canonical_agent_label("muse-bin-1.2.3") == "muse"
+    // muse-binary: no digit right after the prefix (is_muse_versioned
+    // _binary 237-241) and no alias matches.
+    assert canonical_agent_label("muse-binary") == ""
+    assert canonical_agent_label("mystery") == ""
+    assert canonical_agent_label("") == ""
+}
+
+test "default layout renders the client.patch compact product row" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane label"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    let layout = client.config.ui_sidebar_agent_rows_default()
+    // blocked + needs_input token "true" + agent_profile "huginn": the
+    // raven icon, the agent title, and the "input" status override.
+    let a = mk_agent("w9:p1", "blocked", 2, "w9")
+    a.display_agent = "huginn"
+    a.has_display_agent = true
+    a.has_title = true
+    a.title = "stuck task"
+    let tokens: Vec<(str, str)> = Vec.new()
+    tokens.push(("needs_input", "true"))
+    tokens.push(("agent_profile", "huginn"))
+    a.tokens = tokens
+    let row1_opt = agent_row_for(panes, wss, tabs, a, "w9:p1", "dots", layout)
+    match row1_opt {
+        .Some(row) => {
+            // rendered_rows empty -> the fixed compact line renders.
+            assert row.rendered_rows.len() == 0
+            let raven = client.sidebar.product_icon("pi", "huginn", "huginn")
+            assert row.icon == raven
+            assert row.icon.len() == 3
+            assert row.title == "stuck task"
+            assert row.status_label == "input"
+        }
+        .None => assert false
+    }
+    // blocked WITHOUT the needs_input token -> "blocked"; display_agent
+    // alone keeps π (the raven needs the agent_profile token); the title
+    // chain falls through to the pane label.
+    let a2 = mk_agent("w9:p1", "blocked", 2, "w9")
+    a2.display_agent = "huginn"
+    a2.has_display_agent = true
+    let row2_opt = agent_row_for(panes, wss, tabs, a2, "w9:p1", "dots", layout)
+    match row2_opt {
+        .Some(row) => {
+            assert row.icon == "π"
+            assert row.status_label == "blocked"
+            assert row.title == "pane label"
+        }
+        .None => assert false
+    }
+    // A non-default layout is NOT compact: the same agent renders token
+    // rows (here: the state-icon row with the dots indicator).
+    let layout2: Vec<Vec<str>> = Vec.new()
+    let r0: Vec<str> = Vec.new()
+    r0.push("state_icon")
+    layout2.push(r0)
+    let row3_opt = agent_row_for(panes, wss, tabs, a2, "w9:p1", "dots", layout2)
+    match row3_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " ●"
+        }
+        .None => assert false
+    }
+}
+
+test "rows_by_agent overrides apply by canonical agent label" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane one"))
+    panes.push(mk_pane("w9:p2", "w9", "pane two"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let src = "[ui.sidebar.agents]\nrows = [[\"workspace\"]]\n\n[ui.sidebar.agents.rows_by_agent]\nclaude = [[\"terminal_title_stripped\"]]\n"
+    let cfg = cfg_of(src)
+    let a1 = mk_agent("w9:p1", "working", 1, "w9")
+    a1.agent = "claude-code"
+    a1.terminal_title_stripped = "claude - session"
+    let a2 = mk_agent("w9:p2", "idle", 2, "w9") // agent "pi" (mk_agent)
+    let snap = mk_snap(vec_agents(a1, a2), Vec.new())
+    let groups = build_sidebar_groups(panes, wss, "mac", snap, "spaces", "dots", cfg)
+    assert groups.len() == 1
+    assert groups[0].rows.len() == 2
+    // claude-code canonicalizes to "claude" -> the override layout; the
+    // single rendered row carries indent 1 (herdr render_agent_row).
+    assert groups[0].rows[0].pane_id == "w9:p1"
+    assert groups[0].rows[0].rendered_rows.len() == 1
+    assert groups[0].rows[0].rendered_rows[0] == " claude - session"
+    // pi has no override -> the shared rows ("workspace" token).
+    assert groups[0].rows[1].pane_id == "w9:p2"
+    assert groups[0].rows[1].rendered_rows.len() == 1
+    assert groups[0].rows[1].rendered_rows[0] == " [2] personal"
+    // An unrecognized agent falls back to the shared rows too (herdr
+    // rows_for_agent: None -> &self.rows).
+    let a3 = mk_agent("w9:p1", "idle", 3, "w9")
+    a3.agent = "mystery"
+    let v3: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    v3.push(a3)
+    let snap2 = mk_snap(v3, Vec.new())
+    let g2 = build_sidebar_groups(panes, wss, "mac", snap2, "spaces", "dots", cfg)
+    assert g2[0].rows[0].rendered_rows.len() == 1
+    assert g2[0].rows[0].rendered_rows[0] == " [2] personal"
+}
+
+fn vec_agents(move a1: client.endpoint.SnapshotAgent, move a2: client.endpoint.SnapshotAgent) -> Vec<client.endpoint.SnapshotAgent> {
+    let v: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    v.push(a1)
+    v.push(a2)
+    v
+}
+
+test "token rows elide missing values with herdr separators and indents" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane label"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    let a = mk_agent("w9:p1", "working", 3, "w9")
+    a.display_agent = "huginn"
+    a.has_display_agent = true
+    a.has_title = true
+    a.title = "task"
+    a.terminal_title_stripped = "π - some session"
+    let layout: Vec<Vec<str>> = Vec.new()
+    let r0: Vec<str> = Vec.new()
+    r0.push("state_icon")
+    r0.push("machine")
+    r0.push("workspace")
+    r0.push("tab")
+    layout.push(r0)
+    let r1: Vec<str> = Vec.new()
+    r1.push("agent")
+    r1.push("terminal_title_stripped")
+    r1.push("$$missing") // $missing — absent from the token map
+    layout.push(r1)
+    let row_opt = agent_row_for(panes, wss, tabs, a, "w9:p1", "dots", layout)
+    match row_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 2
+            // machine elides (agent-panel context: herdr passes None),
+            // the single default tab elides, and a single space follows
+            // state_icon (tokens.rs:180-187); indent 1 on row 1.
+            assert row.rendered_rows[0] == " ● [2] personal"
+            // indent 3 on later rows; " · " between other adjacent
+            // values; the terminal title is NOT prefix-stripped here (the
+            // strip belongs to the title chain); $missing elides.
+            assert row.rendered_rows[1] == "   huginn · π - some session"
+        }
+        .None => assert false
+    }
+}
+
+test "tab token follows the tab_count/custom_label rule" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane label"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let a = mk_agent("w9:p1", "idle", 1, "w9") // tab_id "w9:t1"
+    let layout: Vec<Vec<str>> = Vec.new()
+    let r0: Vec<str> = Vec.new()
+    r0.push("tab")
+    layout.push(r0)
+    // Single default tab -> elides -> the single state-icon fallback.
+    let t1: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    t1.push(mk_tab("w9:t1", "w9", 1, "first", false))
+    let row1_opt = agent_row_for(panes, wss, t1, a.clone(), "w9:p1", "dots", layout.clone())
+    match row1_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " ○"
+        }
+        .None => assert false
+    }
+    // Two tabs in the workspace -> the agent's tab label shows even
+    // without custom_label (herdr tab_count > 1).
+    let t2 = t1.clone()
+    t2.push(mk_tab("w9:t2", "w9", 2, "second", false))
+    let row2_opt = agent_row_for(panes, wss, t2, a.clone(), "w9:p1", "dots", layout.clone())
+    match row2_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " first" // single rendered row -> indent 1
+        }
+        .None => assert false
+    }
+    // A single CUSTOM tab shows its label.
+    let t3: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    t3.push(mk_tab("w9:t1", "w9", 1, "renamed", true))
+    let row3_opt = agent_row_for(panes, wss, t3, a, "w9:p1", "dots", layout)
+    match row3_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " renamed"
+        }
+        .None => assert false
+    }
+}
+
+test "pane token falls back to the pane label" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane label"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    let layout: Vec<Vec<str>> = Vec.new()
+    let r0: Vec<str> = Vec.new()
+    r0.push("pane")
+    layout.push(r0)
+    // No agent title -> the pane label (herdr agent_sidebar.rs:302-306).
+    let a = mk_agent("w9:p1", "idle", 1, "w9")
+    let row1_opt = agent_row_for(panes, wss, tabs, a.clone(), "w9:p1", "dots", layout.clone())
+    match row1_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " pane label" // single row -> indent 1
+        }
+        .None => assert false
+    }
+    // The agent title wins when present.
+    a.has_title = true
+    a.title = "task title"
+    let row2_opt = agent_row_for(panes, wss, tabs, a, "w9:p1", "dots", layout)
+    match row2_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " task title"
+        }
+        .None => assert false
+    }
+}
+
+test "empty or fully-elided layouts render the single state-icon row" {
+    let panes: Vec<client.api.PaneRef> = Vec.new()
+    panes.push(mk_pane("w9:p1", "w9", "pane label"))
+    let wss: Vec<client.api.WorkspaceRef> = Vec.new()
+    wss.push(mk_ws("w9", "[2] personal"))
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    let a = mk_agent("w9:p1", "working", 1, "w9")
+    // Explicit rows = [] (a valid empty layout, NOT the default) and an
+    // all-elided layout both fall back to herdr's single state-icon row
+    // at indent 1 (render_agent_row rows.is_empty()).
+    let empty_layout: Vec<Vec<str>> = Vec.new()
+    let row1_opt = agent_row_for(panes, wss, tabs, a.clone(), "w9:p1", "dots", empty_layout)
+    match row1_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " ●"
+        }
+        .None => assert false
+    }
+    let machine_only: Vec<Vec<str>> = Vec.new()
+    let r0: Vec<str> = Vec.new()
+    r0.push("machine") // elides in the agent-panel context
+    machine_only.push(r0)
+    let row2_opt = agent_row_for(panes, wss, tabs, a.clone(), "w9:p1", "symbols", machine_only)
+    match row2_opt {
+        .Some(row) => {
+            assert row.rendered_rows.len() == 1
+            assert row.rendered_rows[0] == " ◐"
+        }
+        .None => assert false
+    }
 }

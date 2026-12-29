@@ -1,0 +1,14 @@
+# S6 B2: rows_by_agent override for the live pi agents.
+onboarding = false
+[terminal]
+default_shell = "zsh"
+[theme]
+name = "catppuccin"
+[ui]
+sidebar_min_width = 26
+sidebar_max_width = 100
+sidebar_width = 90
+[ui.sidebar.agents]
+rows = [["workspace"]]
+[ui.sidebar.agents.rows_by_agent]
+pi = [["terminal_title_stripped"], ["agent", "$title-suffix"]]

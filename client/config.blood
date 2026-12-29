@@ -1134,8 +1134,200 @@ pub fn ui_sidebar_space_rows(cfg: ParsedConfig) -> Vec<Vec<str>> {
     get_str_matrix(cfg, "ui.sidebar.spaces.rows")
 }
 
+// --- S6: [ui.sidebar.agents] (herdr src/config/sidebar.rs) ----------------
+//
+// herdr's AgentsSidebarConfig defaults (sidebar.rs:440-455) are what Lucas's
+// live config renders — it carries NO [ui.sidebar.agents] section, so herdr
+// uses these rows for every agent (and client.patch's compact product-row
+// fast path fires for exactly this layout; agentpanel.blood owns that path).
+pub fn ui_sidebar_agent_rows_default() -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = Vec.new()
+    let r0: Vec<str> = Vec.new()
+    r0.push("state_icon")
+    r0.push("machine")
+    r0.push("workspace")
+    r0.push("tab")
+    rows.push(r0)
+    let r1: Vec<str> = Vec.new()
+    r1.push("agent")
+    rows.push(r1)
+    rows
+}
+
+// The 24 canonical agent labels (herdr detect/mod.rs agent_label:124-149 —
+// the rows_by_agent keys must be canonical: parse_canonical_agent_label
+// requires agent_label(agent) == key, detect/mod.rs:193-196, so aliases
+// like "claude-code" are NOT valid keys).
+pub fn canonical_agent_labels() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("pi")
+    v.push("claude")
+    v.push("codex")
+    v.push("gemini")
+    v.push("cursor")
+    v.push("devin")
+    v.push("agy")
+    v.push("cline")
+    v.push("omp")
+    v.push("mastracode")
+    v.push("opencode")
+    v.push("copilot")
+    v.push("kimi")
+    v.push("kiro")
+    v.push("droid")
+    v.push("amp")
+    v.push("grok")
+    v.push("hermes")
+    v.push("kilo")
+    v.push("qodercli")
+    v.push("qwen")
+    v.push("letta")
+    v.push("maki")
+    v.push("muse")
+    v
+}
+
+priv fn is_canonical_agent_label(id: str) -> bool {
+    for l in canonical_agent_labels() {
+        if l == id { return true }
+    }
+    false
+}
+
+// herdr parse_sidebar_token (sidebar.rs:236-252): a built-in name, or "$$"
+// + 1-32 chars of [A-Za-z0-9_-] ($$ is Blood's escape for a literal $).
+priv fn valid_agent_sidebar_token(tok: str) -> bool {
+    if tok == "state_icon" { return true }
+    if tok == "state_text" { return true }
+    if tok == "machine" { return true }
+    if tok == "workspace" { return true }
+    if tok == "tab" { return true }
+    if tok == "pane" { return true }
+    if tok == "agent" { return true }
+    if tok == "terminal_title" { return true }
+    if tok == "terminal_title_stripped" { return true }
+    if !tok.starts_with("$$") { return false }
+    let name = tok[1..]
+    if name.len() == 0 { return false }
+    if name.len() > 32 { return false }
+    for c in name.chars() {
+        let ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45
+        if !ok { return false }
+    }
+    true
+}
+
+// herdr validate_sidebar_rows (sidebar.rs:24-39): at most 16 rows, at most
+// 16 tokens per row. Token shapes are validated too — herdr rejects the
+// whole config on an invalid token (serde error), and venule's fallback for
+// a rejected config is the section defaults (io.rs default-fallback
+// diagnostic), so any invalid [ui.sidebar.agents] content flips the whole
+// section to defaults (all-or-nothing, mirroring herdr).
+priv fn valid_agent_sidebar_layout(rows: Vec<Vec<str>>) -> bool {
+    if rows.len() > 16 { return false }
+    for ri in 0..rows.len() {
+        if rows[ri].len() > 16 { return false }
+        for ti in 0..rows[ri].len() {
+            if !valid_agent_sidebar_token(rows[ri][ti]) { return false }
+        }
+    }
+    true
+}
+
+// True when any [ui.sidebar.agents] entry is present but invalid: a
+// non-matrix/flat-rows value, an over-limit or malformed layout, or a
+// rows_by_agent entry with an unknown key or invalid layout. herdr's serde
+// rejects the entire config in these cases (sidebar.rs:14-39,404-425).
+priv fn sidebar_agents_invalid(cfg: ParsedConfig) -> bool {
+    let prefix = "ui.sidebar.agents.rows_by_agent."
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == "ui.sidebar.agents.rows" {
+            match entry.value {
+                // rows = [[...], ...] — the honored matrix form.
+                .StrMatrix(m) => {
+                    if !valid_agent_sidebar_layout(m) { return true }
+                }
+                // rows = [] parses as an EMPTY StrList — a valid explicit
+                // empty layout (herdr: vec![]); handled by the caller, not
+                // invalid. Any non-empty flat array is a type error for
+                // herdr's Vec<Vec<T>> ("invalid type: string").
+                .StrList(l) => {
+                    if l.len() > 0 { return true }
+                }
+                _ => { return true }
+            }
+        }
+        if entry.path.starts_with(prefix) && entry.path.len() > prefix.len() {
+            let id = entry.path[prefix.len()..]
+            if !is_canonical_agent_label(id) { return true }
+            match entry.value {
+                .StrMatrix(m) => {
+                    if !valid_agent_sidebar_layout(m) { return true }
+                }
+                _ => { return true }
+            }
+        }
+    }
+    false
+}
+
+// The shared agent-row layout (herdr AgentsSidebarConfig.rows): the
+// configured matrix when present and valid, herdr's default otherwise.
+// An explicit `rows = []` is a VALID empty layout (herdr renders the
+// single-state-icon fallback row — agent_sidebar.rs render_agent_row);
+// venule signals it as an empty Vec, which agentpanel renders via that
+// fallback. A missing/invalid section yields ui_sidebar_agent_rows_default.
 pub fn ui_sidebar_agent_rows(cfg: ParsedConfig) -> Vec<Vec<str>> {
-    get_str_matrix(cfg, "ui.sidebar.agents.rows")
+    if sidebar_agents_invalid(cfg) { return ui_sidebar_agent_rows_default() }
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path == "ui.sidebar.agents.rows" {
+            match entry.value {
+                .StrList(l) => {
+                    if l.len() == 0 { return Vec.new() }
+                }
+                _ => ()
+            }
+        }
+    }
+    let rows = get_str_matrix(cfg, "ui.sidebar.agents.rows")
+    if rows.len() == 0 { return ui_sidebar_agent_rows_default() }
+    rows
+}
+
+// Per-agent layout overrides (herdr rows_by_agent — sidebar.rs:404-425,
+// lookup rows_for_agent at 432-438). The table form
+// [ui.sidebar.agents.rows_by_agent] + `pi = [[...]]` reaches this parser as
+// dot-joined paths "ui.sidebar.agents.rows_by_agent.<id>" with a matrix
+// value. Keys are canonical agent labels (see canonical_agent_labels).
+// Invalid content anywhere in the section -> empty map (herdr rejects the
+// config; ui_sidebar_agent_rows falls back in lockstep).
+pub fn ui_sidebar_agent_rows_by_agent(cfg: ParsedConfig) -> Vec<(str, Vec<Vec<str>>)> {
+    if sidebar_agents_invalid(cfg) { return Vec.new() }
+    let prefix = "ui.sidebar.agents.rows_by_agent."
+    let out: Vec<(str, Vec<Vec<str>>)> = Vec.new()
+    for e in 0..cfg.entries.len() {
+        let entry = cfg.entries[e]
+        if entry.path.starts_with(prefix) && entry.path.len() > prefix.len() {
+            let id = entry.path[prefix.len()..]
+            match entry.value {
+                .StrMatrix(m) => { out.push((id.clone(), m.clone())) }
+                _ => ()
+            }
+        }
+    }
+    out
+}
+
+// ui.sidebar.agents.row_gap (herdr sidebar.rs:429 — default 0; herdr types
+// it u16, a negative value is a serde error there, venule clamps to 0).
+// Consumption belongs to the sidebar list assembly (the gap herdr's
+// render_agent_list inserts between agent rows); the accessor exists so
+// that region can wire it without re-touching config parsing.
+pub fn ui_sidebar_agent_row_gap(cfg: ParsedConfig) -> u64 {
+    let v = get_int(cfg, "ui.sidebar.agents.row_gap", 0)
+    if v > 0 { v.to_u64() } else { 0u64 }
 }
 
 // Sidebar geometry from herdr UiConfig (model.rs defaults 26/18/36).
@@ -1605,3 +1797,157 @@ test "P10 UG14 config reads: the experimental IME switches default off" {
         }
     }
 }
+
+// --- S6: [ui.sidebar.agents] reads (herdr config/sidebar.rs) ---------------
+//
+// Lucas's live config carries NO [ui.sidebar.agents] section, so herdr's
+// AgentsSidebarConfig defaults (sidebar.rs:440-455) are what the live herdr
+// renders — venule must apply the same defaults, plus rows_by_agent
+// overrides (404-438) and row_gap (429).
+
+test "ui.sidebar.agents defaults to herdr's AgentsSidebarConfig" {
+    provide { std.sys.SystemStdio } {
+        let empty = ParsedConfig { entries: Vec.new(), commands: Vec.new() }
+        let d = ui_sidebar_agent_rows_default()
+        assert d.len() == 2
+        assert d[0].len() == 4
+        assert d[0][0] == "state_icon"
+        assert d[0][1] == "machine"
+        assert d[0][2] == "workspace"
+        assert d[0][3] == "tab"
+        assert d[1].len() == 1
+        assert d[1][0] == "agent"
+        // Missing section (Lucas's live config): the defaults apply.
+        let rows = ui_sidebar_agent_rows(empty)
+        assert rows.len() == 2
+        assert rows[0][0] == "state_icon"
+        assert rows[1][0] == "agent"
+        assert ui_sidebar_agent_rows_by_agent(empty).len() == 0
+        assert ui_sidebar_agent_row_gap(empty) == 0
+        assert canonical_agent_labels().len() == 24
+        // The section present with ONLY row_gap: rows stay default
+        // (herdr's serde default on the missing field).
+        match parse("[ui.sidebar.agents]\nrow_gap = 1\n") {
+            .Ok(c) => {
+                let rows2 = ui_sidebar_agent_rows(c)
+                assert rows2.len() == 2
+                assert rows2[0][3] == "tab"
+                assert ui_sidebar_agent_row_gap(c) == 1
+            }
+            .Err(_) => assert false
+        }
+        // A negative row_gap clamps to 0 (herdr types it u16).
+        match parse("[ui.sidebar.agents]\nrow_gap = -1\n") {
+            .Ok(c) => {
+                assert ui_sidebar_agent_row_gap(c) == 0
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+test "ui.sidebar.agents parses rows, overrides and row_gap" {
+    provide { std.sys.SystemStdio } {
+        // ($$ is Blood's escape; the TOML text carries single-$ tokens.)
+        let src = "[ui.sidebar.agents]\nrows = [[\"state_text\", \"agent\", \"$$model\"], [\"terminal_title\"]]\nrow_gap = 2\n\n[ui.sidebar.agents.rows_by_agent]\nclaude = [[\"terminal_title_stripped\"], [\"agent\", \"$$model\"]]\n"
+        match parse(src) {
+            .Ok(c) => {
+                let rows = ui_sidebar_agent_rows(c)
+                assert rows.len() == 2
+                assert rows[0].len() == 3
+                assert rows[0][0] == "state_text"
+                assert rows[0][2] == "$$model"
+                assert rows[1][0] == "terminal_title"
+                assert ui_sidebar_agent_row_gap(c) == 2
+                let rba = ui_sidebar_agent_rows_by_agent(c)
+                assert rba.len() == 1
+                assert rba[0].0 == "claude"
+                assert rba[0].1.len() == 2
+                assert rba[0].1[0][0] == "terminal_title_stripped"
+                assert rba[0].1[1][1] == "$$model"
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+test "ui.sidebar.agents invalid content falls back to herdr defaults" {
+    provide { std.sys.SystemStdio } {
+        // 17 rows (herdr's limit is 16 — sidebar.rs:24-39).
+        let big = "[ui.sidebar.agents]\nrows = ["
+        let parts = ""
+        for i in 0..17 {
+            if i > 0 { parts.push(",") }
+            parts.push("[\"workspace\"]")
+        }
+        big.push(parts)
+        big.push("]\n")
+        match parse(big) {
+            .Ok(c) => {
+                let rows = ui_sidebar_agent_rows(c)
+                assert rows.len() == 2
+                assert rows[0][0] == "state_icon"
+            }
+            .Err(_) => assert false
+        }
+        // 17 tokens in one row.
+        let wide = "[ui.sidebar.agents]\nrows = [["
+        let toks = ""
+        for i in 0..17 {
+            if i > 0 { toks.push(",") }
+            toks.push("\"workspace\"")
+        }
+        wide.push(toks)
+        wide.push("]]\n")
+        match parse(wide) {
+            .Ok(c) => {
+                assert ui_sidebar_agent_rows(c)[0][0] == "state_icon"
+            }
+            .Err(_) => assert false
+        }
+        // Unknown token without the $ prefix; a bare $; a 33-char name.
+        for bad in ["[[\"bogus\"]]", "[[\"$$\"], ]", "[[\"$$toolongtoolongtoolongtoolongtoolongtoolong\"]]" ] {
+            let src = "[ui.sidebar.agents]\nrows = ${bad}\n"
+            match parse(src) {
+                .Ok(c) => {
+                    assert ui_sidebar_agent_rows(c)[0][0] == "state_icon"
+                }
+                .Err(_) => assert false
+            }
+        }
+        // A flat string array is a type error for herdr's Vec<Vec<T>>.
+        match parse("[ui.sidebar.agents]\nrows = [\"workspace\"]\n") {
+            .Ok(c) => {
+                assert ui_sidebar_agent_rows(c)[0][0] == "state_icon"
+            }
+            .Err(_) => assert false
+        }
+        // A non-canonical rows_by_agent key rejects the config in herdr
+        // (parse_canonical_agent_label — "claude-code" is not canonical);
+        // venule flips the whole section to defaults, all-or-nothing.
+        match parse("[ui.sidebar.agents]\nrows = [[\"workspace\"]]\n\n[ui.sidebar.agents.rows_by_agent]\nclaude-code = [[\"agent\"]]\n") {
+            .Ok(c) => {
+                let rows = ui_sidebar_agent_rows(c)
+                assert rows.len() == 2
+                assert rows[0][0] == "state_icon"
+                assert ui_sidebar_agent_rows_by_agent(c).len() == 0
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+test "explicit empty rows = [] is a valid empty layout, not the default" {
+    provide { std.sys.SystemStdio } {
+        match parse("[ui.sidebar.agents]\nrows = []\n") {
+            .Ok(c) => {
+                // herdr accepts vec![] and render_agent_row falls back to
+                // the single state-icon row; venule signals the empty
+                // layout as an empty Vec (agentpanel renders the fallback).
+                assert ui_sidebar_agent_rows(c).len() == 0
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+

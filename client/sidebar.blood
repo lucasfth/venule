@@ -141,6 +141,15 @@ pub struct SidebarGroup {
     // without a snapshot (P3a fallback / remote sections) -> plain header.
     pub workspace_icon: str
     pub workspace_status: str
+    // Mouse-parity M1/S8 (herdr workspace grouping): the worktree parent
+    // group membership. herdr's parent_group_key (sidebar.rs:556-571) keys
+    // collapse groups by repo_key and renders the group-collapse toggle on
+    // the parent's title row when a linked sibling exists (client.patch:
+    // "Group-collapse controls stay on the workspace title row"). venule's
+    // snapshot carries worktree.label instead of repo_key — the label is
+    // the group key approximation (documented); attach_tokens fills both.
+    pub wt_linked: bool
+    pub wt_key: str
 }
 
 // workspace.list label lookup (linear; the live server has 2 workspaces).
@@ -169,7 +178,7 @@ pub fn build_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.W
         if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
             let rows: Vec<SidebarRow> = Vec.new()
             rows.push(row)
-            groups.push(SidebarGroup { machine: machine.clone(), workspace_id: wid.clone(), workspace_label: wlabel.clone(), rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+            groups.push(SidebarGroup { machine: machine.clone(), workspace_id: wid.clone(), workspace_label: wlabel.clone(), rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
         } else {
             groups[groups.len() - 1].rows.push(row)
         }
@@ -193,6 +202,8 @@ pub fn attach_tokens(groups: Vec<SidebarGroup>, snap_ws: Vec<client.endpoint.Sna
                 out[i].branch = sw.branch.clone()
                 out[i].git_ahead = sw.git_ahead
                 out[i].git_behind = sw.git_behind
+                out[i].wt_linked = sw.worktree_linked
+                out[i].wt_key = sw.worktree_label.clone()
             }
         }
     }
@@ -548,8 +559,14 @@ priv fn space_row_has_value(group: SidebarGroup, tokens: Vec<str>) -> bool {
     false
 }
 
-fn configured_space_rows(group: SidebarGroup, rows: Vec<Vec<str>>, width: u64, p: client.theme.Palette) -> Vec<str> {
+// The configured [ui.sidebar.spaces].rows resolved in source order. The
+// second vector maps each rendered line to its configured row index —
+// the workspace-title-row lookup for the group-collapse toggle
+// (client.patch: "Group-collapse controls stay on the workspace title",
+// herdr workspace_title_row sidebar.rs client.patch hunk).
+fn configured_space_rows(group: SidebarGroup, rows: Vec<Vec<str>>, width: u64, p: client.theme.Palette) -> (Vec<str>, Vec<u64>) {
     let out: Vec<str> = Vec.new()
+    let src: Vec<u64> = Vec.new()
     for ri in 0..rows.len() {
         if !space_row_has_value(group, rows[ri]) { continue }
         let line = ""
@@ -562,10 +579,24 @@ fn configured_space_rows(group: SidebarGroup, rows: Vec<Vec<str>>, width: u64, p
             line.push(value)
             has = true
         }
-        out.push(token_row(line, width, p, p.overlay0))
+        if has { out.push(token_row(line, width, p, p.overlay0)); src.push(ri) }
     }
+    (out, src)
+}
+
+// Codepoint-aware last-codepoint drop (the group-toggle glyph replaces the
+// title row's last padding cell — client.patch keeps the control on the
+// workspace title row).
+priv fn drop_last_cp(s: str) -> str {
+    let cps: Vec<u32> = Vec.new()
+    for c: u32 in s.chars() { cps.push(c) }
+    if cps.len() == 0 { return "" }
+    let out = ""
+    let i: u64 = 0
+    while i + 1 < cps.len() { std.text.push_scalar(mut out, cps[i]); i = i + 1 }
     out
 }
+
 
 // P6i item 3: the branch + git_status line text (herdr's ["branch",
 // "git_status"] space row): the branch name, then ↑{ahead} / ↓{behind} when
@@ -586,6 +617,46 @@ fn branch_git_text(branch: str, ahead: i64, behind: i64) -> str {
 }
 
 
+// One clickable sidebar row region (mouse-parity M1/S8 — herdr exports its
+// hit map from rendering: WorkspaceHit/AgentRow hits, endpoint_sidebar.rs
+// client.patch hunk + sidebar.rs:345-351). Screen coords: y is the row
+// within the sidebar frame (0 = top border), x0/x1 inclusive columns.
+// kind: 0 machine header (no action), 1 workspace/token row (workspace
+// focus), 2 agent row (pane focus), 3 group-collapse toggle cell (the
+// title row's rightmost content column).
+pub struct SidebarRowHit {
+    pub y: u64
+    pub x0: u64
+    pub x1: u64
+    pub kind: u64
+    pub workspace_id: str
+    pub pane_id: str
+    pub pane_index: u64
+    pub group_key: str
+}
+
+// The rendered sidebar + its hit geometry + the applied scroll window.
+// S4: scroll_offset is the INDEPENDENT list offset (`scroll`, clamped to
+// the largest fitting start) — NOT derived from the selection; the
+// selection-driven reveal is the caller's edge-triggered job
+// (sidebar_scroll_for). `scroll_manual` is retained for the mouse-parity
+// call sites (the wheel state gate); the offset model ignores it.
+pub struct SidebarLayout {
+    pub frame: str
+    pub row_hits: Vec<SidebarRowHit> // screen rows 1..rows-2 only
+    pub scroll_offset: u64
+    pub max_offset: u64
+    pub content_rows: u64
+    pub total_lines: u64
+    pub overflow: bool
+    pub toggle_col: u64 // rightmost content column: scrollbar track + toggle cell
+}
+
+priv fn vec_has(items: Vec<str>, v: str) -> bool {
+    for i in 0..items.len() { if items[i] == v { return true } }
+    false
+}
+
 // The sidebar panel: top border + machine/workspace headers + agent rows +
 // bottom border with the status line. Same rows x cols contract as
 // client.render.frame (rows joined with CRLF; every row exactly cols
@@ -597,8 +668,14 @@ fn branch_git_text(branch: str, ahead: i64, behind: i64) -> str {
 // largest fitting start (herdr sidebar.rs:295-303); the window clips
 // (list_window); on overflow the rightmost content column carries the
 // scrollbar (herdr sidebar.rs:298-300, 357-362 + scroll.rs:81-104).
-pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette, space_rows: Vec<Vec<str>>, scroll: u64) -> str {
-    if rows == 0 || cols == 0 { return "" }
+//
+// sidebar_layout additionally exports the row hit regions (mouse-parity
+// M1/S8) and applies the collapsed workspace groups + scroll state.
+pub fn sidebar_layout(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette, space_rows: Vec<Vec<str>>, collapsed: Vec<str>, scroll: u64, scroll_manual: bool, focused_ws: str) -> SidebarLayout {
+    let toggle_col: u64 = if cols >= 4 { cols - 2 } else { 0 }
+    if rows == 0 || cols == 0 {
+        return SidebarLayout { frame: "", row_hits: Vec.new(), scroll_offset: 0, max_offset: 0, content_rows: 0, total_lines: 0, overflow: false, toggle_col }
+    }
     let idx = sel + 1
     let hint_short = client.render.cell(hint, 40, "")
     let status = if hint_short.is_empty() {
@@ -607,7 +684,9 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
         "${hint_short} · ctrl+b:commands · [${idx}/${total}] ${sel_pane_id} · ${cols}x${rows}"
     }
     let title_label = "venule · agents · [${idx}/${total}] · ${sel_pane_id}"
-    if rows == 1 { return client.render.cell(status, cols, "─") }
+    if rows == 1 {
+        return SidebarLayout { frame: client.render.cell(status, cols, "─"), row_hits: Vec.new(), scroll_offset: 0, max_offset: 0, content_rows: 0, total_lines: 0, overflow: false, toggle_col }
+    }
     let content_rows = if rows >= 3 { rows - 2 } else { 0 }
     let inner_w = if cols >= 4 { cols - 2 } else { cols }
     let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
@@ -619,37 +698,106 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     // selection-driven reveal is the caller's edge-triggered job
     // (sidebar_scroll_for), so this frame never re-derives the offset from
     // `sel`: wheel scrolls persist.
-    let sbw = sidebar_walk(groups, sel, space_rows)
+    // Mouse-parity M1/S8: the walk runs over the VISIBLE groups —
+    // workspace grouping (herdr parent_group_key, sidebar.rs:556-571): a
+    // linked member whose parent key is collapsed hides — EXCEPT the member
+    // carrying the workspace focus (herdr sidebar.rs:518-534: the collapsed
+    // branch keeps the focused linked child visible as an indented entry;
+    // venule's flat model keeps the row in place). The offset model and the
+    // assembled list never disagree.
+    let vis_groups: Vec<SidebarGroup> = Vec.new()
+    for g in 0..groups.len() {
+        let group = groups[g]
+        let hidden = group.wt_linked && group.wt_key.len() > 0 && vec_has(collapsed, group.wt_key.clone()) && group.workspace_id != focused_ws
+        if !hidden { vis_groups.push(group.clone()) }
+    }
+    let sbw = sidebar_walk(vis_groups, sel, space_rows)
     let max_offset = sidebar_max_offset(sbw.0, content_rows)
     let start = if scroll < max_offset { scroll } else { max_offset }
+    let scroll_offset: u64 = start // the applied window start (independent state, clamped)
+    let total_lines: u64 = sbw.0
     // herdr sidebar.rs:298-300: the scrollbar shows on overflow with a body
     // wider than one column and takes the body's rightmost column; the
     // content shrinks by one (content_width = body.width - scrollbar).
     let show_scrollbar = max_offset > 0 && content_w > 1
     let body_w = if show_scrollbar { content_w - 1 } else { content_w }
 
-    // Content lines: machine header on machine change, then a workspace
-    // header per group, then its agent rows. Machine headers are not
-    // selectable (herdr parity: keyboard/pointer targets stay pane-qualified).
+    // Content lines + parallel hit regions (absolute content indices).
+    // Machine headers are not selectable (herdr parity: keyboard/pointer
+    // targets stay pane-qualified).
     let lines: Vec<str> = Vec.new()
+    let hits_y: Vec<u64> = Vec.new()
+    let hits_kind: Vec<u64> = Vec.new()
+    let hits_ws: Vec<str> = Vec.new()
+    let hits_pane: Vec<str> = Vec.new()
+    let hits_pidx: Vec<u64> = Vec.new()
+    let hits_gkey: Vec<str> = Vec.new()
     let prev_machine = ""
-    for g in 0..groups.len() {
-        let group = groups[g]
+    for g in 0..vis_groups.len() {
+        let group = vis_groups[g]
+        // The parent (unlinked WITH a linked sibling) carries the toggle.
+        let is_parent = false
+        if !group.wt_linked && group.wt_key.len() > 0 {
+            for g2 in 0..groups.len() {
+                if groups[g2].wt_linked && groups[g2].wt_key == group.wt_key { is_parent = true }
+            }
+        }
         if g == 0 {
             lines.push(span(header_line(" ", group.machine, body_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
+            hits_y.push(lines.len() - 1); hits_kind.push(0); hits_ws.push(""); hits_pane.push(""); hits_pidx.push(0); hits_gkey.push("")
             prev_machine = group.machine.clone()
         } else {
             if group.machine != prev_machine {
                 lines.push(span(header_line(" ", group.machine, body_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
+                hits_y.push(lines.len() - 1); hits_kind.push(0); hits_ws.push(""); hits_pane.push(""); hits_pidx.push(0); hits_gkey.push("")
                 prev_machine = group.machine.clone()
             }
         }
         // Resolve configured [ui.sidebar.spaces].rows in source order.
-        let space_lines = configured_space_rows(group, space_rows, body_w, p)
-        for si in 0..space_lines.len() { lines.push(space_lines[si].clone()) }
+        let (space_lines, space_src) = configured_space_rows(group, space_rows, body_w, p)
+        // The workspace title row (client.patch): the first configured row
+        // carrying the "workspace" token (herdr workspace_title_row).
+        let title_src: i64 = -1
+        for ri in 0..space_rows.len() {
+            let has_w = false
+            for ti in 0..space_rows[ri].len() { if space_rows[ri][ti] == "workspace" { has_w = true } }
+            if has_w { title_src = ri.to_i64(); break }
+        }
+        for si in 0..space_lines.len() {
+            lines.push(space_lines[si].clone())
+            let ai: u64 = lines.len() - 1
+            hits_y.push(ai); hits_kind.push(1); hits_ws.push(group.workspace_id.clone()); hits_pane.push(""); hits_pidx.push(0); hits_gkey.push(if is_parent { group.wt_key.clone() } else { "" })
+            // The group-collapse toggle on the title row (client.patch:
+            // "Group-collapse controls stay on the workspace title row";
+            // herdr paints "▸"/"▾" accent, sidebar.rs:603-628). The glyph
+            // replaces the row's last padding cell.
+            if is_parent && title_src >= 0 && space_src[si].to_i64() == title_src {
+                let glyph = if vec_has(collapsed, group.wt_key.clone()) { "\u{25b8}" } else { "\u{25be}" }
+                let t = lines[ai]
+                let vis_txt = client.render.strip_rev(t)
+                let head = client.render.cell(drop_last_cp(vis_txt), body_w - 1, " ")
+                let nl = ""
+                nl.push(client.theme.style_span(p.overlay0, p.sidebar_bg, 0))
+                nl.push(head)
+                nl.push("\x1b[0m")
+                nl.push(client.theme.style_span(p.accent, p.sidebar_bg, 0))
+                nl.push(glyph)
+                lines[ai] = nl
+                // The toggle hit cell (herdr: the entry's right cell).
+                hits_y.push(ai); hits_kind.push(3); hits_ws.push(group.workspace_id.clone()); hits_pane.push(""); hits_pidx.push(0); hits_gkey.push(group.wt_key.clone())
+            }
+        }
         for r in 0..group.rows.len() {
             let row = group.rows[r]
-            if row.rendered_rows.len() > 0 { for ar in 0..row.rendered_rows.len() { lines.push(client.render.cell(row.rendered_rows[ar], body_w, " ")) } } else { lines.push(agent_row_line(row, row.pane_index == sel, body_w, p)) }
+            if row.rendered_rows.len() > 0 {
+                for ar in 0..row.rendered_rows.len() {
+                    lines.push(client.render.cell(row.rendered_rows[ar], body_w, " "))
+                    hits_y.push(lines.len() - 1); hits_kind.push(2); hits_ws.push(group.workspace_id.clone()); hits_pane.push(row.pane_id.clone()); hits_pidx.push(row.pane_index); hits_gkey.push("")
+                }
+            } else {
+                lines.push(agent_row_line(row, row.pane_index == sel, body_w, p))
+                hits_y.push(lines.len() - 1); hits_kind.push(2); hits_ws.push(group.workspace_id.clone()); hits_pane.push(row.pane_id.clone()); hits_pidx.push(row.pane_index); hits_gkey.push("")
+            }
         }
     }
     // S4: render the clipped window at the independent offset (list_window
@@ -662,6 +810,16 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     let (thumb_top, thumb_len) = scrollbar_thumb_pos(start, max_offset, content_rows, content_rows)
     let sb_thumb_st = client.theme.style_span(p.overlay0, p.sidebar_bg, 0)
     let sb_track_st = client.theme.style_span(p.surface_dim, p.sidebar_bg, 0)
+
+    // Mouse-parity M1/S8: window the hit regions onto screen rows (row 0 =
+    // the top border) at the applied offset.
+    let row_hits: Vec<SidebarRowHit> = Vec.new()
+    for hi in 0..hits_y.len() {
+        let ay = hits_y[hi]
+        if ay >= scroll_offset && ay < scroll_offset + content_rows {
+            row_hits.push(SidebarRowHit { y: 1 + (ay - scroll_offset), x0: if cols >= 4 { 1 } else { 0 }, x1: if cols >= 1 { cols - 1 } else { 0 }, kind: hits_kind[hi], workspace_id: hits_ws[hi].clone(), pane_id: hits_pane[hi].clone(), pane_index: hits_pidx[hi], group_key: hits_gkey[hi].clone() })
+        }
+    }
 
     let body: Vec<str> = Vec.new()
     // P9 (UG6): the box chrome — borders surface_dim (herdr's separator
@@ -698,8 +856,16 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     bottom_border.push(status_st)
     bottom_border.push(client.render.border_row("└", "┘", status, cols))
     body.push(bottom_border)
-    std.text.join(body, "\r\n")
+    SidebarLayout { frame: std.text.join(body, "\r\n"), row_hits, scroll_offset, max_offset, content_rows, total_lines, overflow: max_offset > 0, toggle_col }
 }
+
+// The sidebar frame (the S4 signature): the layout's frame at the
+// independent scroll offset (no collapsed groups; the hit regions are
+// computed but unused by the string callers).
+pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette, space_rows: Vec<Vec<str>>, scroll: u64) -> str {
+    sidebar_layout(rows, cols, groups, sel, total, sel_pane_id, hint, p, space_rows, Vec.new(), scroll, false, "").frame
+}
+
 
 // --- Fixture tests (ACCEPTANCE rows 6-8 label/icon mapping evidence) ---
 
@@ -756,12 +922,12 @@ priv fn s4_fixture_groups() -> Vec<SidebarGroup> {
     rows.push(SidebarRow { pane_id: "p0", pane_index: 0, icon: "π", title: "alpha0", status_label: "idle", focused: false, rendered_rows: Vec.new() })
     rows.push(SidebarRow { pane_id: "p1", pane_index: 1, icon: "π", title: "alpha1", status_label: "idle", focused: false, rendered_rows: Vec.new() })
     rows.push(SidebarRow { pane_id: "p2", pane_index: 2, icon: "π", title: "alpha2", status_label: "idle", focused: false, rendered_rows: Vec.new() })
-    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w1", workspace_label: "[1] ws-one", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w1", workspace_label: "[1] ws-one", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
     let rows: Vec<SidebarRow> = Vec.new()
     rows.push(SidebarRow { pane_id: "p3", pane_index: 3, icon: "π", title: "beta0", status_label: "idle", focused: false, rendered_rows: Vec.new() })
     rows.push(SidebarRow { pane_id: "p4", pane_index: 4, icon: "π", title: "beta1", status_label: "idle", focused: false, rendered_rows: Vec.new() })
     rows.push(SidebarRow { pane_id: "p5", pane_index: 5, icon: "π", title: "beta2", status_label: "idle", focused: false, rendered_rows: Vec.new() })
-    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w2", workspace_label: "[2] ws-two", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w2", workspace_label: "[2] ws-two", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
     groups
 }
 
@@ -1110,7 +1276,7 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     let groups: Vec<SidebarGroup> = Vec.new()
     let rows: Vec<SidebarRow> = Vec.new()
     rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true, rendered_rows: Vec.new() })
-    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
     let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "", client.theme.catppuccin(), Vec.new(), 0)
     let lines = f.split("\r\n")
     assert lines.len() == 6
@@ -1199,4 +1365,47 @@ test "the sidebar frame renders host-summary token rows and keeps the width" {
     // (w6 only). Split-based count (find only locates the first match).
     let parts = joined.split("28%")
     assert parts.len() - 1 == 1
+}
+
+test "a collapsed group hides linked members but keeps the focused one (S8)" {
+    let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")
+    let snap: Vec<client.endpoint.SnapshotWorkspace> = Vec.new()
+    // w6 = the parent (unlinked, worktree key "repo"); w9 = its linked
+    // worktree (herdr parent_group_key, sidebar.rs:556-571).
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w6", active_tab_id: "w6:t1", number: 1, label: "[1] ecoray", focused: true, agent_status: "unknown", branch: "", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: false, worktree_label: "repo" })
+    snap.push(client.endpoint.SnapshotWorkspace { workspace_id: "w9", active_tab_id: "w9:t1", number: 2, label: "[2] personal", focused: false, agent_status: "idle", branch: "", git_ahead: 0, git_behind: 0, host_load: "", host_storage: "", worktree_linked: true, worktree_label: "repo" })
+    let attached = attach_tokens(groups, snap)
+    assert attached[0].wt_key == "repo" && !attached[0].wt_linked
+    assert attached[1].wt_key == "repo" && attached[1].wt_linked
+    let space_rows: Vec<Vec<str>> = Vec.new()
+    space_rows.push(Vec.new())
+    space_rows[0].push("workspace")
+    let collapsed: Vec<str> = Vec.new()
+    collapsed.push("repo")
+    // The linked child w9 carries the workspace focus: herdr keeps it
+    // visible even while the group is collapsed (sidebar.rs:518-534 —
+    // the collapsed branch emits the focused linked child).
+    let lay_f = sidebar_layout(12, 60, attached, 0, 3, "w6:p1", "", client.theme.catppuccin(), space_rows, collapsed, 0, false, "w9")
+    let jf = ""
+    for l in lay_f.frame.split("\r\n") { jf.push(visible(l)); jf.push("\n") }
+    assert jf.contains("[2] personal")
+    assert jf.contains("[1] ecoray")
+    // The parent's title row carries the collapsed toggle glyph.
+    assert jf.contains("\u{25b8}")
+    // Without the focus exception the linked child hides (herdr's
+    // collapsed branch: only the focused linked child stays).
+    let lay_n = sidebar_layout(12, 60, attached, 0, 3, "w6:p1", "", client.theme.catppuccin(), space_rows, collapsed, 0, false, "w6")
+    let jn = ""
+    for l in lay_n.frame.split("\r\n") { jn.push(visible(l)); jn.push("\n") }
+    assert !jn.contains("[2] personal")
+    assert jn.contains("[1] ecoray")
+    assert jn.contains("\u{25b8}")
+    // Expanded: both members render and the glyph is the open one.
+    let collapsed2: Vec<str> = Vec.new()
+    let lay_o = sidebar_layout(12, 60, attached, 0, 3, "w6:p1", "", client.theme.catppuccin(), space_rows, collapsed2, 0, false, "w6")
+    let jo = ""
+    for l in lay_o.frame.split("\r\n") { jo.push(visible(l)); jo.push("\n") }
+    assert jo.contains("[2] personal")
+    assert jo.contains("[1] ecoray")
+    assert jo.contains("\u{25be}")
 }

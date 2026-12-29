@@ -407,7 +407,7 @@ pub fn build_sidebar_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<clie
         let row_opt = agent_row_for(panes, workspaces, snap.tabs, a, want, indicators, layout)
         match row_opt { .Some(r) => rows.push(r), .None => { } }
     }
-    let group: client.sidebar.SidebarGroup = client.sidebar.SidebarGroup { machine: machine.clone(), workspace_id: "__agents__", workspace_label: "agents", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 }
+    let group: client.sidebar.SidebarGroup = client.sidebar.SidebarGroup { machine: machine.clone(), workspace_id: "__agents__", workspace_label: "agents", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" }
     let groups: Vec<client.sidebar.SidebarGroup> = Vec.new()
     groups.push(group)
     groups

@@ -193,7 +193,7 @@ pub struct SettingsInput {
     pub current_theme: str              // the active theme (✓ mark)
     pub indicator_style: str            // P9 (UG6): herdr StatusIndicatorStyle — dots | symbols
     pub sound: bool                     // done/blocked sounds on/off
-    pub toast: str                      // toast delivery: system | tui | off
+    pub toast: str                      // toast delivery: off | tui | terminal | system (audit O2: distinct)
     pub integrations: Vec<str>          // pre-rendered "name vX.Y.Z (enabled/disabled)" lines
     pub hint: str
     pub palette: client.theme.Palette   // P9 (UG6): the active theme palette
@@ -208,6 +208,39 @@ pub fn settings_sections() -> Vec<str> {
     v.push("toast")
     v.push("integrations")
     v
+}
+
+// herdr's toast choice labels (settings_overlay.rs:190-196: ["off",
+// "inside herdr", "via terminal", "via system"]) keyed by venule's delivery
+// vocabulary; "tui" is herdr's "herdr" (the in-client card).
+pub fn toast_delivery_label(delivery: str) -> str {
+    if delivery == "tui" { return "inside herdr" }
+    if delivery == "terminal" { return "via terminal" }
+    if delivery == "system" { return "via system" }
+    "off"
+}
+
+// herdr's toast choice order (settings.rs:19-27 toast_index: Off=0,
+// Herdr=1, Terminal=2, System=3) in venule's vocabulary.
+pub fn toast_delivery_choices() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("off")
+    v.push("tui")
+    v.push("terminal")
+    v.push("system")
+    v
+}
+
+// herdr's toast delivery index (settings.rs:19-27) for a venule value;
+    // -1 = unknown (herdr has no such delivery).
+pub fn toast_delivery_index(delivery: str) -> i64 {
+    let c = toast_delivery_choices()
+    let i: i64 = 0
+    while i < c.len().to_i64() {
+        if c[i.to_u64()] == delivery { return i }
+        i = i + 1
+    }
+    -1
 }
 
 pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
@@ -285,8 +318,22 @@ pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
             lines.push(styled_line(text_st, "sounds (done/blocked): ${state}", inner))
             lines.push(styled_line(text_st, "(space/enter toggles)", inner))
         } else if input.section == 3 {
-            lines.push(styled_line(text_st, "toast delivery: ${input.toast}", inner))
-            lines.push(styled_line(text_st, "(space cycles system → tui → off)", inner))
+            // herdr's toast section (settings_overlay.rs:185-197): four
+            // distinct choices ["off", "inside herdr", "via terminal",
+            // "via system"] (settings.rs:19-27 toast_index: Off=0,
+            // Herdr=1, Terminal=2, System=3) — audit O2 residual 1: the
+            // selector used to collapse herdr/terminal into "tui". The
+            // active delivery carries the cursor "▸" (venule cycles the
+            // value directly with space; herdr moves a cursor and applies
+            // with enter). Compact rendering: no description line, no row
+            // gaps (herdr's render_choice_section row_gap spacing is herdr
+            // popup geometry).
+            let choices = toast_delivery_choices()
+            lines.push(styled_line(text_st, "notification popups", inner))
+            for c in 0..choices.len() {
+                let mark = if choices[c] == input.toast { "▸" } else { " " }
+                lines.push(styled_line(text_st, "${mark} ${toast_delivery_label(choices[c])}", inner))
+            }
         } else {
             // Integrations: the installed plugins (herdr's settings integrations
             // section lists installed plugins/integrations).
@@ -546,6 +593,37 @@ test "settings_frame renders sections + the confirm dialog" {
     let input2 = SettingsInput { section: 2, themes: input.themes.clone(), theme_sel: 0, current_theme: "catppuccin", indicator_style: "dots", sound: false, toast: "system", integrations: Vec.new(), hint: "", palette: client.theme.catppuccin() }
     let f2 = settings_frame(8, 60, input2)
     assert f2.contains("OFF")
+    assert f2.contains("OFF")
+    // Section 3 (toast): herdr's four distinct choices (audit O2) — the
+    // active delivery carries the "▸" cursor.
+    let input3 = SettingsInput { section: 3, themes: input.themes.clone(), theme_sel: 0, current_theme: "catppuccin", indicator_style: "dots", sound: false, toast: "terminal", integrations: Vec.new(), hint: "", palette: client.theme.catppuccin() }
+    let f3 = settings_frame(9, 60, input3)
+    let l3 = f3.split("\r\n")
+    assert l3.len() == 9
+    let ok3 = true
+    for l in l3 {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 60 { ok3 = false }
+    }
+    assert ok3
+    assert f3.contains("notification popups")
+    assert f3.contains("▸ via terminal")
+    assert f3.contains("  inside herdr")
+    assert f3.contains("  via system")
+    assert f3.contains("  off")
+    assert !f3.contains("▸ off")
+    // The label + index helpers follow herdr's choice set.
+    assert toast_delivery_label("off") == "off"
+    assert toast_delivery_label("tui") == "inside herdr"
+    assert toast_delivery_label("system") == "via system"
+    assert toast_delivery_label("nonsense") == "off"
+    let tc = toast_delivery_choices()
+    assert tc.len() == 4
+    assert toast_delivery_index("off") == 0
+    assert toast_delivery_index("tui") == 1
+    assert toast_delivery_index("terminal") == 2
+    assert toast_delivery_index("system") == 3
+    assert toast_delivery_index("nonsense") == -1
     // The confirm dialog: a bordered box with the message.
     let cf = confirm_frame(10, 60, "close workspace [2] personal?", "y close · n cancel", client.theme.catppuccin())
     let cl = cf.split("\r\n")

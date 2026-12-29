@@ -1,0 +1,193 @@
+namespace client.termnotify
+
+// ---------------------------------------------------------------------------
+// client.termnotify — toast delivery "via terminal" (audit O2 residual 1).
+//
+// herdr grounding (herdr-src rev 2ecf19a9, read-only): ToastDelivery has
+// FOUR distinct paths (config/model.rs:63-69 — Off/Herdr/Terminal/System,
+// default Off model.rs:1249-1252):
+//   - Herdr    -> the in-TUI toast card (app/api.rs:1288-1306 sets
+//                state.toast; venule renders it as its "tui" card).
+//   - Terminal -> a TERMINAL notification: server/notifications.rs:15 maps
+//                Terminal -> NotifyKind::Toast; client/notifications.rs:
+//                167-175 delivers it via terminal_notify::show_notification.
+//   - System   -> the desktop notification: server/notifications.rs:16 ->
+//                NotifyKind::SystemToast; client/notifications.rs:176-184 ->
+//                platform::show_desktop_notification (venule: osascript).
+//   - Off      -> nothing (server/notifications.rs:17).
+// The terminal path is terminal_notify.rs:11-30 detect_backend (TERM_PROGRAM
+// ghostty / iTerm.app / WezTerm, KITTY_WINDOW_ID, TERM xterm-ghostty /
+// xterm-kitty / *wezterm*); :65-71 OSC 9 (ghostty/iterm2/wezterm), :73-82
+// OSC 99 (kitty structured title/body); :84-93 sanitize (strip ESC/BEL/ST,
+// \n \r \t -> space); :95-105 tmux passthrough (double every ESC, wrap in
+// \x1bPtmux;...\x1b\\). herdr's tests at :124-140 ground the cases below.
+//
+// venule writes through client.host.write (the host tty). The sequence
+// builders are pure (env values are parameters) so the tests are hermetic.
+// ---------------------------------------------------------------------------
+
+// herdr terminal_notify.rs:84-93 — strip ESC/BEL/ST; \n \r \t -> space.
+pub fn sanitize(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == 27 || c == 7 || c == 156 { continue }
+        if c == 10 || c == 13 || c == 9 {
+            std.text.push_scalar(mut out, 32)
+            continue
+        }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+// Backend selection — herdr detect_backend (terminal_notify.rs:11-30).
+// Returns "osc9" (Ghostty/Iterm2/WezTerm), "osc99" (Kitty) or "" (none).
+pub fn backend_for(term_program: str, term: str, kitty_window_id: bool) -> str {
+    if term_program == "ghostty" { return "osc9" }
+    if term_program == "iTerm.app" { return "osc9" }
+    if term_program == "WezTerm" { return "osc9" }
+    if kitty_window_id { return "osc99" }
+    if term == "xterm-ghostty" { return "osc9" }
+    if term == "xterm-kitty" { return "osc99" }
+    if term.contains("wezterm") { return "osc9" }
+    ""
+}
+
+// OSC 9 — herdr build_osc9_notification (terminal_notify.rs:65-71): the
+// whole "title: body" message is sanitized at once; an empty body leaves
+// the bare title.
+pub fn osc9_sequence(title: str, body: str) -> str {
+    let message = ""
+    message.push(title)
+    if !body.is_empty() {
+        message.push(": ")
+        message.push(body)
+    }
+    let sm = sanitize(message)
+    "\x1b]9;${sm}\x1b\\"
+}
+
+// OSC 99 (kitty) — herdr build_osc99_notification (terminal_notify.rs:
+// 73-82): structured title (i=1:d=0) + body (i=1:p=body); a bare title
+// without a body.
+pub fn osc99_sequence(title: str, body: str) -> str {
+    let t = sanitize(title)
+    if body.is_empty() {
+        "\x1b]99;;${t}\x1b\\"
+    } else {
+        let b = sanitize(body)
+        "\x1b]99;i=1:d=0;${t}\x1b\\\x1b]99;i=1:p=body;${b}\x1b\\"
+    }
+}
+
+// tmux passthrough — herdr wrap_tmux_passthrough (terminal_notify.rs:
+// 95-105): wrap in \x1bPtmux;...\x1b\\ with every ESC doubled.
+pub fn tmux_wrap(sequence: str) -> str {
+    let out = "\x1bPtmux;"
+    for c in sequence.chars() {
+        if c == 27 { out.push("\x1b") }
+        std.text.push_scalar(mut out, c)
+    }
+    out.push("\x1b\\")
+    out
+}
+
+// The full notification sequence for an environment (herdr show_notification,
+// terminal_notify.rs:34-56): "" when the host terminal has no backend.
+pub fn notification_sequence(title: str, body: str, term_program: str, term: str, kitty_window_id: bool, in_tmux: bool) -> str {
+    let backend = backend_for(term_program, term, kitty_window_id)
+    if backend.is_empty() { return "" }
+    let seq = ""
+    if backend == "osc99" { seq.push(osc99_sequence(title, body)) } else { seq.push(osc9_sequence(title, body)) }
+    if in_tmux { tmux_wrap(seq) } else { seq }
+}
+
+// Emit a terminal notification to the host tty. true when a backend exists
+// and the sequence was written (herdr's Ok(true)/Ok(false) split).
+pub fn show(title: str, body: str) -> bool needs { std.sys.Env, client.host.HostTerm } {
+    let tp = ""
+    match std.sys.Env.var("TERM_PROGRAM") {
+        .Some(v) => { tp = v }
+        .None => { }
+    }
+    let tm = ""
+    match std.sys.Env.var("TERM") {
+        .Some(v) => { tm = v }
+        .None => { }
+    }
+    let kwd = false
+    match std.sys.Env.var("KITTY_WINDOW_ID") {
+        .Some(_) => { kwd = true }
+        .None => { }
+    }
+    let tmux = false
+    match std.sys.Env.var("TMUX") {
+        .Some(_) => { tmux = true }
+        .None => { }
+    }
+    let seq = notification_sequence(title, body, tp, tm, kwd, tmux)
+    if seq.is_empty() { return false }
+    let _ = client.host.write(seq)
+    true
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "backend_for follows herdr detect_backend (terminal_notify.rs:11-30)" {
+    assert backend_for("ghostty", "", false) == "osc9"
+    assert backend_for("iTerm.app", "", false) == "osc9"
+    assert backend_for("WezTerm", "", false) == "osc9"
+    assert backend_for("", "", true) == "osc99"
+    assert backend_for("", "xterm-ghostty", false) == "osc9"
+    assert backend_for("", "xterm-kitty", false) == "osc99"
+    assert backend_for("", "xterm-256color-wezterm", false) == "osc9"
+    // No backend: the notification is dropped (herdr Ok(false)).
+    assert backend_for("", "xterm-256color", false) == ""
+    assert backend_for("", "", false) == ""
+    // TERM_PROGRAM wins over TERM (herdr's order).
+    assert backend_for("ghostty", "xterm-kitty", false) == "osc9"
+}
+
+test "sanitize strips control bytes (terminal_notify.rs:84-93)" {
+    // herdr test sanitize_text_strips_control_bytes (:126-128).
+    assert sanitize("a\n\tb\u{1b}c\u{7}") == "a  bc"
+    assert sanitize("a\r\ts") == "a  s"
+    assert sanitize("\u{9c}x") == "x"
+}
+
+test "osc9_sequence formats title and body (terminal_notify.rs:65-71)" {
+    assert osc9_sequence("pi finished", "ws · 1") == "\x1b]9;pi finished: ws · 1\x1b\\"
+    assert osc9_sequence("agent done", "") == "\x1b]9;agent done\x1b\\"
+    // The whole message is sanitized at once (herdr match-then-sanitize).
+    assert osc9_sequence("a\nb", "c\td") == "\x1b]9;a b: c d\x1b\\"
+}
+
+test "osc99_sequence uses the kitty structured form (terminal_notify.rs:73-82)" {
+    // herdr test kitty_notification_uses_structured_title_and_body (:130-138).
+    let s = osc99_sequence("pi finished", "ws · 1")
+    assert s.contains("]99;i=1:d=0;pi finished")
+    assert s.contains("]99;i=1:p=body;ws · 1")
+    assert osc99_sequence("agent done", "") == "\x1b]99;;agent done\x1b\\"
+}
+
+test "tmux_wrap doubles ESCs and wraps (terminal_notify.rs:95-105)" {
+    // herdr test tmux_passthrough_wraps_and_escapes (:140-146).
+    assert tmux_wrap("\x1b]9;hi\x1b\\") == "\x1bPtmux;\x1b\x1b]9;hi\x1b\x1b\\\x1b\\"
+}
+
+test "notification_sequence picks the backend and wraps tmux" {
+    // No backend -> "" (herdr Ok(false), no write).
+    assert notification_sequence("t", "b", "", "xterm-256color", false, false) == ""
+    // ghostty -> OSC 9.
+    assert notification_sequence("t", "b", "ghostty", "", false, false) == "\x1b]9;t: b\x1b\\"
+    // kitty -> OSC 99.
+    let k = notification_sequence("t", "b", "", "xterm-kitty", false, false)
+    assert k.contains("]99;i=1:d=0;t")
+    // tmux wraps whatever the backend produced.
+    let w = notification_sequence("t", "b", "ghostty", "", false, true)
+    assert w.starts_with("\x1bPtmux;")
+    assert w.ends_with("\x1b\\")
+    assert w.contains("\x1b\x1b]9;t: b")
+}

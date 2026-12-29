@@ -1121,6 +1121,45 @@ pub fn theme_runtime(cfg: ParsedConfig) -> client.theme.ThemeRuntime {
     )
 }
 
+// --- host appearance protocol (audit O2 residual 2) ------------------------
+//
+// herdr detects the host terminal's light/dark appearance with a VT query:
+// \x1b[?996n (HOST_COLOR_SCHEME_QUERY_SEQUENCE, terminal_theme.rs:59) asks
+// for the color scheme; the terminal replies \x1b[?997;1n (dark) or
+// \x1b[?997;2n (light) — raw_input.rs:55-56, parsed by
+// parse_host_color_scheme_report (raw_input.rs:1105-1111; anything else on
+// the 997 channel is Unsupported, raw_input.rs:1958-1971). DEC mode 2031
+// (HOST_COLOR_SCHEME_REPORT_ENABLE_SEQUENCE \x1b[?2031h, terminal_theme.rs:
+// 60-61) makes the terminal report scheme CHANGES spontaneously. herdr
+// emits the query at startup and on focus gain (client/mod.rs:582-587,
+// 965-966; terminal_setup.rs:83-90) and treats an unknown appearance as
+// Dark (app/mod.rs:324-326 — resolve_effective_theme's unwrap_or(Dark)).
+// The OSC 10/11 background-color inference fallback (terminal_theme.rs:
+// 22-28 inferred_appearance; theme.blood's parse_rgb_response +
+// appearance_from_rgb carry the pure halves) needs OSC framing in the
+// input stream and stays a documented residual.
+
+pub fn host_appearance_query_sequence() -> str {
+    "\x1b[?996n"
+}
+
+pub fn host_appearance_report_enable_sequence() -> str {
+    "\x1b[?2031h"
+}
+
+pub fn host_appearance_report_disable_sequence() -> str {
+    "\x1b[?2031l"
+}
+
+// herdr's parse_host_color_scheme_report (raw_input.rs:1105-1111): exact
+// match on the two reports; venule codes appearance -1 unknown / 0 dark /
+// 1 light (theme.blood AP_NONE/AP_DARK/AP_LIGHT).
+pub fn parse_host_color_scheme_report(seq: str) -> i64 {
+    if seq == "\x1b[?997;1n" { return client.theme.AP_DARK }
+    if seq == "\x1b[?997;2n" { return client.theme.AP_LIGHT }
+    client.theme.AP_NONE
+}
+
 // ui.accent — the legacy accent override (herdr model.rs:1005-1015; default
 // "cyan" = inactive).
 pub fn ui_accent(cfg: ParsedConfig) -> str {
@@ -1224,11 +1263,15 @@ pub fn ui_sound_enabled(cfg: ParsedConfig) -> bool {
     get_bool(cfg, "ui.sound.enabled", true)
 }
 
-// ui.toast.delivery — herdr's ToastDelivery (model.rs:64-69; serde
+// ui.toast.delivery — herdr's ToastDelivery (model.rs:63-69; serde
 // "off"|"herdr"|"terminal"|"system"; DEFAULT Off, model.rs:1249-1252).
-// venule's internal vocabulary is "off"|"tui"|"off"-only: "herdr" maps to
-// "tui" (the in-client card), "terminal" maps to "tui" (venule has no OSC
-// 9/99 backend — P6i scoped it out; documented divergence). "" = unset.
+// venule's internal vocabulary is "off"|"tui"|"terminal"|"system": "herdr"
+// (herdr's in-TUI card) maps to "tui"; "terminal" (herdr's OSC 9/99
+// terminal notification — terminal_notify.rs:34-56 via
+// client/notifications.rs:167-175) stays DISTINCT (audit O2 residual 1:
+// the delivery semantics are real — server/notifications.rs:15-17 routes
+// Terminal -> NotifyKind::Toast and System -> SystemToast, separate paths).
+// "" = unset (herdr default Off).
 pub fn ui_toast_delivery(cfg: ParsedConfig) -> str {
     get_str(cfg, "ui.toast.delivery", "")
 }
@@ -1236,8 +1279,19 @@ pub fn ui_toast_delivery(cfg: ParsedConfig) -> str {
 // Map a herdr toast-delivery config value to venule's vocabulary.
 pub fn toast_delivery_venule(delivery: str) -> str {
     if delivery == "system" { return "system" }
+    if delivery == "terminal" { return "terminal" }
     if delivery == "off" { return "off" }
-    if delivery == "herdr" || delivery == "terminal" { return "tui" }
+    if delivery == "herdr" { return "tui" }
+    "off"
+}
+
+// The inverse mapping for persistence (herdr write.rs:37-40 serializes
+// Off/Herdr/Terminal/System as "off"/"herdr"/"terminal"/"system"): venule
+// "tui" (the in-client card) is written as herdr's "herdr".
+pub fn toast_delivery_herdr(delivery: str) -> str {
+    if delivery == "tui" { return "herdr" }
+    if delivery == "terminal" { return "terminal" }
+    if delivery == "system" { return "system" }
     "off"
 }
 
@@ -1417,10 +1471,24 @@ test "theme and ui accessors read herdr's config shape" {
         assert ui_sound_enabled(cfg) == false
         assert ui_toast_delivery(cfg) == "herdr"
         assert toast_delivery_venule("herdr") == "tui"
-        assert toast_delivery_venule("terminal") == "tui"
+        assert toast_delivery_venule("terminal") == "terminal" // distinct (audit O2)
         assert toast_delivery_venule("system") == "system"
         assert toast_delivery_venule("off") == "off"
         assert toast_delivery_venule("") == "off"
+        assert toast_delivery_herdr("tui") == "herdr"
+        assert toast_delivery_herdr("terminal") == "terminal"
+        assert toast_delivery_herdr("system") == "system"
+        assert toast_delivery_herdr("off") == "off"
+        assert toast_delivery_herdr("") == "off"
+        // Round trip: every herdr value survives config -> venule -> config.
+        let dv: Vec<str> = Vec.new()
+        dv.push("off"); dv.push("herdr"); dv.push("terminal"); dv.push("system")
+        for di in 0..dv.len() {
+            assert toast_delivery_herdr(toast_delivery_venule(dv[di])) == dv[di]
+        }
+        // The write edit persists the distinct value (write.rs:37-40).
+        let toast_ed = apply_toast_edit("[ui.toast]\ndelivery = \"system\"\n", "terminal")
+        assert toast_ed.contains("delivery = \"terminal\"")
         assert ui_redraw_on_focus_gained(cfg) == false
         assert ui_host_cursor(cfg) == "drawn"
         // Defaults when unset (herdr defaults).
@@ -1459,6 +1527,58 @@ test "theme_runtime wires herdr's runtime-config defaults" {
         assert rt3.dark_name == "catppuccin"
         assert rt3.light_name == "catppuccin-latte"
         assert rt3.auto_switch == true
+    }
+}
+
+test "toast delivery mappings keep herdr's four choices distinct (audit O2)" {
+    // The read-side mapping above asserts the four herdr choices stay
+    // distinct (settings_overlay.rs:190-196: off / inside herdr / via
+    // terminal / via system); this asserts the write side + the edit.
+    let t1 = apply_toast_edit("[ui.toast]\ndelivery = \"off\"\n", "terminal")
+    assert t1.contains("delivery = \"terminal\"")
+    // The write path maps first (main.blood: toast_delivery_herdr), then
+    // apply_toast_edit persists the herdr value verbatim (write.rs:37-40).
+    let t2 = apply_toast_edit("", toast_delivery_herdr("tui"))
+    assert t2.contains("delivery = \"herdr\"")
+    assert t2.contains("[ui.toast]")
+}
+
+test "host appearance protocol + auto light/dark resolution (audit O2)" {
+    // Protocol sequences (terminal_theme.rs:59-61).
+    assert host_appearance_query_sequence() == "\x1b[?996n"
+    assert host_appearance_report_enable_sequence() == "\x1b[?2031h"
+    assert host_appearance_report_disable_sequence() == "\x1b[?2031l"
+    // Report parsing (raw_input.rs:1105-1111): exact matches only; the
+    // 997;0n / 998;1n forms are Unsupported (raw_input.rs:1958-1971).
+    assert parse_host_color_scheme_report("\x1b[?997;1n") == client.theme.AP_DARK
+    assert parse_host_color_scheme_report("\x1b[?997;2n") == client.theme.AP_LIGHT
+    assert parse_host_color_scheme_report("\x1b[?997;0n") == client.theme.AP_NONE
+    assert parse_host_color_scheme_report("\x1b[?998;1n") == client.theme.AP_NONE
+    // Resolution: auto_switch config drives the appearance resolution
+    // (herdr app/mod.rs:317-349; unknown appearance -> Dark :324-326).
+    provide { std.sys.SystemStdio } {
+        let src = "[theme]\nname = \"catppuccin\"\nauto_switch = true\ndark_name = \"tokyo-night\"\nlight_name = \"catppuccin-latte\"\n"
+        let cfg = match parse(src) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        let rt = theme_runtime(cfg)
+        assert rt.auto_switch == true
+        assert rt.dark_name == "tokyo-night"
+        assert rt.light_name == "catppuccin-latte"
+        // Unknown -> the dark_name palette (herdr's unwrap_or(Dark)).
+        let p0 = client.theme.resolve_effective(rt, client.theme.AP_NONE)
+        assert p0.accent == client.theme.rgb(122, 162, 247) // tokyo-night
+        // Explicit dark -> dark_name.
+        let p1 = client.theme.resolve_effective(rt, client.theme.AP_DARK)
+        assert p1.accent == client.theme.rgb(122, 162, 247)
+        // Explicit light -> light_name.
+        let p2 = client.theme.resolve_effective(rt, client.theme.AP_LIGHT)
+        assert p2.accent == client.theme.rgb(30, 102, 245) // catppuccin-latte
+        // The sibling defaults (dark_name/light_name unset): the
+        // catppuccin pair (herdr app/mod.rs:270-273 sibling_theme_names).
+        let src2 = "[theme]\nname = \"catppuccin\"\nauto_switch = true\n"
+        let cfg2 = match parse(src2) { .Ok(c) => c, .Err(e) => panic_cfg(e) }
+        let rt2 = theme_runtime(cfg2)
+        let p3 = client.theme.resolve_effective(rt2, client.theme.AP_LIGHT)
+        assert p3.accent == client.theme.rgb(30, 102, 245)
     }
 }
 

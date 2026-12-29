@@ -215,7 +215,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
         // Cleanup runs on every exit path (return, ?, fail, break).
         defer client.host.HostTerm.term_restore()
-        defer client.host.write("\x1b[?25h\x1b[0 q\x1b[?1004l\x1b[?1049l\x1b[0m")
+        defer client.host.write("\x1b[?25h\x1b[0 q\x1b[?1004l\x1b[?2031l\x1b[?1049l\x1b[0m")
         // Alternate screen, hide cursor, clear, home.
         client.host.write("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")
 
@@ -236,6 +236,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         if client.config.ui_host_cursor(cfg) == "drawn" {
             let _: i64 = client.host.write("\x1b[?25h")
         }
+
+        // P-AUDIT (settings residual 2): the host appearance query (herdr
+        // client/mod.rs:582-587 + terminal_setup.rs:83-90 — \x1b[?996n asks
+        // the terminal for its color scheme; DEC mode 2031 makes it report
+        // scheme changes spontaneously). The reply (\x1b[?997;1n/2n) is
+        // extracted in the input loop below (client.config.
+        // parse_host_color_scheme_report); the teardown defer above disables
+        // mode 2031 (herdr's TerminalGuard, terminal_setup.rs:88-91).
+        let aq = client.config.host_appearance_query_sequence()
+        let ae = client.config.host_appearance_report_enable_sequence()
+        let _: i64 = client.host.write("${aq}${ae}")
 
 // P6h: host mouse reporting (DESIGN-p6h-mouse.md §3.1). Enable set = crossterm
 // 0.29 EnableMouseCapture (the vendored src/event.rs:321-336 — what herdr's
@@ -338,6 +349,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // and the focus-sequence carry.
         let redraw_on_focus = client.config.ui_redraw_on_focus_gained(cfg)
         let focus_carry: Vec<u8> = Vec.new()
+        // P-AUDIT (settings residual 2): the host color-scheme report carry
+        // (herdr raw_input.rs:55-56 — \x1b[?997;1n dark / \x1b[?997;2n light).
+        let appearance_carry: Vec<u8> = Vec.new()
         let previous_pane_id = ""
         // P10/UG17: the agent-panel content fingerprint (per-agent
         // pane_id:status:seq:focused) — the per-tick sidebar rebuild fires
@@ -671,11 +685,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // P6i item 5: "system" delivery fires an OS desktop notification
             // once per notification (herdr ToastDelivery::System ->
             // platform::show_desktop_notification); "tui" renders the card at
-            // the render site, "off" shows nothing.
+            // the render site, "off" shows nothing. P-AUDIT (settings
+            // residual 1): "terminal" emits the OSC 9/99 terminal
+            // notification (herdr ToastDelivery::Terminal ->
+            // NotifyKind::Toast, server/notifications.rs:15 ->
+            // client/notifications.rs:167-175 terminal_notify).
             if settings_toast == "system" && !ep_session.notif_current.title.is_empty() && !ep_session.notif_fired {
                 let nt = ep_session.notif_current.title.clone()
                 let nb = ep_session.notif_current.body.clone()
                 let _ok = client.clipboard.osascript_notify(nt, nb) ?? false
+                ep_session.notif_fired = true
+            } else if settings_toast == "terminal" && !ep_session.notif_current.title.is_empty() && !ep_session.notif_fired {
+                let nt = ep_session.notif_current.title.clone()
+                let nb = ep_session.notif_current.body.clone()
+                let _ok = client.termnotify.show(nt, nb)
                 ep_session.notif_fired = true
             }
             // P6i/UG18: the SURFACE LEASE — the real herdr client sends
@@ -786,17 +809,47 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let focus_events: Vec<u8> = fpx.0
                 chunk_rest = fpx.1
                 focus_carry = fpx.2
+                // P-AUDIT (settings residual 2): host color-scheme reports
+                // (\x1b[?997;1n/2n) are extracted before the mouse/key paths
+                // (herdr raw_input.rs:1050-1051).
+                let hrx = client.keymaps.extract_host_color_scheme_reports(chunk_rest, appearance_carry)
+                let scheme_reports: Vec<str> = hrx.0
+                chunk_rest = hrx.1
+                appearance_carry = hrx.2
                 let parsed = client.mouse.parse_stream(chunk_rest, mouse_carry)
                 let mouses: Vec<client.mouse.MouseEvent> = parsed.0
                 let key_bytes: Vec<u8> = parsed.1
                 mouse_carry = parsed.2
                 // P9 (UG7): outer focus events (herdr input.rs:316-328 —
                 // gained repaints under ui.redraw_on_focus_gained; lost
-                // clears link hover, which venule does not have).
+                // clears link hover, which venule does not have). A gained
+                // event also re-queries the host appearance (herdr
+                // client/mod.rs:965-966 + raw_input.rs:995-998).
                 let fi: u64 = 0
                 while fi + 3 <= focus_events.len() {
-                    if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 73 && redraw_on_focus { dirty = true }
+                    if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 73 {
+                        if redraw_on_focus { dirty = true }
+                        let rq = client.config.host_appearance_query_sequence()
+                        let _: i64 = client.host.write(rq)
+                    }
                     fi = fi + 3
+                }
+                // P-AUDIT (settings residual 2): apply the appearance report
+                // — herdr shell/input.rs:335-347 (host_appearance set
+                // explicit; the palette re-resolves under auto_switch;
+                // repaint). An unknown (-1) report leaves the state.
+                let ri: u64 = 0
+                while ri < scheme_reports.len() {
+                    let ap = client.config.parse_host_color_scheme_report(scheme_reports[ri])
+                    if ap != client.theme.AP_NONE {
+                        host_appearance = ap
+                        if theme_runtime_state.auto_switch {
+                            active_palette = client.theme.resolve_effective(theme_runtime_state, host_appearance)
+                            settings_open_palette = active_palette
+                            dirty = true
+                        }
+                    }
+                    ri = ri + 1
                 }
                 // P6h: mouse events route BEFORE the chunk's keys — the two
                 // streams are independent (herdr's event loop interleaves
@@ -1873,17 +1926,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 note = "sound: ${st}"
                                 note_ticks = 20
                             } else if settings_section == 3 {
-                                if settings_toast == "system" { settings_toast = "tui" }
-                                else if settings_toast == "tui" { settings_toast = "off" }
-                                else { settings_toast = "system" }
+                                // P-AUDIT (settings residual 1): herdr's four
+                                // choices cycle in its own order (settings.rs:
+                                // 19-27 toast_index: Off=0, Herdr=1, Terminal=2,
+                                // System=3) — off -> inside herdr -> via
+                                // terminal -> via system -> off.
+                                if settings_toast == "off" { settings_toast = "tui" }
+                                else if settings_toast == "tui" { settings_toast = "terminal" }
+                                else if settings_toast == "terminal" { settings_toast = "system" }
+                                else { settings_toast = "off" }
                                 // P9 (UG6): persist — venule "tui" maps to
                                 // herdr's in-app "herdr" delivery (the
                                 // read-side mapping is config.blood's
-                                // toast_delivery_venule; write.rs:37-46).
-                                let hd = if settings_toast == "tui" { "herdr" } else { settings_toast }
+                                // toast_delivery_venule; the write side is
+                                // toast_delivery_herdr, write.rs:37-46).
+                                let hd = client.config.toast_delivery_herdr(settings_toast)
                                 let cur_text = std.sys.Fs.read_text(cfg_path) ?? ""
                                 let _: bool = client.config.save_text(cfg_path, client.config.apply_toast_edit(cur_text, hd)) ?? false
-                                note = "toast delivery: ${settings_toast}"
+                                note = "toast delivery: ${client.overlays.toast_delivery_label(settings_toast)}"
                                 note_ticks = 20
                             }
                         }

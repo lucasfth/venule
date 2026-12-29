@@ -572,21 +572,30 @@ priv fn surface_line_with_sel(input: DesktopInput, row: u64, cols: u64) -> str {
 // surface's bottom row), else the SURFACE's bottom row (herdr render.rs:
 // 41-43: Terminal mode + no endpoint error -> render_mode_bar returns
 // None; the surface shows through). Venule's "idle" = no mode segment and
-// no transient note (main.blood computes the flag).
+// no transient note (main.blood computes the flag). The surface spans the
+// frame rows below the header — the mobile_header rows (1 or 2, herdr
+// config.rs:396) or the single tab-bar row — so the bottom row shows the
+// last surface row the body did not draw (herdr pane_surface =
+// rows - header_height, config.rs:398-399).
 priv fn desktop_bottom_row(input: DesktopInput, rows: u64, cols: u64) -> str {
     if input.mode_bar {
         return mode_bar_row(input.mode_label, input.hint, cols, input.palette)
     }
-    let sr: u64 = if rows >= 2 { rows - 2 } else { 0 }
+    let hdr_lines: Vec<str> = if input.mobile_header.len() > 0 { input.mobile_header.split("\r\n") } else { Vec.new() }
+    let hdr_h: u64 = if hdr_lines.len() == 0 { 1 } else { hdr_lines.len() }
+    let sr: u64 = if rows >= hdr_h + 2 { rows - hdr_h - 1 } else { 0 }
     if input.surface.has && sr < input.surface.height {
         return surface_line_with_sel(input, sr, cols)
     }
     client.render.cell("", cols, " ")
 }
 
-// The full desktop frame: tab bar + surface area + mode bar (rows x cols).
-// The bottom row is the mode bar only when visible (input.mode_bar);
-// idle frames show the surface's bottom row (herdr parity).
+// The full desktop frame: header (tab bar or the mobile header) + surface
+// area + mode bar (rows x cols). The bottom row is the mode bar only when
+// visible (input.mode_bar); idle frames show the surface's bottom row
+// (herdr parity). Audit R3: the mobile header spans 1 or 2 rows (herdr
+// rows.min(2) — config.rs:396) and the surface area starts below it
+// (herdr pane_surface = rows - header_height — config.rs:398-399).
 pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 {
@@ -595,26 +604,35 @@ pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
     }
     let body: Vec<str> = Vec.new()
     // P10/UG15: the mobile layout replaces the tab-bar row with the mobile
-    // header (herdr render_mobile_header — mobile.rs:50-73).
-    if input.mobile_header.len() > 0 {
-        body.push(client.render.cell(input.mobile_header, cols, " "))
+    // header (herdr render_mobile_header — mobile.rs:50-73). The header
+    // may span 2 rows (the agent summary row — audit R3).
+    let hdr_lines: Vec<str> = if input.mobile_header.len() > 0 { input.mobile_header.split("\r\n") } else { Vec.new() }
+    let hdr_h: u64 = if hdr_lines.len() == 0 { 1 } else { hdr_lines.len() }
+    if hdr_lines.len() > 0 {
+        let hi: u64 = 0
+        while hi < hdr_lines.len() {
+            body.push(client.render.cell(hdr_lines[hi].clone(), cols, " "))
+            hi = hi + 1
+        }
     } else {
         body.push(tab_bar_row(input.tstrip, cols, input.palette))
     }
-    if rows == 2 {
-        // No surface area: tab bar + the bottom row (mode bar or the
-        // surface's only row when suppressed).
-        body.push(desktop_bottom_row(input, rows, cols))
+    if rows <= hdr_h + 1 {
+        // No surface area: the header (+ the bottom row when it fits —
+        // herdr pane_surface height 0 leaves the header as the frame).
+        if rows > hdr_h {
+            body.push(desktop_bottom_row(input, rows, cols))
+        }
         return std.text.join(body, "\r\n")
     }
-    // Surface area: rows 1..=rows-1 (rows-1 rows — the declared surface
-    // size). The mode bar overwrites the last one (herdr parity); when it
+    // Surface area: the frame rows below the header down to the bottom
+    // row. The mode bar overwrites the last one (herdr parity); when it
     // is suppressed (idle), the surface's bottom row shows (herdr
     // render.rs:41-43 + composition.rs:344-352 restore_mode_bar).
-    let i: u64 = 1
-    while i < rows - 1 {
+    let i: u64 = hdr_h
+    while i + 1 < rows {
         if input.surface.has {
-            body.push(surface_line_with_sel(input, i - 1, cols))
+            body.push(surface_line_with_sel(input, i - hdr_h, cols))
         } else {
             // Degraded: placeholder rows (main.blood keeps the pre-P7
             // single-pane frame when the endpoint never connected at all).
@@ -952,4 +970,53 @@ test "fit_visible and tab_segments measure in cells" {
     assert segs6[0].x1 - segs6[0].x0 + 1 == 4
     let segs3 = tab_segments(tabs, "w9", 3)
     assert segs3.len() == 0
+}
+
+test "desktop_frame renders the two-row mobile header + the surface below (audit R3)" {
+    // herdr config.rs:396-399 — the mobile header is rows.min(2) rows and
+    // the surface area starts below it. A 40x10 frame with a 2-row mobile
+    // header: header rows 0-1, surface rows 2-8 (surface rows 0-6), the
+    // bottom row = the last declared surface row (7).
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    let r = 0u64
+    while r < 8 {
+        let c = 0u64
+        while c < 40 {
+            cells.push(client.endpoint.PopupCell { symbol: "${r}", fg: 0, bg: 0, modifier: 0, skip: false })
+            c = c + 1
+        }
+        r = r + 1
+    }
+    let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 40, height: 8, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
+    let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
+    let (tstrip, _) = tab_strip(tabs, "w9", 40, 0, false)
+    let hl = client.mobilelayout.header_lines("●", "personal", "tab zsh", " ◉ 1 blocked · 1 idle", "", 40, 10)
+    assert hl.len() == 2
+    let hdr = std.text.join(hl, "\r\n")
+    let input = DesktopInput { surface: surf.clone(), tabs: tabs.clone(), focused_workspace_id: "w9", mode_label: "", hint: "", sel_idx: 0, total: 1, sel_pane_id: "w9:p1", palette: client.theme.catppuccin(), mobile_header: hdr.clone(), tstrip: tstrip.clone(), mode_bar: false, term_sel: client.mouse.empty_term_sel() }
+    let f = desktop_frame(10, 40, input)
+    let lines = f.split("\r\n")
+    assert lines.len() == 10
+    // The header rows render verbatim (status + the 2-row switch button).
+    assert lines[0] == hl[0]
+    assert lines[1] == hl[1]
+    // The surface starts below the header: row 2 = surface row 0, row 8 =
+    // surface row 6; the bottom row = surface row 7 (the last declared row).
+    assert lines[2].contains("0")
+    assert lines[8].contains("6")
+    assert lines[9].contains("7")
+    // The mode bar overwrites the bottom row (herdr parity).
+    let input_mb = DesktopInput { surface: surf.clone(), tabs: tabs.clone(), focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1", palette: client.theme.catppuccin(), mobile_header: hdr.clone(), tstrip: tstrip.clone(), mode_bar: true, term_sel: client.mouse.empty_term_sel() }
+    let fmb = desktop_frame(10, 40, input_mb)
+    let lmb = fmb.split("\r\n")
+    assert lmb.len() == 10
+    assert lmb[9].contains("PREFIX")
+    // rows == 3: header + the bottom row (surface row 0); no surface body.
+    let f3 = desktop_frame(3, 40, input)
+    let l3 = f3.split("\r\n")
+    assert l3.len() == 3
+    assert l3[2].contains("0")
+    // rows == 2: the header only (herdr pane_surface height 0).
+    let f2 = desktop_frame(2, 40, input)
+    assert f2.split("\r\n").len() == 2
 }

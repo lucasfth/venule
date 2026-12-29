@@ -1,0 +1,20 @@
+ switch                                 │ close   
+──────────────────────────────────────────────────
+ workspaces───────────────────────────────────────
+ > · [1] ecoray — tab EcoRay                      
+   ● [2] personal · focused — tab 3 · 3/3         
+ agents───────────────────────────────────────────
+   huginn — ⏳ 1 subagent (task) · mobile residual─
+ actions──────────────────────────────────────────
+   new workspace                                  
+   new tab                                        
+   menu                                           
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+ up/down · enter · esc                            

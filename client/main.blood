@@ -383,6 +383,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // P10/UG14 (DESIGN-p10 §2): the IME input-source reconcile state
         // (herdr input_source.rs — desired vs active + pending).
         let input_source_state = client.ime.initial_state()
+        let outer_focused = true
+        // Audit residual: the outer focus state (herdr input.rs:316-329 —
+        // OuterFocusGained/Lost sets outer_focused; input_source.rs:28
+        // pauses the reconcile on focus loss; endpoints.rs:459 defaults
+        // to focused). Venule previously hardcoded the reconcile's focus
+        // argument — the focus events are already extracted
+        // (client.keymaps.extract_focus); track the state here.
         // P10/UG11 (DESIGN-p10 §2): the worktree overlay state (create/
         // open/remove — herdr worktrees.rs:26-160).
         let wt_create_active = false
@@ -511,9 +518,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // client/shell/state.rs:1231-1237). The mode bar renders INSIDE
             // that area (over its bottom row), so only the tab bar is
             // subtracted here.
+            // Audit R3: the mobile layout's header is rows.min(2) rows
+            // (herdr config.rs:396-399 — pane_surface = rows -
+            // header_height) — the surface declaration subtracts the
+            // header height, not only the tab-bar row.
             let sidebar_width = client.config.ui_sidebar_column(cfg, cols, sidebar_mode)
             let main_cols = if cols > sidebar_width { cols - sidebar_width } else { cols }
-            let surf_rows = if rows >= 2 { rows - 1 } else { rows }
+            let mob_hello = !sidebar_mode && client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg))
+            let surf_top = if mob_hello { client.mobilelayout.header_height(rows) } else { 1u64 }
+            let surf_rows = if rows >= surf_top + 1 { rows - surf_top } else { rows }
             let hello_ok = if term_mode.len() > 0 {
                 // P10/UG16: the terminal mode opens with TerminalHello (tag
                 // 0) — the connection must be TerminalPending for the mode
@@ -657,7 +670,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 
         // P10/UG15: the mobile header + switcher frame ("" when the mobile
         // layout is inactive or the switcher is closed).
-        let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+        let mobile_hdr = mobile_header_for(cfg, cols, rows, sidebar_mode, ep_session.snapshot)
         let mobile_switcher = ""
         if mobile_switcher_active {
             let (msf, msc) = mobile_switcher_frame_for(cfg, ep_session.snapshot, mobile_switcher_sel, mobile_switcher_scroll, rows, cols)
@@ -712,7 +725,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if ep_raw >= 0 {
                         let sidebar_width = client.config.ui_sidebar_column(cfg, cols, sidebar_mode)
                         let main_cols = if cols > sidebar_width { cols - sidebar_width } else { cols }
-                        let sr = if rows >= 2 { rows - 1 } else { rows }
+                        // Audit R3: the mobile header is rows.min(2) rows
+                        // (herdr config.rs:396-399) — the re-declared
+                        // surface subtracts the header height.
+                        let mob_rsz = !sidebar_mode && client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg))
+                        let surf_top_r = if mob_rsz { client.mobilelayout.header_height(rows) } else { 1u64 }
+                        let sr = if rows >= surf_top_r + 1 { rows - surf_top_r } else { rows }
                         let _: Option<std.sys.IoError> = try { { client.endpoint.send_resize(ep_fd, main_cols, sr)?; Option.None } } catch { e => Option.Some(e) }
                     }
                 }
@@ -820,7 +838,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // is false; the pending flag is the contract surface for the
             // Carbon FFI hook).
             let wants_ascii = client.ime.wants_ascii_input(prefix_active, navigate_active, resize_active, copy_active, confirm_active, help_active, wt_remove_active, menu_active)
-            let (ist, isw) = client.ime.reconcile(input_source_state, wants_ascii, true, client.config.experimental_switch_ascii_input_source_in_prefix(cfg))
+            let (ist, isw) = client.ime.reconcile(input_source_state, wants_ascii, outer_focused, client.config.experimental_switch_ascii_input_source_in_prefix(cfg))
             input_source_state = ist
             if isw {
                 // The deferred TIS hook completes the switch.
@@ -989,11 +1007,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // state.rs:951 Option<bool>) — the notification
                 // suppression gate needs them (notification_policy.rs:
                 // 196-197: suppress_external = target_active &&
-                // outer_focused != Some(false)).
+                // outer_focused != Some(false)). Audit residual: the
+                // gained/lost state feeds the IME reconcile
+                // (input_source.rs:28 pauses on lost focus).
                 let fi: u64 = 0
                 while fi + 3 <= focus_events.len() {
                     if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 73 {
                         ep_session.outer_focused = 1
+                        // Gained (herdr input.rs:316-322).
+                        outer_focused = true
                         if redraw_on_focus { dirty = true }
                         let rq = client.config.host_appearance_query_sequence()
                         let _: i64 = client.host.write(rq)
@@ -1010,7 +1032,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             let _: i64 = client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l")
                         }
                     } else if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 79 {
+                        // Lost (herdr input.rs:324-329 — link hover +
+                        // input leases do not exist in venule).
                         ep_session.outer_focused = 0
+                        outer_focused = false
                     }
                     fi = fi + 3
                 }
@@ -1321,6 +1346,117 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         }
                         // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
                         continue
+                    }
+
+                    // --- Audit R2: the mobile switcher taps (herdr
+                    // handle_mobile_mouse — mobile.rs:944-1105). The mobile
+                    // header's switch button is a touch target: a left press
+                    // inside it opens the switcher — the SAME shared state
+                    // the WorkspacePicker keybind drives (the .WorkspacePicker
+                    // path below). Inside the open switcher: the wheel
+                    // scrolls, the close button closes, item rows activate
+                    // (sections are consumed as no-ops — herdr's
+                    // mobile_targets carry no target for sections). Gated
+                    // like herdr (mobile.rs:951-954): the mobile layout
+                    // active, no overlay open — popup/picker/menu/whatsnew/
+                    // announcement/wt overlays + copy mode already consumed
+                    // above; the desktop navigate overlay + the modal
+                    // overlays exclude here.
+                    let mob_tap = !sidebar_mode && !navigate_active && !copy_active && !confirm_active && !help_active && !settings_active && client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg))
+                    if mob_tap {
+                        if mobile_switcher_active {
+                            // Navigate-mode events (herdr mobile.rs:969-1105).
+                            if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
+                                let sitems = client.mobilelayout.switcher_items(
+                                    ep_session.snapshot.workspaces.clone(),
+                                    ep_session.snapshot.focused_workspace_id.clone(),
+                                    ep_session.snapshot.tabs.clone(),
+                                    ep_session.snapshot.agents.clone(),
+                                    client.config.ui_status_indicators(cfg)
+                                )
+                                let viewport = if rows > 3 { rows - 3 } else { rows }
+                                let mx = client.mobilelayout.max_scroll(sitems, viewport)
+                                if me.kind == client.mouse.KIND_SCROLL_UP {
+                                    // herdr: saturating_sub(2) per notch.
+                                    mobile_switcher_scroll = if mobile_switcher_scroll >= 2 { mobile_switcher_scroll - 2 } else { 0 }
+                                } else {
+                                    // herdr: (scroll + 2).min(max_scroll).
+                                    mobile_switcher_scroll = if mobile_switcher_scroll + 2 < mx { mobile_switcher_scroll + 2 } else { mx }
+                                }
+                                dirty = true
+                                continue
+                            }
+                            if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT {
+                                if client.mobilelayout.switcher_close_hit(cols, me.col, me.row) {
+                                    // herdr mobile.rs:995-1000: close -> Terminal.
+                                    mobile_switcher_active = false
+                                    dirty = true
+                                    continue
+                                }
+                                let sitems = client.mobilelayout.switcher_items(
+                                    ep_session.snapshot.workspaces.clone(),
+                                    ep_session.snapshot.focused_workspace_id.clone(),
+                                    ep_session.snapshot.tabs.clone(),
+                                    ep_session.snapshot.agents.clone(),
+                                    client.config.ui_status_indicators(cfg)
+                                )
+                                let viewport = if rows > 3 { rows - 3 } else { rows }
+                                let ir = client.mobilelayout.switcher_item_row(rows, me.row, viewport)
+                                if ir >= 0 {
+                                    let idx = mobile_switcher_scroll + ir.to_u64()
+                                    if idx < sitems.len() {
+                                        mobile_switcher_sel = idx
+                                        let sit = sitems[idx].clone()
+                                        // Sections carry no target — herdr
+                                        // consumes the tap as a no-op.
+                                        if sit.kind != "section" {
+                                            let src_ws = ep_session.snapshot.focused_workspace_id.clone()
+                                            let act = mobile_switcher_activate(sit, src_ws)
+                                            note = act.0
+                                            note_ticks = 30
+                                            if act.1 {
+                                                panes = client.api.pane_list() ?? Vec.new()
+                                                workspaces = client.api.workspace_list() ?? Vec.new()
+                                                groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                                total = panes.len()
+                                                if total > 0 && sel >= total { sel = total - 1 }
+                                            }
+                                            if act.2 {
+                                                menu_active = true
+                                                menu_sel = 0
+                                            }
+                                            mobile_switcher_active = false
+                                        }
+                                    }
+                                    dirty = true
+                                    continue
+                                }
+                            }
+                            // All other switcher events are consumed (herdr
+                            // returns true for every Navigate-mode event).
+                            continue
+                        }
+                        if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT {
+                            if client.mobilelayout.switch_button_hit(cols, rows, me.col, me.row) {
+                                // Open the switcher — the shared keyboard-
+                                // path state (herdr mobile.rs:963-974).
+                                mobile_switcher_active = true
+                                mobile_switcher_sel = 0
+                                mobile_switcher_scroll = 0
+                                let sitems = client.mobilelayout.switcher_items(
+                                    ep_session.snapshot.workspaces.clone(),
+                                    ep_session.snapshot.focused_workspace_id.clone(),
+                                    ep_session.snapshot.tabs.clone(),
+                                    ep_session.snapshot.agents.clone(),
+                                    client.config.ui_status_indicators(cfg)
+                                )
+                                mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                note = "switcher — j/k select · enter activate · esc close"
+                                note_ticks = 80
+                                dirty = true
+                                continue
+                            }
+                        }
                     }
 
                     // S4: wheel over the sidebar scrolls the LIST (herdr mouse.rs:
@@ -2169,55 +2305,23 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         } else if label == "enter" {
                             if mobile_switcher_sel < sitems.len() {
                                 let sit = sitems[mobile_switcher_sel].clone()
-                                if sit.kind == "workspace" {
-                                    let wok = client.api.workspace_focus(sit.target.clone()) ?? false
-                                    if wok { note = "focused workspace ${sit.target}" } else { note = "ERR workspace.focus failed" }
-                                } else if sit.kind == "agent" {
-                                    let pok = client.api.pane_focus(sit.target.clone()) ?? false
-                                    if pok { note = "focused pane ${sit.target}" } else { note = "ERR pane.focus failed" }
-                                } else if sit.target == "new_workspace" {
-                                    let src_ws = ep_session.snapshot.focused_workspace_id.clone()
-                                    let wc = client.api.workspace_create(src_ws, true) ?? ("", "", "")
-                                    if wc.0.is_empty() {
-                                        note = "ERR workspace.create failed"
-                                    } else {
-                                        note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
-                                        panes = client.api.pane_list() ?? Vec.new()
-                                        workspaces = client.api.workspace_list() ?? Vec.new()
-                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
-                                        total = panes.len()
-                                        if total > 0 && sel >= total { sel = total - 1 }
-                                    }
-                                } else if sit.target == "new_tab" {
-                                    // T4 (audit) via the shared NewTab path:
-                                    // herdr's mobile NewTab target records the
-                                    // NewTab action (mobile.rs:1064-1070),
-                                    // which creates with focus:TRUE (the same
-                                    // actions.rs:1021-1030 path). Selection
-                                    // syncs to the returned root pane.
-                                    let nws = ep_session.snapshot.focused_workspace_id.clone()
-                                    let nws2 = if nws.is_empty() && total > 0 { panes[sel].workspace_id.clone() } else { nws }
-                                    let ids = client.api.tab_create("", true, nws2) ?? ("", "")
-                                    if ids.0.is_empty() {
-                                        note = "ERR tab.create failed"
-                                    } else {
-                                        note = "created tab ${ids.0} (focused)"
-                                        panes = client.api.pane_list() ?? Vec.new()
-                                        workspaces = client.api.workspace_list() ?? Vec.new()
-                                        groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
-                                        total = panes.len()
-                                        if total > 0 {
-                                            for i in 0..panes.len() {
-                                                if panes[i].pane_id == ids.1 { sel = i }
-                                            }
-                                            if sel >= total { sel = total - 1 }
-                                        }
-                                    }
-                                } else if sit.target == "menu" {
+                                // The shared activation (audit R2: the same
+                                // code the switcher taps run).
+                                let src_ws = ep_session.snapshot.focused_workspace_id.clone()
+                                let act = mobile_switcher_activate(sit, src_ws)
+                                note = act.0
+                                note_ticks = 30
+                                if act.1 {
+                                    panes = client.api.pane_list() ?? Vec.new()
+                                    workspaces = client.api.workspace_list() ?? Vec.new()
+                                    groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
+                                    total = panes.len()
+                                    if total > 0 && sel >= total { sel = total - 1 }
+                                }
+                                if act.2 {
                                     menu_active = true
                                     menu_sel = 0
                                 }
-                                note_ticks = 30
                             }
                             mobile_switcher_active = false
                             navigate_active = false
@@ -4717,7 +4821,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     eff_hint0
                 }
                 // P10/UG15: the mobile header + switcher frame.
-                let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+                let mobile_hdr = mobile_header_for(cfg, cols, rows, sidebar_mode, ep_session.snapshot)
                 let mobile_switcher = ""
                 if mobile_switcher_active {
                     let (msf, msc) = mobile_switcher_frame_for(cfg, ep_session.snapshot, mobile_switcher_sel, mobile_switcher_scroll, rows, cols)
@@ -4890,12 +4994,55 @@ priv fn clipboard_image_bridge(ep_fd: std.os.Fd, panes: Vec<client.api.PaneRef>,
 
 // Render one frame: the sidebar view, the P7 TILED DESKTOP (tab bar +
 // server-rendered pane surface + mode bar), or — when the endpoint never
-// P10/UG15: the mobile header line (herdr render_header_status —
-// mobile.rs:75-145): the focused workspace's status icon + label + the
-// compact tab status, with the 10-column switch button (herdr
-// MOBILE_BUTTON_WIDTH). "" when the mobile layout is inactive (or the
-// sidebar owns the frame — herdr's mobile has no sidebar).
-priv fn mobile_header_for(cfg: client.config.ParsedConfig, cols: u64, sidebar_mode: bool, snap: client.endpoint.Snapshot) -> str {
+// The switcher item activation (audit R2: shared by the keyboard enter
+// path and the tap path — herdr's handle_mobile_mouse item targets run
+// the same focus_or_activate / record_binding actions, mobile.rs:
+// 1013-1090). Returns (note, panes_refresh, menu_open): the workspace/
+// agent targets focus through the API; new_workspace/new_tab refresh the
+// pane + workspace lists; menu opens the global menu.
+priv fn mobile_switcher_activate(sit: client.mobilelayout.SwitchItem, src_ws: str) -> (str, bool, bool) needs { std.sys.Unix, std.sys.Net } {
+    let note = ""
+    let refresh = false
+    let menu_open = false
+    if sit.kind == "workspace" {
+        let wok = client.api.workspace_focus(sit.target.clone()) ?? false
+        if wok { note = "focused workspace ${sit.target}" } else { note = "ERR workspace.focus failed" }
+    } else if sit.kind == "agent" {
+        let pok = client.api.pane_focus(sit.target.clone()) ?? false
+        if pok { note = "focused pane ${sit.target}" } else { note = "ERR pane.focus failed" }
+    } else if sit.target == "new_workspace" {
+        let wc = client.api.workspace_create(src_ws, true) ?? ("", "", "")
+        if wc.0.is_empty() {
+            note = "ERR workspace.create failed"
+        } else {
+            note = "created workspace ${wc.0} (tab ${wc.1}, pane ${wc.2})"
+            refresh = true
+        }
+    } else if sit.target == "new_tab" {
+        let ids = client.api.tab_create("", true, src_ws) ?? ("", "")
+        if ids.0.is_empty() {
+            note = "ERR tab.create failed"
+        } else {
+            note = "created tab ${ids.0} (focused)"
+            refresh = true
+        }
+    } else if sit.target == "menu" {
+        menu_open = true
+    }
+    (note, refresh, menu_open)
+}
+
+// P10/UG15 + audit R3: the mobile header (herdr render_mobile_header —
+// mobile.rs:50-73; render_header_status:75-145; render_header_button:
+// 147-201): the focused workspace's status icon + label + the compact
+// tab status, with the 10-column switch button (herdr
+// MOBILE_BUTTON_WIDTH). The header spans herdr's rows.min(2) rows
+// (config.rs:396): the second row carries the agent summary
+// (render_agent_summary — mobile.rs:236-359) and the switch button
+// carries the blocked-agent badge (mobile.rs:186-199). "" when the
+// mobile layout is inactive (or the sidebar owns the frame — herdr's
+// mobile has no sidebar).
+priv fn mobile_header_for(cfg: client.config.ParsedConfig, cols: u64, rows: u64, sidebar_mode: bool, snap: client.endpoint.Snapshot) -> str {
     if sidebar_mode || !client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
         return ""
     }
@@ -4925,7 +5072,16 @@ priv fn mobile_header_for(cfg: client.config.ParsedConfig, cols: u64, sidebar_mo
         }
     }
     let ts = if found { client.mobilelayout.compact_tab_status(tab_labels, active) } else { "tab 1" }
-    client.mobilelayout.header_line(icon, label, ts, cols)
+    // Audit R3: the agent summary (the second header row, herdr
+    // render_agent_summary at the status width) + the blocked badge on
+    // the switch button (herdr render_header_button:186-199).
+    let btn_w = if client.mobilelayout.BUTTON_WIDTH < cols { client.mobilelayout.BUTTON_WIDTH } else { cols }
+    let status_w = if cols > btn_w + 1 { cols - btn_w - 1 } else { 0u64 }
+    let summary = client.mobilelayout.agent_summary(snap.agents.clone(), indicators, status_w)
+    let badge = if client.mobilelayout.blocked_agents(snap.agents.clone()) { client.agentpanel.status_icon("blocked", indicators) } else { "" }
+    let hl = client.mobilelayout.header_lines(icon, label, ts, summary, badge, cols, rows)
+    if hl.len() == 0 { return "" }
+    std.text.join(hl, "\r\n")
 }
 
 // P10/UG15: the mobile switcher frame + the scroll-follow offset (herdr

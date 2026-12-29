@@ -23,11 +23,15 @@ namespace client.mobilelayout
 //
 // Divergences (DESIGN-p10 §3.7): venule renders the mobile layout as
 // full-view text frames (the desktop frame's tab-bar row is replaced by the
-// mobile header; the surface + mode bar are unchanged); the switcher is a
-// keyboard-driven overlay (j/k/enter/esc) plus tap hit areas, not a
-// ratatui buffer; the second-line agent summary (render_agent_summary) is
-// folded into the tab-status area; the blocked-agent badge on the button is
-// not ported (the agent section carries blocked states).
+// mobile header); the switcher is a keyboard-driven overlay (j/k/enter/esc)
+// PLUS tap hit areas — audit R2 closed: herdr handle_mobile_mouse parity
+// (mobile.rs:944-1105): the switch button opens the switcher, and inside
+// the open switcher the close button + item rows + wheel scrolls tap.
+// Audit R3 closed: the header is herdr's rows.min(2) geometry — the second
+// row carries the agent summary (render_agent_summary parity, mobile.rs:
+// 236-359) and the switch button carries the blocked-agent badge
+// (render_header_button parity, mobile.rs:186-199). Per-span colors are
+// style-only in herdr; venule's text frames do not carry them.
 // ---------------------------------------------------------------------------
 
 // herdr mobile.rs:12 — the switch/close button width.
@@ -49,10 +53,28 @@ priv fn truncate_to(s: str, width: u64) -> str {
     out
 }
 
+// herdr ui/text.rs:7-20 truncate_end: the text unchanged when it fits;
+// else a (width-1)-wide prefix + "…" (width 1 -> "…", 0 -> ""). Venule
+// counts codepoints (the truncate_to convention above — ASCII-safe for
+// the header; CJK widths approximate).
+priv fn truncate_end_to(s: str, width: u64) -> str {
+    if client.render.vis_width(s) <= width { return s.clone() }
+    if width == 0 { return "" }
+    if width == 1 { return "…" }
+    "${truncate_to(s, width - 1)}…"
+}
+
 // UG15: the mobile layout is active at cols <= the configured threshold
 // (default 64 — client.config.ui_mobile_width_threshold).
 pub fn mobile_active(cols: u64, threshold: u64) -> bool {
     cols > 0 && cols <= threshold
+}
+
+// herdr config.rs:396 — the mobile header height: rows.min(2). The header
+// occupies the first `header_height(rows)` rows; the pane surface starts
+// below it (config.rs:398-399 pane_surface = rows - header_height).
+pub fn header_height(rows: u64) -> u64 {
+    if rows < 2 { rows } else { 2 }
 }
 
 // The compact tab status (herdr compact_tab_status:215-234): "tab <label>"
@@ -69,38 +91,180 @@ pub fn compact_tab_status(tab_labels: Vec<str>, active: u64) -> str {
     "tab ${tab_labels[act]} · ${act + 1}/${tab_labels.len()}"
 }
 
-// The mobile header line (herdr render_mobile_header:50-73 +
-// render_header_status:75-145): " <icon> <label>" + the tab status
-// right-aligned, then the 10-column switch button ("│" + centered
-// "switch").
-pub fn header_line(icon: str, label: str, tab_status: str, cols: u64) -> str {
-    if cols == 0 { return "" }
+// herdr mobile.rs:186-199 — the blocked badge on the switch button:
+// status_icon(Blocked) in the button's top-right corner when ANY agent is
+// blocked. Venule derives the flag from the snapshot's agent statuses.
+pub fn blocked_agents(agents: Vec<client.endpoint.SnapshotAgent>) -> bool {
+    let ai = 0u64
+    while ai < agents.len() {
+        if agents[ai].agent_status == "blocked" { return true }
+        ai = ai + 1
+    }
+    false
+}
+
+// herdr mobile.rs:236-359 render_agent_summary — the mobile header's
+// second row: the agent counts. Only blocked/done/working/idle are counted
+// (herdr's counts array — unknown agents drop out); " no agents" at zero,
+// " all idle" when nothing is pending; else "<sym> <n> <label>" segments
+// joined " · " fitted to `width`, the remainder omitted with " …". Under
+// Dots, blocked -> "◉" and done -> "●" are special-cased and working/idle
+// are text-only (mobile.rs:283-295); other indicator styles use
+// status_icon for every status. Venule's text frames carry no per-span
+// colors — herdr's bold-first/dim-later styling is style-only there.
+pub fn agent_summary(agents: Vec<client.endpoint.SnapshotAgent>, indicators: str, width: u64) -> str {
+    if width == 0 { return "" }
+    let nb = 0u64
+    let nd = 0u64
+    let nw = 0u64
+    let ni = 0u64
+    let ai = 0u64
+    while ai < agents.len() {
+        let st = agents[ai].agent_status
+        if st == "blocked" { nb = nb + 1 }
+        else if st == "done" { nd = nd + 1 }
+        else if st == "working" { nw = nw + 1 }
+        else if st == "idle" { ni = ni + 1 }
+        ai = ai + 1
+    }
+    let total = nb + nd + nw + ni
+    if total == 0 { return client.render.cell(" no agents", width, " ") }
+    if nb + nd + nw == 0 { return client.render.cell(" all idle", width, " ") }
+    // herdr's count order: blocked, done, working, idle.
+    let counts: Vec<u64> = Vec.new()
+    counts.push(nb)
+    counts.push(nd)
+    counts.push(nw)
+    counts.push(ni)
+    let labels: Vec<str> = Vec.new()
+    labels.push("blocked")
+    labels.push("done")
+    labels.push("working")
+    labels.push("idle")
+    // herdr draws the first segment at area.x + 1 — column 0 stays blank.
+    let out = " "
+    let x = 1u64 // herdr starts the first segment at area.x + 1
+    let shown = 0u64
+    let omitted = false
+    let si = 0u64
+    while si < 4 {
+        let count = counts[si]
+        let status = labels[si]
+        si = si + 1
+        if count == 0 { continue }
+        let symbol = ""
+        if indicators == "symbols" {
+            symbol = client.agentpanel.status_icon(status, indicators)
+        } else if status == "blocked" {
+            symbol = "◉"
+        } else if status == "done" {
+            symbol = "●"
+        }
+        let text = if symbol.len() > 0 { "${symbol} ${count} ${status}" } else { "${count} ${status}" }
+        let sep = if shown == 0 { "" } else { " · " }
+        let needed = client.render.vis_width(sep) + client.render.vis_width(text)
+        // herdr: area.right() - x < needed -> omit the rest.
+        if width < x + needed {
+            omitted = true
+            break
+        }
+        out = "${out}${sep}${text}"
+        x = x + needed
+        shown = shown + 1
+    }
+    // herdr: the " …" marker when the remainder was omitted and >= 2 cells
+    // are left at the cut point.
+    if omitted && width >= x + 2 {
+        out = "${out} …"
+    }
+    client.render.cell(out, width, " ")
+}
+
+// The mobile header rows (herdr render_mobile_header:50-73 +
+// render_header_status:75-145 + render_header_button:147-201): a status
+// area (icon + label left, compact tab status right-aligned) + ONE gap
+// column + the 10-column switch button. The button's label row: "switch"
+// centered on the second row when the header is 2 rows (herdr
+// label_y = area.y + 1 — mobile.rs:169), else the first. The blocked badge
+// replaces the button's top-right corner cell when `badge` is non-empty.
+// When the header is 2 rows, row 2 carries the agent summary across the
+// status width (render_agent_summary at Rect(status) — mobile.rs:139-145).
+pub fn header_lines(icon: str, label: str, tab_status: str, summary: str, badge: str, cols: u64, rows: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let h = header_height(rows)
+    if cols == 0 || h == 0 { return out }
     let btn_w = if BUTTON_WIDTH < cols { BUTTON_WIDTH } else { cols }
-    // The button cell: "│" + "switch" centered + trailing fill to btn_w
-    // (herdr render_header_button:50-73 — "│" + the centered label inside
-    // the button rect).
+    // herdr mobile.rs:70-72: status_width = button.x - area.x - 1 (the
+    // gap column before the button); saturating at 0 for narrow terminals.
+    let status_w = if cols > btn_w + 1 { cols - btn_w - 1 } else { 0u64 }
+    // The button's label centering (herdr render_header_button:170-176:
+    // label_x = area.x + 1 + (area.width - (1 + label_width)) / 2).
     let label_w = 6u64 // "switch"
     let inner = if btn_w > 1 { btn_w - 1 } else { btn_w }
     let pad = if inner > label_w { (inner - label_w) / 2 } else { 0u64 }
     let tail_pad = if btn_w > 1 + pad + label_w { btn_w - 1 - pad - label_w } else { 0u64 }
-    let button = "│${std.text.repeat(" ", pad)}switch${std.text.repeat(" ", tail_pad)}"
-    let head_area_w = if cols > btn_w { cols - btn_w } else { cols }
-    // The status area: icon + label left, tab status right.
-    let head = " ${icon} ${label}"
+    let button_body = "│${std.text.repeat(" ", pad)}switch${std.text.repeat(" ", tail_pad)}"
+    let button_blank = "│${std.text.repeat(" ", inner)}"
+    // The status area (herdr render_header_status:75-145): icon at 0..3,
+    // label at 3..name_w (truncate_end to name_w-4), the tab status
+    // right-aligned (put_text at area.right()-tab_width+1, width
+    // tab_width-1 — mobile.rs:126-137).
     let ts_w = client.render.vis_width(tab_status)
-    if head_area_w == 0 {
-        return client.render.cell(button, cols, " ")
-    }
-    if ts_w + 1 <= head_area_w {
-        let head_cut = truncate_to(head, head_area_w - ts_w - 1)
-        let head_w = client.render.vis_width(head_cut)
-        let gap = head_area_w - head_w - ts_w
-        let line = "${head_cut}${std.text.repeat(" ", gap)}${tab_status}${button}"
-        client.render.cell(line, cols, " ")
+    let tab_w = if ts_w + 1 < status_w { ts_w + 1 } else { status_w }
+    let name_w = if status_w > tab_w { status_w - tab_w } else { 0u64 }
+    let ts_x = (if status_w > tab_w { status_w - tab_w } else { 0u64 }) + 1
+    let icon_w = if name_w < 3 { name_w } else { 3 }
+    let icon_cell = client.render.cell(" ${icon} ", icon_w, " ")
+    let label_cut = truncate_end_to(label, if name_w > 4 { name_w - 4 } else { 0u64 })
+    let pre = client.render.cell("${icon_cell}${label_cut}", name_w, " ")
+    let ts_avail = if status_w > ts_x { status_w - ts_x } else { 0u64 }
+    let row0_status = client.render.cell("${client.render.cell(pre, ts_x, " ")}${client.render.cell(tab_status, ts_avail, " ")}", status_w, " ")
+    // The gap column before the button exists only with a status area.
+    let gap = if status_w > 0 { " " } else { "" }
+    // The button rows: the badge (1 cell) replaces the top-right corner
+    // (herdr put_text at area.right()-1, area.y — mobile.rs:186-199).
+    let btn_row0 = if h > 1 { button_blank } else { button_body }
+    let btn_row0 = if badge.len() > 0 {
+        client.render.cell("${truncate_to(btn_row0, btn_w - 1)}${badge}", btn_w, " ")
     } else {
-        let head_cut = truncate_to(head, head_area_w)
-        client.render.cell("${head_cut}${button}", cols, " ")
+        client.render.cell(btn_row0, btn_w, " ")
     }
+    let btn_row1 = client.render.cell(button_body, btn_w, " ")
+    out.push(client.render.cell("${row0_status}${gap}${btn_row0}", cols, " "))
+    if h > 1 {
+        let sum_cell = client.render.cell(summary, status_w, " ")
+        out.push(client.render.cell("${sum_cell}${gap}${btn_row1}", cols, " "))
+    }
+    out
+}
+
+// R2: the switch-button hit area (herdr mobile.rs:60-69 hits.mobile_switch
+// + super::contains — the last min(BUTTON_WIDTH, cols) columns of the
+// header, full header height). main.blood routes a tap to the shared
+// switcher state (the WorkspacePicker keybind path).
+pub fn switch_button_hit(cols: u64, rows: u64, col: u64, row: u64) -> bool {
+    let h = header_height(rows)
+    if h == 0 || cols == 0 { return false }
+    let btn_w = if BUTTON_WIDTH < cols { BUTTON_WIDTH } else { cols }
+    row < h && col >= cols - btn_w
+}
+
+// The switcher close-button hit (herdr hits.mobile_close — the last
+// min(BUTTON_WIDTH, cols) columns of the switcher header row; herdr
+// render_mobile_switcher:394-401). Venule's switcher header is one row
+// (switcher_frame) — the hit matches the rendered geometry.
+pub fn switcher_close_hit(cols: u64, col: u64, row: u64) -> bool {
+    if cols == 0 { return false }
+    let btn_w = if BUTTON_WIDTH < cols { BUTTON_WIDTH } else { cols }
+    row == 0 && col >= cols - btn_w
+}
+
+// The switcher item row offset (herdr's hits.mobile_targets — one row per
+// item in the viewport below the header + rule; sections carry no target
+// and are consumed as no-ops by main.blood). -1 when the row is not an
+// item row. `viewport` = the rendered item window (switcher_frame).
+pub fn switcher_item_row(rows: u64, row: u64, viewport: u64) -> i64 {
+    if row >= 2 && row < 2 + viewport && row < rows { (row - 2).to_i64() } else { -1 }
 }
 
 // The switcher item (herdr MobileItem:14-47 — section headers are not
@@ -255,8 +419,9 @@ test "compact_tab_status matches herdr's shapes" {
     assert compact_tab_status(three, 9) == "tab zsh · 1/3"
 }
 
-test "header_line places the status left and the 10-column button right" {
-    let line = header_line("●", "personal", "tab zsh", 50)
+test "header_lines height 1 places the status left and the 10-column button right" {
+    let hl1 = header_lines("●", "personal", "tab zsh", "", "", 50, 1)
+    let line = hl1[0].clone()
     assert client.render.vis_width(line) == 50
     assert line.starts_with(" ● personal")
     assert line.contains("tab zsh")
@@ -265,7 +430,7 @@ test "header_line places the status left and the 10-column button right" {
     assert line.contains("switch")
     assert line.ends_with("switch  ")
     // A long label truncates before the button.
-    let long = header_line("○", "a very long workspace label indeed", "tab x", 30)
+    let long = header_lines("○", "a very long workspace label indeed", "tab x", "", "", 30, 1)[0].clone()
     assert client.render.vis_width(long) == 30
     assert long.contains("switch")
 }
@@ -349,4 +514,114 @@ test "contains sanity: cell truncation eats over-wide tails" {
     let lines: Vec<str> = "a\r\nb".split("\r\n")
     assert lines.len() == 2
     assert lines[1].contains("b")
+}
+
+test "header_height is herdr's rows.min(2) (config.rs:396)" {
+    assert header_height(0) == 0
+    assert header_height(1) == 1
+    assert header_height(2) == 2
+    assert header_height(30) == 2
+}
+
+test "agent_summary matches herdr's shapes (mobile.rs:236-359)" {
+    let none: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    let s0 = agent_summary(none, "dots", 39)
+    assert client.render.vis_width(s0) == 39
+    assert s0.starts_with(" no agents")
+    let idle_ag = client.endpoint.SnapshotAgent {
+        pane_id: "p1", workspace_id: "w9", tab_id: "t1", name: "", has_name: false,
+        display_agent: "", has_display_agent: false, agent: "", has_agent: false,
+        title: "", has_title: false, terminal_title: "", terminal_title_stripped: "",
+        agent_status: "idle", state_change_seq: 0, state_labels: Vec.new(),
+        tokens: Vec.new(), focused: false
+    }
+    let idle_only: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    idle_only.push(idle_ag.clone())
+    // pending == 0 -> " all idle".
+    assert agent_summary(idle_only, "dots", 39).starts_with(" all idle")
+    let blocked_ag = client.endpoint.SnapshotAgent {
+        pane_id: "p2", workspace_id: "w9", tab_id: "t1", name: "", has_name: false,
+        display_agent: "", has_display_agent: false, agent: "", has_agent: false,
+        title: "", has_title: false, terminal_title: "", terminal_title_stripped: "",
+        agent_status: "blocked", state_change_seq: 0, state_labels: Vec.new(),
+        tokens: Vec.new(), focused: false
+    }
+    let mixed: Vec<client.endpoint.SnapshotAgent> = Vec.new()
+    mixed.push(blocked_ag.clone())
+    mixed.push(idle_ag.clone())
+    assert blocked_agents(mixed)
+    assert !blocked_agents(idle_only)
+    // Dots: blocked -> "◉", done -> "●"; working/idle text-only. The first
+    // segment starts at column 1 (herdr's area.x + 1).
+    let s = agent_summary(mixed, "dots", 39)
+    assert s.starts_with(" ◉ 1 blocked · 1 idle")
+    // Symbols style: status_icon for every status.
+    let s2 = agent_summary(mixed, "symbols", 39)
+    assert s2.starts_with(" × 1 blocked · ○ 1 idle")
+    // Narrow width: the remainder is omitted with the " …" marker.
+    let narrow = agent_summary(mixed, "dots", 14)
+    assert narrow.starts_with(" ◉ 1 blocked …")
+    assert client.render.vis_width(narrow) == 14
+}
+
+test "header_lines renders herdr's two-row mobile header" {
+    let lines = header_lines("●", "personal", "tab zsh", " ◉ 1 blocked · 1 idle", "●", 50, 30)
+    assert lines.len() == 2
+    let r0 = lines[0]
+    let r1 = lines[1]
+    assert client.render.vis_width(r0) == 50
+    assert client.render.vis_width(r1) == 50
+    // Row 1: status left, tab status right-aligned, the button top.
+    assert r0.starts_with(" ● personal")
+    assert r0.contains("tab zsh")
+    assert r0.contains("│")
+    // The 2-row button: "switch" on row 2 (herdr label_y = area.y + 1);
+    // the blocked badge in the button's top-right corner (row 1).
+    assert r0.ends_with("●")
+    assert !r0.contains("switch")
+    assert r1.contains("switch")
+    // Row 2: the agent summary across the status width (39 columns).
+    assert r1.starts_with(" ◉ 1 blocked · 1 idle")
+}
+
+test "header_lines one row, badge and narrow terminals" {
+    // Height 1 (rows=1): "switch" on the single row; the badge replaces
+    // the button's last cell.
+    let lines = header_lines("●", "personal", "tab zsh", "", "×", 50, 1)
+    assert lines.len() == 1
+    assert lines[0].ends_with("×")
+    assert lines[0].contains("switch")
+    // cols == BUTTON_WIDTH: no status area — the button fills the row.
+    let narrow = header_lines("●", "w", "tab zsh", " no agents", "", 10, 30)
+    assert narrow.len() == 2
+    assert client.render.vis_width(narrow[0]) == 10
+    assert narrow[0].starts_with("│")
+    assert !narrow[0].contains("tab zsh")
+    assert narrow[1].contains("switch")
+    // cols == 0: no rows.
+    let empty = header_lines("●", "w", "tab zsh", "", "", 0, 30)
+    assert empty.len() == 0
+}
+
+test "switch-button and switcher tap hit areas (herdr mobile.rs:944-1105)" {
+    // The switch button: the last 10 columns of the header, full height.
+    assert switch_button_hit(50, 30, 40, 0)
+    assert switch_button_hit(50, 30, 49, 1)
+    assert !switch_button_hit(50, 30, 39, 0)
+    assert !switch_button_hit(50, 30, 45, 2)
+    assert switch_button_hit(50, 1, 45, 0)
+    assert !switch_button_hit(50, 0, 45, 0)
+    // Narrow terminal: the button is the full width.
+    assert switch_button_hit(8, 30, 0, 0)
+    assert switch_button_hit(8, 30, 7, 1)
+    // The switcher close button: row 0 only.
+    assert switcher_close_hit(50, 45, 0)
+    assert !switcher_close_hit(50, 45, 1)
+    assert !switcher_close_hit(50, 39, 0)
+    // Item rows: below the header + rule, within the viewport.
+    assert switcher_item_row(30, 2, 27) == 0
+    assert switcher_item_row(30, 28, 27) == 26
+    assert switcher_item_row(30, 0, 27) == -1
+    assert switcher_item_row(30, 1, 27) == -1
+    assert switcher_item_row(30, 29, 27) == -1
 }

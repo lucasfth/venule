@@ -1,0 +1,3 @@
+ ● [2] pers…  tab m3m4-wire-probe · 2/2 │       
+ 1 working                              │ switch
+[0;38;2;205;214;244;48;2;30;30;46m➜ config    main                           [0m

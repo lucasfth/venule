@@ -194,6 +194,41 @@ pub fn search_window(lines: Vec<str>, query: str, forward: bool, cursor_row: u64
     SearchResult { found: true, matches, total, current: target - start, current_global: target }
 }
 
+// R6/K4: do `matches` still describe the query text in `lines`? Used by
+// the copy-mode live refresh: herdr's matches stand in absolute retained-
+// row space — appends never shift them and stale async results are
+// dropped on revision change (copy_mode.rs:427). Venule's are snapshot
+// indices; the 1000-line window's eviction shifts them under a pinned
+// position. The refresh KEEPS the window only when every match still
+// folds to the query at its (row, sc..=ec); otherwise it recomputes.
+pub fn matches_valid(lines: Vec<str>, matches: Vec<Match>, query: str, case_sensitive: bool) -> bool {
+    let qraw: Vec<u32> = Vec.new()
+    for c: u32 in query.chars() { qraw.push(c) }
+    let qlen = qraw.len()
+    if qlen == 0 { return true }
+    let i: u64 = 0
+    while i < matches.len() {
+        let m = matches[i]
+        if m.row >= lines.len() { return false }
+        let chars: Vec<u32> = Vec.new()
+        for c: u32 in lines[m.row].chars() { chars.push(c) }
+        if m.ec >= chars.len() { return false }
+        if m.ec - m.sc + 1 != qlen { return false }
+        let k: u64 = 0
+        let ok = true
+        while k < qlen {
+            let a = chars[m.sc + k]
+            let b = if case_sensitive { a } else { fold(a) }
+            let q = if case_sensitive { qraw[k] } else { fold(qraw[k]) }
+            if b != q { ok = false }
+            k = k + 1
+        }
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Fixture tests (no server needed).
 // ---------------------------------------------------------------------------
@@ -219,6 +254,32 @@ test "has_uppercase is Unicode-aware (herdr char::is_uppercase)" {
     assert !has_uppercase("漢字") // CJK carries no case
     assert !has_uppercase("")
     assert !has_uppercase("123 _-")
+}
+
+test "matches_valid detects stale snapshot positions (R6/K4)" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("beta SNIPER-ALPHA two")
+    let matches: Vec<Match> = Vec.new()
+    matches.push(Match { row: 0, sc: 5, ec: 16 })
+    // Same content: valid.
+    assert matches_valid(lines, matches, "SNIPER-ALPHA", true)
+    // Appended line: the retained match still stands (herdr append parity).
+    let lines2: Vec<str> = Vec.new()
+    lines2.push("beta SNIPER-ALPHA two")
+    lines2.push("gamma four SNIPER-ALPHA five")
+    assert matches_valid(lines2, matches, "SNIPER-ALPHA", true)
+    // Eviction shift: row 0 is now a different line -> the range folds to
+    // "four SNIPER" != the query -> invalid.
+    let lines3: Vec<str> = Vec.new()
+    lines3.push("gamma four SNIPER-ALPHA five")
+    lines3.push("beta SNIPER-ALPHA two")
+    assert !matches_valid(lines3, matches, "SNIPER-ALPHA", true)
+    // The Unicode case rule: a case-insensitive match still folds.
+    let lines4: Vec<str> = Vec.new()
+    lines4.push("beta sniper-alpha two")
+    assert matches_valid(lines4, matches, "SNIPER-ALPHA", false)
+    // An empty match list is trivially valid.
+    assert matches_valid(lines, empty_matches(), "SNIPER-ALPHA", true)
 }
 
 test "unicode case-insensitive matching follows the herdr rule" {

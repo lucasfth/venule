@@ -3369,21 +3369,26 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         // router no longer clamps it to the line length.
                     }
                     // R6/K4: keep the committed search honest across a
-                    // refresh — herdr's matches live in absolute retained-row
-                    // space (appends never shift them; stale async results are
-                    // dropped on revision change, copy_mode.rs:427), venule's
-                    // are snapshot indices (the 1000-line window evicts from
-                    // the front and shifts them). Recompute the window over
-                    // the fresh snapshot with the committed query/direction,
-                    // origin at the current cursor, no `previous` (fresh-search
-                    // semantics); the cursor does NOT move (herdr's content
-                    // changes never move it either).
+                    // refresh. herdr's matches stand in absolute retained-row
+                    // space — appended content never shifts them and stale
+                    // async results are dropped on revision change
+                    // (copy_mode.rs:427). Venule's are snapshot indices; the
+                    // 1000-line window's eviction shifts them under a pinned
+                    // position. So: KEEP the window when it still stands (all
+                    // matches fold to the query — the append case, herdr's
+                    // parity); otherwise RECOMPUTE it over the fresh snapshot
+                    // with the committed query/direction, origin at the
+                    // current cursor, no `previous`. The cursor never moves
+                    // (herdr's content changes never move it either).
                     if search_active && !search_prompt && !search_query.is_empty() {
-                        let rres = client.search.search_window(copy_lines, search_query, search_fwd, copy_cursor, copy_col, false, 0, 0, 0, 1024)
-                        search_matches = rres.matches
-                        search_total = rres.total
-                        search_has_current = rres.found
-                        search_current = rres.current
+                        let keep = client.search.matches_valid(copy_lines, search_matches, search_query, client.search.has_uppercase(search_query))
+                        if !keep {
+                            let rres = client.search.search_window(copy_lines, search_query, search_fwd, copy_cursor, copy_col, false, 0, 0, 0, 1024)
+                            search_matches = rres.matches
+                            search_total = rres.total
+                            search_has_current = rres.found
+                            search_current = rres.current
+                        }
                     }
                 }
             }

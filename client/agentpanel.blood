@@ -328,7 +328,7 @@ fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.Work
         let title = client.sidebar.resolve_title(agent_raw, session_title, session_name, panes[pidx.to_u64()].label.clone(), a.terminal_title_stripped.clone(), tab_label.clone(), wlabel)
         let row_icon = client.sidebar.product_icon(agent_raw, display_raw, profile)
         let status = client.sidebar.status_label(a.agent_status, needs_input, false)
-        return Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: row_icon, title, status_label: status, focused: a.focused, rendered_rows: Vec.new() })
+        return Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: row_icon, title, status_label: status, status: a.agent_status.clone(), stale: false, focused: a.focused, rendered_rows: Vec.new() })
     }
     // Token rows (the upstream path — every non-default layout).
     let rendered: Vec<str> = Vec.new()
@@ -365,7 +365,7 @@ fn agent_row_for(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.Work
         rendered.push(full)
     }
     let title = if label.trim().len() > 0 { label.clone() } else { client.sidebar.resolve_title(panes[pidx.to_u64()].agent, panes[pidx.to_u64()].agent_title, "", panes[pidx.to_u64()].label, panes[pidx.to_u64()].title, "", wlabel) }
-    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: dot, title, status_label: agent_state_text(a), focused: a.focused, rendered_rows: rendered })
+    Option.Some(client.sidebar.SidebarRow { pane_id: want.clone(), pane_index: pidx.to_u64(), icon: dot, title, status_label: agent_state_text(a), status: a.agent_status.clone(), stale: false, focused: a.focused, rendered_rows: rendered })
 }
 
 // S6: the canonical-label table lives in config.blood (rows_by_agent key

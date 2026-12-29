@@ -969,6 +969,12 @@ pub fn panel_contrast_fg(p: Palette) -> u64 {
 // idle->green, unknown->overlay0. venule's "input" (blocked + needs_input)
 // and "stale" map to the blocked/unknown families (documented divergence —
 // herdr's AgentStatus has no input/stale variant).
+// P-AUDIT V5 SCOPE: this is the TOKEN-ROW + WORKSPACE-HEADER baseline —
+// herdr's render_agent_row colors its state_icon/state_text tokens with
+// status_color (agent_sidebar.rs:325-345) and the workspace/agent list
+// icons with it too (sidebar.rs:95-104, 160-170). The COMPACT PRODUCT
+// ROW (client.patch render_product_row — Lucas's live default agent
+// layout) uses the separate product_row_* map below.
 pub fn status_color(label: str, p: Palette) -> u64 {
     if label == "working" { return p.yellow }
     if label == "blocked" || label == "input" { return p.red }
@@ -993,6 +999,66 @@ pub fn status_icon(label: str, symbols: bool) -> str {
     }
     if label == "idle" { return "\u{25cb}" } // \u{25cb}
     "\u{00b7}" // \u{b7}
+}
+
+// --- P-AUDIT V5: the unified status model ---------------------------------
+//
+// herdr carries TWO status color baselines and venule must keep them
+// separate (the audit V5 finding: "status labels and icons are not wholly
+// one model"):
+//
+//   1. status_color (shell.rs:225-238) — the workspace-list + agent
+//      TOKEN-ROW icon/text color (sidebar.rs:95-104, 160-170;
+//      agent_sidebar.rs render_agent_row status_style/icon). Keyed by
+//      the raw AgentStatus.
+//   2. client.patch render_product_row (agent_sidebar.rs @@ -453 hunk) —
+//      the COMPACT PRODUCT ROW, which is what Lucas's live herdr renders
+//      for the default agent layout ([state_icon,machine,workspace,tab]
+//      + [agent] -> compact). Keyed by the raw AgentStatus + the stale
+//      flag, with DIM/BOLD modifiers:
+//        icon + status label: stale -> overlay0; working -> blue;
+//          blocked -> yellow; done -> green; idle/unknown -> overlay0.
+//        title: stale -> overlay0; blocked -> yellow; working -> text;
+//          else -> subtext0.
+//        DIM on icon/title/label when stale or unknown; BOLD on the
+//        blocked title.
+//   Workspace status stays separate from agent status: the workspace
+//   header icon keys on workspace.agent_status through status_color +
+//   status_icon (sidebar.blood workspace header; herdr sidebar.rs:95-104),
+//   never the product-row map.
+//
+// The label/icon resolution stays centralized as well:
+//   - status_label (sidebar.blood) — client.patch's label model:
+//     stale -> "stale", blocked + needs_input -> "input", else the
+//     status_text vocabulary (working/blocked/done/idle/unknown).
+//   - status_icon — client.agentpanel.status_icon (the live resolver;
+//     client.patch/herdr shell.rs:178-197 glyph map).
+//   - product_icon (sidebar.blood) — client.patch's product glyph map.
+pub fn product_row_status_color(status: str, stale: bool, p: Palette) -> u64 {
+    // herdr client.patch render_product_row color (agent_sidebar.rs
+    // @@ -453 hunk): stale wins; then the raw-status map.
+    if stale { return p.overlay0 }
+    if status == "working" { return p.blue }
+    if status == "blocked" { return p.yellow }
+    if status == "done" { return p.green }
+    p.overlay0 // idle, unknown, anything else
+}
+
+pub fn product_row_title_color(status: str, stale: bool, p: Palette) -> u64 {
+    if stale { return p.overlay0 }
+    if status == "blocked" { return p.yellow }
+    if status == "working" { return p.text }
+    p.subtext0
+}
+
+// herdr client.patch render_product_row: DIM when stale or unknown.
+pub fn product_row_dim(status: str, stale: bool) -> bool {
+    stale || status == "unknown"
+}
+
+// herdr client.patch render_product_row: BOLD on the blocked title.
+pub fn product_row_title_bold(status: str) -> bool {
+    status == "blocked"
 }
 
 // herdr's notification dot color (client/shell/notifications.rs:88-96,
@@ -1341,6 +1407,35 @@ test "status_color and status_icon follow herdr shell.rs:178-238" {
     assert status_icon("done", true) == "\u{2713}"
     assert status_icon("idle", true) == "\u{25cb}"
     assert status_icon("unknown", true) == "\u{00b7}"
+}
+
+test "product_row colors follow client.patch render_product_row (audit V5)" {
+    // The COMPACT PRODUCT ROW baseline (Lucas's live default agent layout):
+    // icon + label color keyed by the raw status with stale winning; title
+    // color blocked yellow / working text / else subtext0; DIM on stale or
+    // unknown; BOLD on the blocked title (agent_sidebar.rs @@ -453 hunk).
+    let p = catppuccin()
+    assert product_row_status_color("working", false, p) == p.blue
+    assert product_row_status_color("blocked", false, p) == p.yellow
+    assert product_row_status_color("done", false, p) == p.green
+    assert product_row_status_color("idle", false, p) == p.overlay0
+    assert product_row_status_color("unknown", false, p) == p.overlay0
+    assert product_row_status_color("", false, p) == p.overlay0
+    assert product_row_status_color("working", true, p) == p.overlay0 // stale wins
+    assert product_row_title_color("blocked", false, p) == p.yellow
+    assert product_row_title_color("working", false, p) == p.text
+    assert product_row_title_color("done", false, p) == p.subtext0
+    assert product_row_title_color("idle", false, p) == p.subtext0
+    assert product_row_title_color("unknown", false, p) == p.subtext0
+    assert product_row_title_color("working", true, p) == p.overlay0
+    assert product_row_dim("unknown", false)
+    assert product_row_dim("working", true)
+    assert product_row_dim("idle", true)
+    assert !product_row_dim("working", false)
+    assert !product_row_dim("blocked", false)
+    assert product_row_title_bold("blocked")
+    assert !product_row_title_bold("working")
+    assert !product_row_title_bold("unknown")
 }
 
 test "notif_dot_color follows herdr notifications.rs:88-96" {

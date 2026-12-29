@@ -1,0 +1,11 @@
+ ○ no workspace                   tab 1 │         
+ no agents                              │ switch  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+waiting for server pane surface (endpoint degraded

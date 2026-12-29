@@ -37,3 +37,28 @@ n/median/min/max/stdev over all runs per client. Ratio = herdr median / venule m
 | latency_ms | venule | 5 | 68.000 | 35.000 | 69.000 | 14.990 |
 
 - latency_ms: median herdr=2.000 venule=68.000 -> herdr/venule = 0.03x
+
+## Metrics 4+5 — load CPU/memory + frame redraw throughput (CPU/RSS lower better; frames and bytes-per-frame informational)
+
+| metric | client | n | median | min | max | stdev |
+|---|---|---|---|---|---|---|
+| window_cpu_pct | herdr | 5 | 0.530 | 0.530 | 0.530 | 0.000 |
+| window_cpu_pct | venule | 5 | 0.270 | 0.270 | 0.270 | 0.000 |
+
+- window_cpu_pct: median herdr=0.530 venule=0.270 -> herdr/venule = 1.96x
+| peak_rss_kb | herdr | 5 | 16144.000 | 15968.000 | 16496.000 | 208.185 |
+| peak_rss_kb | venule | 5 | 4304.000 | 3696.000 | 4416.000 | 299.760 |
+
+- peak_rss_kb: median herdr=16144.000 venule=4304.000 -> herdr/venule = 3.75x
+| frames | herdr | 5 | 38.000 | 37.000 | 40.000 | 1.140 |
+| frames | venule | 5 | 30.000 | 29.000 | 31.000 | 0.707 |
+
+- frames: median herdr=38.000 venule=30.000 -> herdr/venule = 1.27x
+| bytes | herdr | 5 | 4093.000 | 3993.000 | 4242.000 | 92.420 |
+| bytes | venule | 5 | 2374.000 | 2374.000 | 2588.000 | 92.743 |
+
+- bytes: median herdr=4093.000 venule=2374.000 -> herdr/venule = 1.72x
+| bytes_per_frame | herdr | 5 | 106.600 | 105.300 | 107.900 | 1.107 |
+| bytes_per_frame | venule | 5 | 79.100 | 79.100 | 84.000 | 2.553 |
+
+- bytes_per_frame: median herdr=106.600 venule=79.100 -> herdr/venule = 1.35x

@@ -38,7 +38,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("PROBE focus_before=${focus_before}")
 
         // --- scratch tab (focused, like the proof) ---------------------------
-        let created = client.api.tab_create("venule-p6j-sprobe", true) ?? ("", "")
+        let created = client.api.tab_create("venule-p6j-sprobe", true, "") ?? ("", "")
         let tab_id = created.0
         let pane_id = created.1
         if tab_id.is_empty() {

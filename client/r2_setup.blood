@@ -22,7 +22,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let okw = client.config.save_text("../evidence/residuals2/r2-pty/focus-before.txt", focus_before) ?? false
         std.sys.Stdio.eprintln("SETUP wrote focus-before: ${okw}")
 
-        let created = client.api.tab_create("venule-r2-pty", true) ?? ("", "")
+        let created = client.api.tab_create("venule-r2-pty", true, "") ?? ("", "")
         let tab_id = created.0
         let pane_id = created.1
         if tab_id.is_empty() {

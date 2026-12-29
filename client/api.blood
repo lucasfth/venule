@@ -479,13 +479,25 @@ priv fn tab_list() -> Vec<TabRef> needs { std.sys.Unix, std.sys.Net } fails { st
     out
 }
 
-// tab.create {label, focus} -> (tab_id, root pane_id). focus:false keeps
-// Lucas's focus (preservation rule); herdr defaults focus to false as well.
+// tab.create {label?, focus, workspace_id?} -> (tab_id, root pane_id).
+// T4 (audit): herdr's TUI paths BOTH create with focus:true — the direct
+// NewTab path (actions.rs:1021-1030: workspace_id:Some(focused), cwd:None,
+// focus:true, label:None) and the prompt-new-tab overlay commit
+// (overlay_input.rs:961-975: focus:true, label only when changed). The
+// server (app/api/tabs.rs:47-128) then focuses the new tab
+// (switch_workspace_tab); workspace_id None falls back to the server-active
+// workspace and cwd None inherits the focused pane's cwd there.
+// An EMPTY label omits the field (server auto-names, herdr label:None);
+// an EMPTY workspace_id omits it (server-active — the probe/test shape).
+// focus:false stays available for probes/tests (preservation rule).
 // Failures propagate via the fails row (callers use ?? / ? — the P2 pattern).
-pub fn tab_create(label: str, focus: bool) -> (str, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+pub fn tab_create(label: str, focus: bool, workspace_id: str) -> (str, str) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
     let focus_json = if focus { "true" } else { "false" }
-    let label_json = json_escape(label)
-    let req = "{\"id\":\"venule-tab-create\",\"method\":\"tab.create\",\"params\":{\"label\":\"${label_json}\",\"focus\":${focus_json}}}\n"
+    let params = ""
+    if !label.is_empty() { params.push("\"label\":\"${json_escape(label)}\",") }
+    if !workspace_id.is_empty() { params.push("\"workspace_id\":\"${json_escape(workspace_id)}\",") }
+    params.push("\"focus\":${focus_json}")
+    let req = "{\"id\":\"venule-tab-create\",\"method\":\"tab.create\",\"params\":{${params}}}\n"
     let text = call(req)?
     let raw = std.bytes.of_str(text)
     let cursor = std.json.Cursor.new(raw)
@@ -1057,7 +1069,7 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
     provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
         let before_pl = pane_list()?
         let before_tl = tab_list()?
-        let created = tab_create("venule-rename-probe", false)?
+        let created = tab_create("venule-rename-probe", false, "")?
         let tab_id = created.0.clone()
         std.sys.Stdio.eprintln("scratch tab created: ${tab_id} pane ${created.1}")
         let renamed = tab_rename(tab_id, "venule-renamed-by-venule")?
@@ -1119,6 +1131,66 @@ test "tab rename lifecycle: scratch tab focus:false, renamed, closed, gone" {
         std.sys.Stdio.eprintln("scratch tab renamed, closed and verified gone")
     }
 }
+
+// T4 (audit): herdr's live NewTab path creates with focus:TRUE in the
+// focused workspace (actions.rs:1021-1030) and the server focuses the new
+// root pane (app/api/tabs.rs:113-117); label:None lets the server auto-name
+// (handle_tab_create only set_custom_name for Some(label)). This test
+// verifies the wire contract venule's live path now uses — and restores
+// the original focus (the preservation rule).
+test "T4: tab.create focus:true in the focused workspace moves server focus; focus restored" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        // The live tests run concurrently (the rename-lifecycle note): a
+        // concurrent focus churn can land between the create and the
+        // verification, and a concurrent scratch-workspace close can fail
+        // the create. RETRY: any single clean attempt verifies the wire
+        // contract; a real regression fails every attempt.
+        let verified = false
+        let attempts: u64 = 0
+        while !verified && attempts < 6 {
+            attempts = attempts + 1
+            let before_pl = pane_list()?
+            let orig_pane = ""
+            let orig_ws = ""
+            for p in 0..before_pl.len() {
+                if before_pl[p].focused { orig_pane = before_pl[p].pane_id.clone(); orig_ws = before_pl[p].workspace_id.clone() }
+            }
+            if orig_pane.is_empty() { continue }
+            let created = tab_create("", true, orig_ws) ?? ("", "")
+            if created.0.is_empty() { continue }
+            let tab_id = created.0.clone()
+            let new_pane = created.1.clone()
+            let after = pane_list()?
+            let new_focused = false
+            let new_in_ws = false
+            for p in 0..after.len() {
+                if after[p].pane_id == new_pane {
+                    if after[p].focused { new_focused = true }
+                    if after[p].workspace_id == orig_ws { new_in_ws = true }
+                }
+            }
+            // The omitted label let the server auto-name the tab.
+            let tl = tab_list()?
+            let auto_label = ""
+            for t in 0..tl.len() {
+                if tl[t].tab_id == tab_id { auto_label = tl[t].label.clone() }
+            }
+            if new_focused && new_in_ws && !auto_label.is_empty() {
+                // Restore the original focus, then close the scratch tab.
+                let _rf = pane_focus(orig_pane) ?? false
+                let _cl = tab_close(tab_id) ?? false
+                std.sys.Stdio.eprintln("T4: attempt ${attempts} verified — focus moved to ${new_pane} (ws ${orig_ws}), auto-label '${auto_label}', restored + closed")
+                verified = true
+            } else {
+                // Interference (or a real regression): clean up and retry.
+                let _cl = tab_close(tab_id) ?? false
+                let _rf = pane_focus(orig_pane) ?? false
+            }
+        }
+        assert verified
+    }
+}
+
 
 // --- json_escape fixture (no server needed) --------------------------------
 
@@ -1214,7 +1286,7 @@ test "pane input lifecycle: scratch pane receives text+enter, echoes, closed, go
     provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
         let before_pl = pane_list()?
         let before_tl = tab_list()?
-        let created = tab_create("venule-input-probe", false)?
+        let created = tab_create("venule-input-probe", false, "")?
         let tab_id = created.0.clone()
         let pane_id = created.1.clone()
         std.sys.Stdio.eprintln("scratch tab created: ${tab_id} pane ${pane_id}")
@@ -1308,7 +1380,7 @@ test "pane layout lifecycle: scratch split/zoom/resize/swap/focus/move/close via
         for b in 0..before_pl.len() {
             if before_pl[b].focused { orig_focus = before_pl[b].pane_id.clone() }
         }
-        let created = tab_create("venule-p6e-probe", false)?
+        let created = tab_create("venule-p6e-probe", false, "")?
         let scratch_tab = created.0.clone()
         let pane_a = created.1.clone()
         let ws_parts = scratch_tab.split(":")

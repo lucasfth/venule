@@ -26,7 +26,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         for i in 0..pl.len() {
             if pl[i].focused { focus_before = pl[i].pane_id.clone() }
         }
-        let ids = client.api.tab_create("venule-ctrl-probe", true) ?? ("", "")
+        let ids = client.api.tab_create("venule-ctrl-probe", true, "") ?? ("", "")
         let tab_id = ids.0
         let pane_id = ids.1
         std.sys.Stdio.eprintln("PROBE focus_before=${focus_before} scratch=${tab_id}/${pane_id}")

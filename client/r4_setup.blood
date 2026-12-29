@@ -20,7 +20,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
         std.sys.Stdio.eprintln("R4SETUP focus_before=${focus_before}")
 
-        let created = client.api.tab_create("venule-r4-cjk", true) ?? ("", "")
+        let created = client.api.tab_create("venule-r4-cjk", true, "") ?? ("", "")
         let tab_id = created.0
         let pane_id = created.1
         if tab_id.is_empty() {

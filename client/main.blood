@@ -31,8 +31,10 @@ namespace client
 // operations). prefix+r re-reads the config live (or enters resize mode
 // when the resize_mode binding owns prefix+r — herdr parity).
 // prefix+c / prefix+shift+x create/close the selected tab's tab via the
-// API (tab.create focuses:false — documented divergence: herdr focuses the
-// new tab; venule keeps Lucas's focus) and refresh the pane snapshot.
+// API. T4 (audit): herdr creates with focus:TRUE in BOTH paths (direct
+// actions.rs:1021-1030; prompt overlay overlay_input.rs:961-975) — the
+// server focuses the new tab and the client selection follows. The
+// label is omitted so the server auto-names (herdr label:None).
 // rename_tab and the picker bindings land in rows 11/12 (stub notes).
 //
 //
@@ -1786,7 +1788,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             client.config.ui_status_indicators(cfg)
                         )
                         if label == "esc" {
+                            // O4: closing the switcher clears the shared
+                            // navigation state (herdr cancel_navigate,
+                            // input.rs:935-939 — mode out of Navigate).
                             mobile_switcher_active = false
+                            navigate_active = false
                             need_clear = true
                         } else if label == "j" || label == "down" {
                             mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, mobile_switcher_sel, 1)
@@ -1815,16 +1821,29 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         if total > 0 && sel >= total { sel = total - 1 }
                                     }
                                 } else if sit.target == "new_tab" {
-                                    let ids = client.api.tab_create("venule", false) ?? ("", "")
+                                    // T4 (audit) via the shared NewTab path:
+                                    // herdr's mobile NewTab target records the
+                                    // NewTab action (mobile.rs:1064-1070),
+                                    // which creates with focus:TRUE (the same
+                                    // actions.rs:1021-1030 path). Selection
+                                    // syncs to the returned root pane.
+                                    let nws = ep_session.snapshot.focused_workspace_id.clone()
+                                    let nws2 = if nws.is_empty() && total > 0 { panes[sel].workspace_id.clone() } else { nws }
+                                    let ids = client.api.tab_create("", true, nws2) ?? ("", "")
                                     if ids.0.is_empty() {
                                         note = "ERR tab.create failed"
                                     } else {
-                                        note = "created tab ${ids.0} (unfocused)"
+                                        note = "created tab ${ids.0} (focused)"
                                         panes = client.api.pane_list() ?? Vec.new()
                                         workspaces = client.api.workspace_list() ?? Vec.new()
                                         groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                         total = panes.len()
-                                        if total > 0 && sel >= total { sel = total - 1 }
+                                        if total > 0 {
+                                            for i in 0..panes.len() {
+                                                if panes[i].pane_id == ids.1 { sel = i }
+                                            }
+                                            if sel >= total { sel = total - 1 }
+                                        }
                                     }
                                 } else if sit.target == "menu" {
                                     menu_active = true
@@ -1833,6 +1852,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 note_ticks = 30
                             }
                             mobile_switcher_active = false
+                            navigate_active = false
+                            need_clear = true
+                        } else if client.keymaps.is_prefix_key(table, label) {
+                            // O4: the bare prefix key cancels — herdr's
+                            // mobile switcher IS Navigate mode and the
+                            // prefix key cancels (route_navigate_key
+                            // input.rs:758-761 -> cancel_navigate).
+                            mobile_switcher_active = false
+                            navigate_active = false
                             need_clear = true
                         }
                         continue
@@ -2069,15 +2097,23 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         continue
                     }
 
-                    // --- P8: Navigate mode (UG3; herdr's route_navigate_key,
-                    // input.rs:751-925 — a SCOPED venule version: the preview
-                    // is client-side over the workspace/pane snapshots; Enter
-                    // commits via workspace.focus + pane.focus
-                    // (accept_navigate_workspace, workspace_navigation.rs:
-                    // 166-196). esc/prefix cancel; digits switch workspace
-                    // directly; the navigate registry (client.keymaps.
-                    // navigate_action_for_label) moves the preview. ---
+                    // --- P8/T5 (audit): Navigate mode — herdr's route_navigate_key
+                    // (input.rs:751-933) semantics, verified against herdr-src:
+                    // workspace preview moves are CLIENT-SIDE ONLY (herdr
+                    // move_navigate_workspace, workspace_navigation.rs:104-163,
+                    // pushes no focus request — the tests assert empty
+                    // requests, tests/workspace_navigation.rs:37-41); Enter is
+                    // the ONLY workspace focus commit (accept_navigate_
+                    // workspace, workspace_navigation.rs:166-196); pane moves
+                    // push pane focus LIVE over the focused pane (record_
+                    // navigate_binding preserve=true -> record_binding ->
+                    // PaneFocusDirection, actions.rs:1030-1040). esc/prefix/
+                    // ctrl+[ cancel; digits switch workspace live; other
+                    // prefix-bound keys run their action and EXIT navigate
+                    // (input.rs:890-929); everything else is consumed. ---
                     if navigate_active {
+                        // 1. herdr input.rs:758-761: esc or the bare prefix
+                        // key cancels (cancel_navigate, input.rs:935-939).
                         if label == "esc" || client.keymaps.is_prefix_key(table, label) {
                             navigate_active = false
                             note = "navigate cancelled"
@@ -2085,7 +2121,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             need_clear = true
                             continue
                         }
-                        // The previewed workspace + its panes (the active tab).
+                        // The previewed workspace + its panes (the active
+                        // tab) — CLIENT-SIDE preview data only (herdr pushes
+                        // nothing while the preview moves).
                         let wsn = workspaces.len()
                         let pws_id = ""
                         if wsn > 0 && navigate_ws < wsn { pws_id = workspaces[navigate_ws].workspace_id.clone() }
@@ -2098,80 +2136,171 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             if panes[i].workspace_id == pws_id && (ptab.is_empty() || panes[i].tab_id == ptab) { ppane_ids.push(panes[i].pane_id.clone()) }
                         }
                         if navigate_pane >= ppane_ids.len() && ppane_ids.len() > 0 { navigate_pane = ppane_ids.len() - 1 }
-                        // Digits 1..9 switch workspace directly (herdr's
-                        // SwitchWorkspace(index), input.rs:810-828).
+                        // 2. Digits 1..9 switch workspace live (herdr
+                        // SwitchWorkspace(index), input.rs:810-828 — the
+                        // digit block returns whether the entry was valid;
+                        // an invalid digit is consumed without exiting).
                         let ndigit: u64 = 0
                         if label.len() == 1 {
                             let c = label.byte(0)
                             if c >= 49 && c <= 57 { ndigit = (c - 48).to_u64() }
                         }
-                        if ndigit >= 1 && ndigit <= wsn {
-                            let wtarget = workspaces[(ndigit - 1)].workspace_id.clone()
-                            let wfok = client.api.workspace_focus(wtarget.clone()) ?? false
-                            if wfok { navigate_active = false; note = "focused workspace ${wtarget}" } else { note = "ERR workspace.focus failed" }
-                            note_ticks = 20
-                            need_clear = true
+                        if ndigit >= 1 && ndigit <= 9 {
+                            if ndigit <= wsn {
+                                let wtarget = workspaces[(ndigit - 1)].workspace_id.clone()
+                                let wfok = client.api.workspace_focus(wtarget.clone()) ?? false
+                                if wfok { navigate_active = false; note = "focused workspace ${wtarget}" } else { note = "ERR workspace.focus failed" }
+                                note_ticks = 20
+                                need_clear = true
+                            }
                             continue
                         }
-                        // Enter accepts the preview. Preview moves already
-                        // update server focus; this final request is idempotent.
-                        if label == "enter" && wsn > 0 {
+                        // 3. Enter accepts the preview (herdr
+                        // accept_navigate_workspace, workspace_navigation.rs:
+                        // 166-196 — the only workspace focus push; a None
+                        // target exits without focusing).
+                        if label == "enter" {
                             navigate_active = false
-                            let wtarget = pws_id.clone()
-                            let wfok = client.api.workspace_focus(wtarget.clone()) ?? false
-                            if wfok { note = "focused workspace ${wtarget}" } else { note = "ERR workspace.focus failed" }
+                            if wsn > 0 {
+                                let wtarget = pws_id.clone()
+                                let wfok = client.api.workspace_focus(wtarget.clone()) ?? false
+                                if wfok { note = "focused workspace ${wtarget}" } else { note = "ERR workspace.focus failed" }
+                            }
                             note_ticks = 30
                             need_clear = true
                             continue
                         }
-                        // Tab / shift+tab cycle the pane preview (herdr:
-                        // CyclePaneNext/Previous inside Navigate, input.rs:840-850).
-                        if ppane_ids.len() > 1 {
-                            if label == "tab" || label == "j" || label == "down" {
-                                if label == "j" || label == "down" {
-                                    // j/down is ALSO a workspace key — the
-                                    // registry decides below; only tab reaches
-                                    // here unambiguously.
-                                } else { navigate_pane = (navigate_pane + 1) % ppane_ids.len() }
-                            } else if label == "shift+tab" {
-                                navigate_pane = if navigate_pane > 0 { navigate_pane - 1 } else { ppane_ids.len() - 1 }
+                        // 4. Tab / shift+tab cycle pane focus LIVE within the
+                        // focused tab (herdr CyclePane* preserve=true,
+                        // input.rs:840-860 + cycle_pane input.rs:1006-1035;
+                        // navigate stays active). Mirrors the terminal-mode
+                        // CycleNext dispatch (client.main).
+                        if label == "tab" || label == "shift+tab" {
+                            let cur_tab = if total > 0 { panes[sel].tab_id.clone() } else { "" }
+                            let members: Vec<u64> = Vec.new()
+                            for i in 0..total {
+                                if panes[i].tab_id == cur_tab { members.push(i) }
                             }
+                            if members.len() > 1 {
+                                let pos: u64 = 0
+                                for k in 0..members.len() {
+                                    if members[k] == sel { pos = k }
+                                }
+                                let next = if label == "tab" { (pos + 1) % members.len() } else { if pos > 0 { pos - 1 } else { members.len() - 1 } }
+                                let npid = panes[members[next]].pane_id.clone()
+                                let fok = client.api.pane_focus(npid.clone()) ?? false
+                                if fok {
+                                    sel = members[next]
+                                    note = "cycle pane -> ${npid}"
+                                    // Preview marker tracks the focused pane
+                                    // when the previewed workspace IS the
+                                    // focused one (client-side only).
+                                    let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                    if pws_id == fws {
+                                        for i in 0..ppane_ids.len() {
+                                            if ppane_ids[i] == npid { navigate_pane = i }
+                                        }
+                                    }
+                                } else { note = "ERR pane.focus failed" }
+                                note_ticks = 20
+                            }
+                            continue
                         }
-                        // Navigate registry is config-faithful. Apply preview
-                        // focus immediately, matching herdr's live focus route.
+                        // 5. herdr input.rs:852-868: the LEFT/RIGHT arrows
+                        // are hardcoded pane-focus aliases (navigate mode).
+                        if label == "left" || label == "right" {
+                            let dir = if label == "left" { "left" } else { "right" }
+                            if total > 0 {
+                                let pid = panes[sel].pane_id.clone()
+                                let fo_fail = client.api.FocusOutcome { changed: false, focused_pane_id: "" }
+                                let fo = client.api.pane_focus_direction(pid, dir) ?? fo_fail
+                                if fo.changed && !fo.focused_pane_id.is_empty() {
+                                    for i in 0..panes.len() {
+                                        if panes[i].pane_id == fo.focused_pane_id { sel = i }
+                                    }
+                                    note = "focus ${dir} -> ${fo.focused_pane_id}"
+                                } else { note = "no pane ${dir} (focus unchanged)" }
+                                note_ticks = 20
+                            }
+                            continue
+                        }
+                        // 6. The navigate registry (herdr's SEPARATE registry,
+                        // input.rs:768-880; venule scans the effective
+                        // table — client.keymaps.navigate_action_for_label).
+                        // Workspace moves: CLIENT-SIDE preview (herdr
+                        // move_navigate_workspace wraps on desktop,
+                        // workspace_navigation.rs:148-152). Pane moves:
+                        // LIVE directional focus over the focused pane.
                         let navk = client.keymaps.navigate_action_for_label(table, label)
                         match navk {
+                            .Some(.WorkspaceUp) => {
+                                if wsn > 0 { navigate_ws = if navigate_ws > 0 { navigate_ws - 1 } else { wsn - 1 }; navigate_pane = 0 }
+                                continue
+                            }
+                            .Some(.WorkspaceDown) => {
+                                if wsn > 0 { navigate_ws = if navigate_ws + 1 < wsn { navigate_ws + 1 } else { 0 }; navigate_pane = 0 }
+                                continue
+                            }
                             .Some(k) => {
-                                if k == .WorkspaceUp { if navigate_ws > 0 { navigate_ws = navigate_ws - 1; navigate_pane = 0 } }
-                                else if k == .WorkspaceDown { if wsn > 0 && navigate_ws + 1 < wsn { navigate_ws = navigate_ws + 1; navigate_pane = 0 } }
-                                else if k == .PaneLeft || k == .PaneUp { if ppane_ids.len() > 1 { navigate_pane = if navigate_pane > 0 { navigate_pane - 1 } else { ppane_ids.len() - 1 } } }
-                                else if k == .PaneRight || k == .PaneDown { if ppane_ids.len() > 1 { navigate_pane = (navigate_pane + 1) % ppane_ids.len() } }
+                                let dir = if k == .PaneLeft { "left" } else if k == .PaneRight { "right" } else if k == .PaneUp { "up" } else { "down" }
+                                if total > 0 {
+                                    let pid = panes[sel].pane_id.clone()
+                                    let fo_fail = client.api.FocusOutcome { changed: false, focused_pane_id: "" }
+                                    let fo = client.api.pane_focus_direction(pid, dir) ?? fo_fail
+                                    if fo.changed && !fo.focused_pane_id.is_empty() {
+                                        for i in 0..panes.len() {
+                                            if panes[i].pane_id == fo.focused_pane_id { sel = i }
+                                        }
+                                        let fws = ep_session.snapshot.focused_workspace_id.clone()
+                                        if pws_id == fws {
+                                            for i in 0..ppane_ids.len() {
+                                                if ppane_ids[i] == fo.focused_pane_id { navigate_pane = i }
+                                            }
+                                        }
+                                        note = "focus ${dir} -> ${fo.focused_pane_id}"
+                                    } else { note = "no pane ${dir} (focus unchanged)" }
+                                    note_ticks = 20
+                                }
+                                continue
                             }
                             .None => { }
                         }
-                        let target_ws = if wsn > 0 && navigate_ws < wsn { workspaces[navigate_ws].workspace_id.clone() } else { "" }
-                        if !target_ws.is_empty() {
-                            let fok = client.api.workspace_focus(target_ws.clone()) ?? false
-                            if fok {
-                                // S3: the pane preview FOLLOWS the workspace move —
-                                // focus the target workspace's first previewed pane
-                                // (navigate_pane was reset to 0 by the move above),
-                                // not the stale pre-move ppane_ids (whose first pane
-                                // belongs to the previous workspace and would drag
-                                // the workspace focus back). herdr's live focus
-                                // route previews the TARGET workspace's panes.
-                                let tptab = ""
-                                for i in 0..ep_session.snapshot.workspaces.len() {
-                                    if ep_session.snapshot.workspaces[i].workspace_id == target_ws { tptab = ep_session.snapshot.workspaces[i].active_tab_id.clone() }
+                        // 7. herdr input.rs:890-929: any other prefix-bound
+                        // key runs its action and EXITS Navigate (the bare
+                        // key matches the prefix binding's key combo;
+                        // FocusPane* is excluded — already handled above).
+                        // Reprocess this key through the prefix dispatch by
+                        // falling through (prefix_active = true).
+                        let navpfx = client.keymaps.find_action(table, true, label)
+                        match navpfx {
+                            .Some(_a) => {
+                                // herdr excludes FocusPane* from this
+                                // resolution (input.rs:893-900 filter) —
+                                // detect them by their table fields.
+                                let is_fp = false
+                                for b in 0..table.bindings.len() {
+                                    let kb = table.bindings[b]
+                                    if kb.prefix_mode && kb.label == label && kb.field.starts_with("focus_pane_") { is_fp = true }
                                 }
-                                let tpids: Vec<str> = Vec.new()
-                                for i in 0..panes.len() {
-                                    if panes[i].workspace_id == target_ws && (tptab.is_empty() || panes[i].tab_id == tptab) { tpids.push(panes[i].pane_id.clone()) }
+                                if is_fp {
+                                    continue
                                 }
-                                if tpids.len() > 0 && navigate_pane < tpids.len() { let _pok = client.api.pane_focus(tpids[navigate_pane].clone()) ?? false }
+                                navigate_active = false
+                                prefix_active = true
+                                // Fall through — the prefix block runs it.
+                            }
+                            .None => {
+                                // 8. Unbound: herdr cancels on ctrl+[ (input.
+                                // rs:930-932); anything else is consumed.
+                                if label == "ctrl+[" {
+                                    navigate_active = false
+                                    note = "navigate cancelled"
+                                    note_ticks = 20
+                                    need_clear = true
+                                }
+                                continue
                             }
                         }
-                        continue
                     }
 
                     // --- Searchable help overlay (herdr state.rs:373-377;
@@ -3065,18 +3194,38 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     }
                                 }
                                 .NewTab => {
-                                    let ids = client.api.tab_create("venule", false) ?? ("", "")
+                                    // T4 (audit): herdr's live NewTab path
+                                    // (prompt_new_tab_name=false — Lucas's
+                                    // config) pushes TabCreate with
+                                    // workspace_id:Some(focused), cwd:None,
+                                    // focus:TRUE, label:None (actions.rs:
+                                    // 1021-1030); the server focuses the new
+                                    // tab (app/api/tabs.rs:113-117) and the
+                                    // client selection follows the server
+                                    // focus. The label is omitted so the
+                                    // SERVER auto-names (herdr label:None).
+                                    // focus:false stays for probes/tests.
+                                    let nws = ep_session.snapshot.focused_workspace_id.clone()
+                                    let nws2 = if nws.is_empty() && total > 0 { panes[sel].workspace_id.clone() } else { nws }
+                                    let ids = client.api.tab_create("", true, nws2) ?? ("", "")
                                     if ids.0.is_empty() {
                                         note = "ERR tab.create failed"
                                     } else {
-                                        note = "created tab ${ids.0} (unfocused)"
+                                        note = "created tab ${ids.0} (focused)"
                                         // Refresh the snapshot so the
-                                        // new pane is selectable.
+                                        // new pane is selectable, and sync
+                                        // the selection to the returned
+                                        // root pane (the server focus).
                                         panes = client.api.pane_list() ?? Vec.new()
                                         workspaces = client.api.workspace_list() ?? Vec.new()
                                         groups = sidebar_groups(panes, workspaces, machine, ep_session.snapshot, cfg)
                                         total = panes.len()
-                                        if total > 0 && sel >= total { sel = total - 1 }
+                                        if total > 0 {
+                                            for i in 0..panes.len() {
+                                                if panes[i].pane_id == ids.1 { sel = i }
+                                            }
+                                            if sel >= total { sel = total - 1 }
+                                        }
                                     }
                                     note_ticks = 30
                                 }
@@ -3528,6 +3677,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     // picker IS the switcher overlay
                                     // (mobile.rs:363-440).
                                     if client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
+                                        // O4 (audit): herdr's mobile switcher IS
+                                        // Navigate mode (actions.rs:151-159 —
+                                        // the same WorkspacePicker handler sets
+                                        // mode=Navigate + the preview at the
+                                        // focused workspace; mobile.rs:963-971
+                                        // taps/closes run through the same
+                                        // focus_or_activate commit). Venule
+                                        // shares the navigation state so both
+                                        // surfaces commit through the same
+                                        // workspace/agent focus handlers.
+                                        navigate_active = true
+                                        let mws: u64 = 0
+                                        let mfw = ep_session.snapshot.focused_workspace_id.clone()
+                                        for i in 0..workspaces.len() {
+                                            if workspaces[i].workspace_id == mfw { mws = i }
+                                        }
+                                        navigate_ws = if mws < workspaces.len() { mws } else { 0 }
+                                        navigate_pane = 0
                                         mobile_switcher_active = true
                                         mobile_switcher_sel = 0
                                         mobile_switcher_scroll = 0
@@ -3538,7 +3705,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             ep_session.snapshot.agents.clone(),
                                             client.config.ui_status_indicators(cfg)
                                         )
-                                        mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                        // O4: the selection starts at the
+                                        // FOCUSED workspace — herdr's picker
+                                        // previews from the focused target
+                                        // (actions.rs:157).
+                                        let msel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                        for i in 0..sitems.len() {
+                                            if sitems[i].kind == "workspace" && sitems[i].target == mfw { msel = i }
+                                        }
+                                        mobile_switcher_sel = msel
                                         note = "switcher — j/k select · enter activate · esc close"
                                     } else {
                                         navigate_active = true
@@ -3549,7 +3724,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         }
                                         navigate_ws = if nws < workspaces.len() { nws } else { 0 }
                                         navigate_pane = 0
-                                        note = "navigate — up/down ws · h/j/k/l pane · enter focus · esc cancel"
+                                        note = "navigate — up/down ws preview · h/j/k/l pane focus · enter accept · esc cancel"
                                     }
                                     note_ticks = 80
                                     need_clear = true
@@ -3661,6 +3836,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         if kb.prefix_mode { keystr.push("${pfx}+") }
                                         keystr.push(kb.label)
                                         entries.push("${keystr} — ${kb.field}")
+                                    }
+                                    // T6 (audit): surface the disabled/unbound/
+// unimplemented fields — "supported action" does not guarantee a
+// reachable binding (herdr default-empty fields, user-disabled fields,
+// label collisions). herdr reports these at config time; venule has no
+// config-check surface, so the help overlay carries them.
+                                    let diags = client.keymaps.binding_diagnostics(table, cfg)
+                                    if diags.len() > 0 {
+                                        entries.push("— unbound / disabled fields —")
+                                        for dd in 0..diags.len() {
+                                            entries.push(diags[dd].clone())
+                                        }
                                     }
                                     help_entries = entries
                                     note = ""
@@ -4044,8 +4231,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if out.len() > 0 {
                     let _: i64 = client.host.write(out)
                 }
-            } else if navigate_active {
+            } else if navigate_active && !mobile_switcher_active {
                 // Render a navigation column beside the live tiled desktop.
+                // O4: when the mobile switcher is open it IS the navigate
+                // surface (herdr: the switcher renders inside Navigate mode,
+                // mobile.rs:363-440) — the default desktop branch composes
+                // the switcher frame instead of this preview column.
                 let wsn = workspaces.len()
                 let pws_id = ""
                 if wsn > 0 && navigate_ws < wsn { pws_id = workspaces[navigate_ws].workspace_id.clone() }
@@ -4055,7 +4246,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let ppane_titles: Vec<str> = Vec.new()
                 for i in 0..panes.len() { if panes[i].workspace_id == pws_id && (ptab.is_empty() || panes[i].tab_id == ptab) { ppane_ids.push(panes[i].pane_id.clone()); ppane_titles.push(panes[i].title.clone()) } }
                 let nav_cols = client.config.ui_sidebar_column(cfg, cols, false)
-                let preview = client.overlays.navigate_frame(rows, nav_cols, client.overlays.NavigateInput { workspaces: workspaces.clone(), pane_ids: ppane_ids, pane_titles: ppane_titles, preview_ws: navigate_ws, preview_pane: navigate_pane, focused_ws: ep_session.snapshot.focused_workspace_id.clone(), hint: "1-9 workspace · enter accept · esc cancel" })
+                let preview = client.overlays.navigate_frame(rows, nav_cols, client.overlays.NavigateInput { workspaces: workspaces.clone(), pane_ids: ppane_ids, pane_titles: ppane_titles, preview_ws: navigate_ws, preview_pane: navigate_pane, focused_ws: ep_session.snapshot.focused_workspace_id.clone(), hint: "1-9 ws · enter accept · esc/ctrl+[ cancel" })
                 let main_cols_n = if cols > nav_cols { cols - nav_cols } else { cols }
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, main_cols_n, tab_scroll, false)
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: true }

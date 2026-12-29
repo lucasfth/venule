@@ -212,7 +212,10 @@ pub struct NavigateInput {
 }
 
 // The workspace preview is rendered in a bounded sidebar column while the
-// tiled desktop remains visible. The server focus is updated by navigation.
+// tiled desktop remains visible. T5 (audit): the workspace preview is
+// CLIENT-SIDE (herdr move_navigate_workspace, workspace_navigation.rs:
+// 104-163, pushes no focus); the server focus changes only on Enter
+// (accept_navigate_workspace, 166-196) or a digit workspace switch.
 pub fn navigate_lines(input: NavigateInput, inner: u64) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for w in 0..input.workspaces.len() {

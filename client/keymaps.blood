@@ -59,9 +59,9 @@ namespace client.keymaps
 //   bindings -> the internal picker (row 12; venule runs no plugin host,
 //   so the herdr-omni shell command is replaced by venule's own picker)
 //   detach -> quit; reload_config -> re-read config.toml
-//   new_tab / close_tab -> tab.create (focus:false — documented
-//   divergence: herdr focuses the new tab; venule keeps Lucas's focus) /
-//   tab.close on the selected pane's tab
+//   new_tab / close_tab -> tab.create (T4: herdr focuses the new tab —
+//   focus:true + the server auto-names the tab; the client selection
+//   follows the server focus) / tab.close on the selected pane's tab
 //   copy_mode -> the P6b copy view (scrollback navigation + selection +
 //   copy; DESIGN-p6b-copy-mode.md §3). herdr's binding is prefix+[.
 //   everything else in the herdr table (help/settings/worktrees/...) ->
@@ -1413,6 +1413,90 @@ pub fn build_table(cfg: client.config.ParsedConfig) -> KeyTable {
     KeyTable { prefixes, bindings }
 }
 
+// --- T6 (audit): effective-table diagnostics --------------------------------
+//
+// Compare the effective binding table against herdr's FULL [keys] field
+// set, action by action, and surface the fields a reachable key cannot
+// reach (audit T6: "supported action" does not guarantee a reachable
+// binding — surface disabled/unimplemented fields in help/config
+// diagnostics; do not assign new defaults without the live config). The
+// help overlay appends these lines; the regression test pins the live
+// config shape (Lucas's ~/.config/herdr/config.toml).
+
+// Does venule map this field to an action (vs .Recognized "no venule
+// action")? herdr's KeybindAction has no MovePane/ResizePane* variants —
+// those fields are recognized-and-reported in venule. The probe label is
+// a DIGIT: the digit-indexed fields (switch_tab/switch_workspace/
+// focus_agent) map only on digit labels (action_for_field).
+priv fn has_venule_action(field: str) -> bool {
+    let a = action_for_field(field, "1")
+    match a {
+        .Recognized { field: _rf } => false
+        .Command { command: _c, key: _k } => true
+        .FocusPane { direction: _d } => true
+        .SwapPane { direction: _sd } => true
+        .ClearPane | .ClosePane | .CloseTab | .CloseWorkspace | .CopyMode | .CycleNext | .CyclePrev | .EditScrollback | .FocusAgent | .Help | .LastPane | .MovePane | .NewTab | .NewWorkspace | .NewWorktree | .NextAgent | .NextWorkspace | .OpenWorktree | .Picker | .PrevAgent | .PrevWorkspace | .Quit | .ReloadConfig | .RemoteImagePaste | .RemoveWorktree | .RenamePane | .RenameTab | .RenameWorkspace | .ResizeMode | .Select | .Settings | .SplitHorizontal | .SplitVertical | .ToggleSidebar | .WorkspacePicker | .Zoom => true
+    }
+}
+
+// One diagnostic line per field the effective table does NOT bind. States:
+//   disabled by config ([])   — the user set the field to an empty list
+//                               (herdr: a user value replaces the default;
+//                               goto=[] parity).
+//   user binding dropped      — the user binding was dropped at build time
+//                               (unsafe-direct rule or an unparseable shape).
+//   unbound (herdr default empty) — no default exists (config.
+//                               default_unbound_fields); the action may still
+//                               be supported — binding it in [keys] enables
+//                               it (build_table step 1 takes user fields).
+//   default taken             — the herdr default's label is owned by an
+//                               earlier-registered binding (build_table
+//                               step 3; herdr "kept {first}, disabled
+//                               {field}"). The action column says whether
+//                               venule would act on the field at all.
+pub fn binding_diagnostics(table: KeyTable, cfg: client.config.ParsedConfig) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let ov = client.config.keybind_overrides(cfg)
+    let fields = client.config.default_field_names()
+    let unf = client.config.default_unbound_fields()
+    let d = client.config.default_keybinds()
+    for fi in 0..fields.len() {
+        let field = fields[fi].clone()
+        // Bound in the effective table? The help list already shows it.
+        let bound = false
+        for b in 0..table.bindings.len() {
+            if table.bindings[b].field == field { bound = true }
+        }
+        if bound { continue }
+        let status = if has_venule_action(field) { "action supported" } else { "no venule action" }
+        // User override for this field?
+        let usr: Vec<str> = Vec.new()
+        let has_ov = false
+        for o in 0..ov.len() {
+            if ov[o].0 == field { usr = ov[o].1.clone(); has_ov = true }
+        }
+        if has_ov && usr.len() == 0 {
+            out.push("${field} — disabled by config ([]) · ${status}")
+            continue
+        }
+        if has_ov && usr.len() > 0 {
+            out.push("${field} — user binding dropped (${usr[0].clone()}) · ${status}")
+            continue
+        }
+        if contains_str(unf, field) {
+            out.push("${field} — unbound (herdr default empty) · ${status}")
+            continue
+        }
+        // The herdr default exists but the effective table lost it.
+        let raw = ""
+        for x in 0..d.len() {
+            if d[x].0 == field { raw = d[x].1.clone() }
+        }
+        out.push("${field} — default ${raw} disabled (label taken or unsafe) · ${status}")
+    }
+    out
+}
+
 // --- Lookups (used by client.main's loop) --------------------------------------
 
 pub fn is_prefix_key(table: KeyTable, label: str) -> bool {
@@ -2347,3 +2431,56 @@ test "R7: ctrl+v maps to RemoteImagePaste in the default table" {
         assert !is_prefix_key(table, "ctrl+v")
     }
 }
+
+// T6 (audit): the effective-table comparison, action by action. With the
+// canonical live-config shape (fixture_cfg mirrors Lucas's ~/.config/herdr/
+// config.toml) the diagnostics must surface EXACTLY the fields a reachable
+// key cannot hit: the user-disabled goto, the label-collided resize_mode
+// (prefix+r default loses to the user's reload_config), and the herdr
+// default-empty fields — minus next/previous/focus_agent which the live
+// config binds. No new defaults are assigned (audit T6 rule).
+priv fn diag_line(diags: Vec<str>, field: str) -> str {
+    let pre = "${field} —"
+    for d in 0..diags.len() {
+        if diags[d].starts_with(pre) { return diags[d].clone() }
+    }
+    "<absent>"
+}
+test "T6: binding diagnostics surface unbound/disabled/unimplemented fields" {
+    provide { std.sys.SystemStdio } {
+        let cfg = fixture_cfg()
+        let table = build_table(cfg)
+        let diags = binding_diagnostics(table, cfg)
+        // 15 lines: goto (user []) + resize_mode (label taken) + 13 of the
+        // 16 herdr default-empty fields (the agent trio is user-bound).
+        assert diags.len() == 15
+        assert diag_line(diags, "clear_pane") == "clear_pane — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "last_pane") == "last_pane — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "next_workspace") == "next_workspace — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "previous_workspace") == "previous_workspace — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "switch_workspace") == "switch_workspace — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "open_worktree") == "open_worktree — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "remove_worktree") == "remove_worktree — unbound (herdr default empty) · action supported"
+        assert diag_line(diags, "move_tab_previous") == "move_tab_previous — unbound (herdr default empty) · no venule action"
+        assert diag_line(diags, "move_tab_next") == "move_tab_next — unbound (herdr default empty) · no venule action"
+        assert diag_line(diags, "resize_pane_left") == "resize_pane_left — unbound (herdr default empty) · no venule action"
+        assert diag_line(diags, "goto") == "goto — disabled by config ([]) · action supported"
+        assert diag_line(diags, "resize_mode") == "resize_mode — default prefix+r disabled (label taken or unsafe) · action supported"
+        // Bound fields stay OUT of the diagnostics (the help list shows them).
+        assert diag_line(diags, "new_tab") == "<absent>"
+        assert diag_line(diags, "rename_pane") == "<absent>"
+        assert diag_line(diags, "edit_scrollback") == "<absent>"
+        assert diag_line(diags, "workspace_picker") == "<absent>"
+        assert diag_line(diags, "next_agent") == "<absent>"
+        assert diag_line(diags, "previous_agent") == "<absent>"
+        assert diag_line(diags, "focus_agent") == "<absent>"
+        // The pane-utility commands T6 verifies are wired in the effective
+        // table (herdr defaults: rename_pane prefix+shift+p, edit_scrollback
+        // prefix+e — actions.rs:1084-1108 semantics; clear/last-pane are
+        // supported but unreachable until bound, per the live config).
+        assert find_action(table, true, "P") is .Some(.RenamePane)
+        assert find_action(table, true, "e") is .Some(.EditScrollback)
+        assert find_action(table, true, "c") is .Some(.NewTab)
+    }
+}
+

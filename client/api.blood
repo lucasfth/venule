@@ -988,6 +988,49 @@ pub fn pane_link_activate(pane_id: str, viewport_row: u64, col: u64) -> bool nee
     check_error(cursor)?
     true
 }
+
+// M3: pane.selection.read {pane_id, anchor:{row,col}, cursor:{row,col}} —
+// herdr's selection-text read (api/schema/panes.rs:244-256; the handler
+// app/api/panes.rs:234-271 builds Selection::absolute_range over the
+// LIVE terminal, so the rows are absolute screen-buffer coordinates —
+// the same space herdr's client stores (selection.rs:11-13)). Used by
+// venule's terminal-mode selection copy (request_selection_copy,
+// actions.rs:271-303) and the double-click word selection (the row read
+// at word_selection.rs:62-91; word_bounds_at_column then runs CLIENT-side
+// on the returned text — actions.rs:1086-1098). ResponseResult is
+// serde-tagged (response.rs:44-46): {"type":"pane_selection","pane_id":..,
+// "text":..}. content_revision is omitted (herdr's live copy passes None
+// — actions.rs:276-283). None on a transport/shape error or an empty
+// result type; the caller degrades to a note.
+pub fn selection_read(pane_id: str, anchor_row: u64, anchor_col: u64, cursor_row: u64, cursor_col: u64) -> Option<str> needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
+    let pane_json = json_escape(pane_id)
+    let req = "{\"id\":\"venule-selection-read\",\"method\":\"pane.selection.read\",\"params\":{\"pane_id\":\"${pane_json}\",\"anchor\":{\"row\":${anchor_row},\"col\":${anchor_col}},\"cursor\":{\"row\":${cursor_row},\"col\":${cursor_col}}}}\n"
+    let resp = call(req)?
+    let raw = std.bytes.of_str(resp)
+    let cursor = std.json.Cursor.new(raw)
+    check_error(cursor)?
+    let result = cursor.field("result")?
+    let kind: str = result.str_or("type", "")?
+    if kind != "pane_selection" { return .None }
+    let text: str = result.str_or("text", "")?
+    return .Some(text)
+}
+
+test "selection_read parses the tagged pane_selection result (live)" {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemStdio } {
+        let pl = pane_list() ?? Vec.new()
+        if pl.len() == 0 { std.sys.Stdio.eprintln("no panes — skipping live selection_read test"); return }
+        let pid = pl[0].pane_id.clone()
+        // A single-cell read of row 0: Some(text) on the live server.
+        let r = selection_read(pid, 0, 0, 0, 0) ?? .None
+        assert r.is_some()
+        let txt: str = r ?? ""
+        let tl: u64 = txt.len()
+        std.sys.Stdio.eprintln("selection_read ok for ${pid} (len=${tl})")
+    
+    }
+}
+
 // P6g: command.invoke {command_id, workspace_id?, tab_id?, pane_id?}
 // (CommandInvokeParams, herdr-src api/schema/commands.rs:4-17) — herdr's
 // client-shell execution path for [[keys.command]] bindings (actions.rs:

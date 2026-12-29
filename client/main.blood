@@ -529,7 +529,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
                 tok
             } else {
-                client.endpoint.send_hello(ep_fd, surf_rows, main_cols) ?? false
+                // M4 (audit): the hello carries the client's ui.mouse_capture
+                // preference (herdr config.rs:150) — the server folds it into
+                // the host-capture decision (render.rs:120-124).
+                let mc: u64 = if client.config.ui_mouse_capture(cfg) { 1 } else { 0 }
+                client.endpoint.send_hello(ep_fd, surf_rows, main_cols, mc) ?? false
             }
             if !hello_ok {
                 note = "endpoint hello failed — command bindings degrade"
@@ -614,6 +618,26 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_row: u64 = 0
         let mouse_last_col: u64 = 0
 
+        // M3/M4 (audit): the terminal-mode selection state — herdr's
+        // Selection (selection.rs:35-47) port: rows are ABSOLUTE
+        // screen-buffer coordinates; phase 1 Anchored (not rendered) /
+        // 2 Dragging / 3 Done. The mouse-report gesture (herdr's
+        // pane_mouse_gesture, state.rs:908 + mouse.rs:872-911), the
+        // double-click tracking (herdr's last_pane_click, state.rs:770-783),
+        // the transient word-highlight deadline (selection_highlight_
+        // clear_deadline, word_selection.rs:150-155) and the monotonic
+        // clock measuring them (350ms / 500ms wall durations).
+        let term_sel = client.mouse.TermSel { visible: false, pane_id: "", ar: 0, ac: 0, cr: 0, cc: 0 }
+        let term_sel_phase: u64 = 0
+        let mouse_rep_pane: str = ""
+        let mouse_rep_button: u64 = 0
+        let lpc_pane: str = ""
+        let lpc_row: u64 = 0
+        let lpc_col: u64 = 0
+        let lpc_ns: u64 = 0
+        let word_clear_ns: u64 = 0
+        let mouse_clock = std.time.Timer.start()
+
         // S4: the sidebar list scroll state — herdr's workspace_scroll
         // (state.rs:885). Independent of the selection: the wheel moves it,
         // reveal-on-selection-move only engages when the selection changes
@@ -640,7 +664,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let (tstrip_i, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, 0, false)
         // Audit R1: the frame body rides the cell-diff blitter (herdr
         // BlitEncoder parity — render.blood); S3: sel_ws rides the frame call.
-        let ib = client.render.blit(mut blitter, render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_i, false, Vec.new(), 0, false), rows, cols)
+        let ib = client.render.blit(mut blitter, render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_i, false, Vec.new(), 0, false, term_sel.clone()), rows, cols)
         if ib.len() > 0 {
             let _: i64 = client.host.write(ib)
         }
@@ -897,6 +921,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         if redraw_on_focus { dirty = true }
                         let rq = client.config.host_appearance_query_sequence()
                         let _: i64 = client.host.write(rq)
+                        // M4 (audit): herdr re-asserts the host mouse capture
+                        // on focus gained (raw_input.rs:988-992
+                        // events_require_host_mode_refresh + mod.rs:880/1146-
+                        // 1152 refresh_host_mouse_capture; set_mouse_capture
+                        // terminal_setup.rs:615-648 clears first, then
+                        // re-enables) — an app or another client can clobber
+                        // the DECSET modes behind our back.
+                        if ep_session.mouse_capture_active == 1 {
+                            let _: i64 = client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h")
+                        } else {
+                            let _: i64 = client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l")
+                        }
                     }
                     fi = fi + 3
                 }
@@ -933,12 +969,164 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     if ep_session.popup.active { continue }
                     if picker_active || rename_mode { continue }
 
+                    // M3 (audit): herdr's mouse-report gesture gate
+                    // (mouse.rs:872-911) — a press forwarded to a
+                    // mouse_reporting pane holds the gesture; every Drag/Up
+                    // with that button keeps forwarding to the pane (the
+                    // hit re-test falls back to the stored hit), and any
+                    // OTHER Down/Drag/Up is swallowed while the gesture is
+                    // held. Moved/Scroll fall through to normal routing.
+                    // venule placement: after the popup/picker gates, before
+                    // the P10 right-click block (herdr's gate at 872
+                    // precedes everything past the overlays — documented).
+                    if mouse_rep_pane.len() > 0 {
+                        let rep_drag_up = (me.kind == client.mouse.KIND_DRAG || me.kind == client.mouse.KIND_UP) && me.button == mouse_rep_button
+                        let rep_btn = me.kind == client.mouse.KIND_DOWN || me.kind == client.mouse.KIND_DRAG || me.kind == client.mouse.KIND_UP
+                        if rep_drag_up || rep_btn {
+                            let rpi: u64 = 0
+                            let rfound = false
+                            while rpi < ep_session.surface.panes.len() {
+                                if ep_session.surface.panes[rpi].pane_id == mouse_rep_pane { rfound = true; break }
+                                rpi = rpi + 1
+                            }
+                            if rfound {
+                                let rsp = ep_session.surface.panes[rpi]
+                                let rlc = if me.col >= rsp.inner_rect.x { me.col - rsp.inner_rect.x } else { 0 }
+                                let rlr = if me.row >= rsp.inner_rect.y { me.row - rsp.inner_rect.y } else { 0 }
+                                let rsl = client.config.ui_mouse_scroll_lines(cfg)
+                                let rsm = client.mouse.mods_bits(me.shift, me.alt, me.ctrl)
+                                let _rok = client.endpoint.pane_send_mouse(ep_fd, mouse_rep_pane.clone(), me.kind, me.button, rlc, rlr, rsm, rsl) ?? false
+                            }
+                            if me.kind == client.mouse.KIND_UP { mouse_rep_pane = "" }
+                            continue
+                        }
+                    }
+                    // M3: the terminal-mode selection drag + finish (herdr
+                    // mouse.rs:1740-1775 — mode-agnostic; venule scopes it
+                    // outside copy mode because copy mode carries its own
+                    // selection state, documented §3.3). Drag: the cursor
+                    // follows the clamped mouse (selection.rs:116-130
+                    // clamp_to_pane), absolute rows through the CURRENT
+                    // scroll (184-204). Up: finish — copy_on_select copies
+                    // + clears, a just-click clears silently, a retained
+                    // selection stays (1752-1775).
+                    if !copy_active && term_sel_phase > 0 {
+                        if me.kind == client.mouse.KIND_DRAG && me.button == client.mouse.BUTTON_LEFT {
+                            let dpi: u64 = 0
+                            let dfound = false
+                            while dpi < ep_session.surface.panes.len() {
+                                if ep_session.surface.panes[dpi].pane_id == term_sel.pane_id { dfound = true; break }
+                                dpi = dpi + 1
+                            }
+                            if dfound {
+                                let dsp = ep_session.surface.panes[dpi]
+                                let ih: u64 = dsp.inner_rect.height
+                                let iw: u64 = dsp.inner_rect.width
+                                let vr0 = if me.row >= dsp.inner_rect.y { me.row - dsp.inner_rect.y } else { 0 }
+                                let vr = if vr0 < ih { vr0 } else { if ih > 0 { ih - 1 } else { 0 } }
+                                let vc0 = if me.col >= dsp.inner_rect.x { me.col - dsp.inner_rect.x } else { 0 }
+                                let vc = if vc0 < iw { vc0 } else { if iw > 0 { iw - 1 } else { 0 } }
+                                let dtop = client.mouse.sel_viewport_top(dsp.has_scroll, dsp.scroll_offset, dsp.scroll_max)
+                                term_sel.cr = dtop + vr
+                                term_sel.cc = vc
+                                if term_sel.cr != term_sel.ar || term_sel.cc != term_sel.ac {
+                                    term_sel_phase = 2
+                                    term_sel.visible = true
+                                }
+                                dirty = true
+                            }
+                            continue
+                        }
+                        if me.kind == client.mouse.KIND_UP && me.button == client.mouse.BUTTON_LEFT {
+                            if term_sel_phase == 2 && client.config.ui_copy_on_select(cfg) {
+                                // herdr's request_selection_copy(live=true)
+                                // (actions.rs:271-303) — the server reads
+                                // the absolute range; venule copies it with
+                                // the P6b clipboard path (pbcopy, OSC 52
+                                // fallback — the copy-mode block's idiom).
+                                let ctxt = client.api.selection_read(term_sel.pane_id.clone(), term_sel.ar, term_sel.ac, term_sel.cr, term_sel.cc) ?? .None
+                                let ctext: str = ctxt ?? ""
+                                if !ctext.is_empty() {
+                                    let cnls: u64 = 1
+                                    let ci: u64 = 0
+                                    while ci < ctext.len() {
+                                        if ctext.byte(ci) == 10 { cnls = cnls + 1 }
+                                        ci = ci + 1
+                                    }
+                                    let cncp = client.render.codepoint_count(ctext)
+                                    let cnch = if cncp >= cnls { cncp - cnls } else { 0 }
+                                    let cok = client.clipboard.pbcopy(ctext.clone()) ?? false
+                                    let cnote = if cnls > 1 { "yanked ${cnls} lines" } else { "copied ${cnch} chars" }
+                                    if cok { note = cnote } else {
+                                        let _: i64 = client.host.write(client.clipboard.osc52_sequence(ctext.clone()))
+                                        note = "${cnote} (OSC 52)"
+                                    }
+                                    note_ticks = 30
+                                }
+                                term_sel.visible = false
+                                term_sel_phase = 0
+                            } else if term_sel_phase == 1 {
+                                // a just-click clears silently (1766-1770).
+                                term_sel.visible = false
+                                term_sel_phase = 0
+                            } else if term_sel_phase == 2 {
+                                // copy_on_select=false: the selection is
+                                // retained (herdr leaves it Done).
+                                term_sel_phase = 3
+                            }
+                            dirty = true
+                            continue
+                        }
+                    }
+
                     // P10/UG10: right-click toggles the global menu (herdr
                     // mouse.rs:1395-1408,2043-2047 — the sidebar-footer
                     // launcher hit area; DESIGN-p10 §3.3: venule toggles on
                     // any right-click in terminal mode). The P10 overlays
                     // are full-view boxes — mouse deferred (the P6h idiom).
                     if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_RIGHT {
+                        // M3 (audit): herdr's right-click arm (mouse.rs:
+                        // 1786-1850) — a pane hit with mouse_reporting AND
+                        // right-click ownership (ClientShellPane.right_
+                        // click_passthrough, wire.rs:1066; the configured
+                        // modifier chord defaults None, model.rs:1244/1766)
+                        // forwards the press to the pane, focuses it and
+                        // holds the gesture; otherwise a context menu opens.
+                        // venule has no context menu: the P10 global menu
+                        // toggle (DESIGN-p10 §3.3) keeps herdr's menu slot,
+                        // and with no modifier config the ownership + empty
+                        // modifiers gate the forward (documented).
+                        let rp_sw = if ep_tiled { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { if sidebar_mode { cols } else { 0 } }
+                        let rp_in_col = rp_sw > 0 && me.col < rp_sw
+                        let rp_sx = if !rp_in_col && rp_sw > 0 { me.col - rp_sw } else { me.col }
+                        let rp_sy: u64 = if me.row >= 1 { me.row - 1 } else { 0 }
+                        let rp_ok = false
+                        if !rp_in_col {
+                            let rph = client.desktop.pane_hit_at(ep_session.surface, rp_sx, rp_sy)
+                            match rph {
+                                .Some(rpi) => {
+                                    let rsp = ep_session.surface.panes[rpi]
+                                    let rii = rp_sx >= rsp.inner_rect.x && rp_sx < rsp.inner_rect.x + rsp.inner_rect.width && rp_sy >= rsp.inner_rect.y && rp_sy < rsp.inner_rect.y + rsp.inner_rect.height
+                                    if rsp.mouse_reporting && rii && !me.shift && !me.alt && !me.ctrl && client.endpoint.pane_rdp_for(ep_session, rsp.pane_id.clone()) {
+                                        let rlc = rp_sx - rsp.inner_rect.x
+                                        let rlr = rp_sy - rsp.inner_rect.y
+                                        let rsl = client.config.ui_mouse_scroll_lines(cfg)
+                                        let rok = client.endpoint.pane_send_mouse(ep_fd, rsp.pane_id.clone(), me.kind, me.button, rlc, rlr, 0, rsl) ?? false
+                                        if rok {
+                                            let rfok = client.api.pane_focus(rsp.pane_id.clone()) ?? false
+                                            mouse_rep_pane = rsp.pane_id.clone()
+                                            mouse_rep_button = me.button
+                                            if rfok {
+                                                for i in 0..panes.len() { if panes[i].pane_id == rsp.pane_id { sel = i } }
+                                            }
+                                            rp_ok = true
+                                        }
+                                    }
+                                }
+                                .None => { }
+                            }
+                        }
+                        if rp_ok { continue }
                         if menu_active {
                             menu_active = false
                         } else if !copy_active && !confirm_active && !navigate_active && !help_active && !settings_active && !whatsnew_active && !announcement_active && !wt_create_active && !wt_open_active && !wt_remove_active {
@@ -1301,12 +1489,125 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             }
                             .None => { }
                         }
-                        // Pane-rect click -> focus that pane (herdr; border
-                        // clicks included — the rect spans the borders).
+                        // Pane-rect click (herdr mouse.rs:2229-2280): a
+                        // mouse_reporting pane's inner rect forwards the
+                        // press and holds the gesture (2234-2243); otherwise
+                        // the click anchors a terminal-mode selection
+                        // (2243-2272 — a double click within 350ms/1 cell
+                        // selects the word instead); border clicks (rect
+                        // only) focus alone. PaneFocus rides every pane-rect
+                        // hit (2274-2279).
                         let phit = client.desktop.pane_hit_at(surf, sx, sy)
                         match phit {
                             .Some(pi) => {
                                 let sp = surf.panes[pi]
+                                let in_inner = sx >= sp.inner_rect.x && sx < sp.inner_rect.x + sp.inner_rect.width && sy >= sp.inner_rect.y && sy < sp.inner_rect.y + sp.inner_rect.height
+                                if in_inner && sp.mouse_reporting {
+                                    // M3: raw forward + gesture (herdr
+                                    // 2234-2243) — the pane app receives
+                                    // the mouse report via the semantic
+                                    // channel (pane_input.rs:281-300).
+                                    let flc = sx - sp.inner_rect.x
+                                    let flr = sy - sp.inner_rect.y
+                                    let fsl = client.config.ui_mouse_scroll_lines(cfg)
+                                    let fsm = client.mouse.mods_bits(me.shift, me.alt, me.ctrl)
+                                    let _fok0 = client.endpoint.pane_send_mouse(ep_fd, sp.pane_id.clone(), me.kind, me.button, flc, flr, fsm, fsl) ?? false
+                                    mouse_rep_pane = sp.pane_id.clone()
+                                    mouse_rep_button = me.button
+                                } else if in_inner {
+                                    // --- M3: terminal-mode selection anchor
+                                    // (herdr 2243-2272) ---
+                                    let vr = sy - sp.inner_rect.y
+                                    let vc = sx - sp.inner_rect.x
+                                    let stop_ = client.mouse.sel_viewport_top(sp.has_scroll, sp.scroll_offset, sp.scroll_max)
+                                    let now_ns = mouse_clock.elapsed_ns()
+                                    // A transient word highlight expires on
+                                    // the next click (herdr's deadline check).
+                                    if word_clear_ns > 0 && now_ns >= word_clear_ns {
+                                        word_clear_ns = 0
+                                        if term_sel_phase == 3 { term_sel.visible = false; term_sel_phase = 0 }
+                                    }
+                                    if client.mouse.is_double_click(lpc_pane, lpc_row, lpc_col, lpc_ns, sp.pane_id.clone(), vr, vc, now_ns) {
+                                        // herdr's word selection (mouse.rs:
+                                        // 2252-2263 + word_selection.rs): read
+                                        // the row, take the token span at the
+                                        // clicked column; a separator click
+                                        // cancels the selection (207-211).
+                                        let row_text = client.api.selection_read(sp.pane_id.clone(), stop_ + vr, 0, stop_ + vr, if sp.inner_rect.width > 0 { sp.inner_rect.width - 1 } else { 0 }) ?? .None
+                                        let rtxt: str = row_text ?? ""
+                                        let wsp: Option<(u64, u64)> = if row_text.is_some() { client.mouse.word_span(rtxt, vc) } else { .None }
+                                        match wsp {
+                                            .Some((w0, w1)) => {
+                                                term_sel.pane_id = sp.pane_id.clone()
+                                                term_sel.ar = stop_ + vr
+                                                term_sel.ac = w0
+                                                term_sel.cr = stop_ + vr
+                                                term_sel.cc = w1
+                                                term_sel.visible = true
+                                                term_sel_phase = 3
+                                                lpc_pane = ""
+                                                lpc_ns = 0
+                                                if client.config.ui_copy_on_select(cfg) {
+                                                    // herdr copies the word
+                                                    // immediately (word_
+                                                    // selection.rs:146-155 —
+                                                    // a plain double click
+                                                    // keeps a 500ms highlight).
+                                                    // The text is sliced from
+                                                    // the row read above — the
+                                                    // same content herdr's
+                                                    // follow-up selection read
+                                                    // would return.
+                                                    let sc0 = client.unicode.col_to_cp(rtxt, w0)
+                                                    let sc1 = client.unicode.col_to_cp(rtxt, w1)
+                                                    let wtext = ""
+                                                    let wci: u64 = 0
+                                                    for wc in rtxt.chars() {
+                                                        if wci >= sc0 && wci <= sc1 { std.text.push_scalar(mut wtext, wc) }
+                                                        wci = wci + 1
+                                                    }
+                                                    if !wtext.is_empty() {
+                                                        let wncp = client.render.codepoint_count(wtext)
+                                                        let wok = client.clipboard.pbcopy(wtext.clone()) ?? false
+                                                        if wok { note = "copied ${wncp} chars" } else {
+                                                            let _: i64 = client.host.write(client.clipboard.osc52_sequence(wtext.clone()))
+                                                            note = "copied ${wncp} chars (OSC 52)"
+                                                        }
+                                                        note_ticks = 30
+                                                    }
+                                                    word_clear_ns = now_ns + 500000000
+                                                }
+                                            }
+                                            .None => {
+                                                // separator click: herdr cancels
+                                                // (word_selection.rs:207-211).
+                                                term_sel.visible = false
+                                                term_sel_phase = 0
+                                            }
+                                        }
+                                        dirty = true
+                                    } else {
+                                        // single click: a fresh anchor
+                                        // (take-and-replace, mouse.rs:2265-
+                                        // 2269); Anchored is not rendered
+                                        // (selection.rs:142-146).
+                                        term_sel.pane_id = sp.pane_id.clone()
+                                        term_sel.ar = stop_ + vr
+                                        term_sel.ac = vc
+                                        term_sel.cr = stop_ + vr
+                                        term_sel.cc = vc
+                                        term_sel.visible = false
+                                        term_sel_phase = 1
+                                        word_clear_ns = 0
+                                        lpc_pane = sp.pane_id.clone()
+                                        lpc_row = vr
+                                        lpc_col = vc
+                                        lpc_ns = now_ns
+                                        dirty = true
+                                    }
+                                }
+                                // PaneFocus for every pane-rect hit (herdr
+                                // 2274-2279) — the existing focus path.
                                 let fok = client.api.pane_focus(sp.pane_id.clone()) ?? false
                                 if fok {
                                     note = "focus ${sp.pane_id} (click)"
@@ -1386,11 +1687,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         continue
                     }
                     if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
-                        // Terminal-mode wheel: scroll the pane UNDER THE
-                        // CURSOR (herdr), falling back to the selected pane.
-                        // pane.scroll is ABSOLUTE: read the current offset
-                        // first (pane.get). herdr's wheel-also-focuses is a
-                        // documented divergence (§5.10).
+                        // M3 (audit): herdr forwards the wheel as a semantic
+                        // pane mouse event (mouse.rs:2306-2325): the server's
+                        // apply_scroll routes it — a pane app that requested
+                        // the wheel receives the mouse report, otherwise the
+                        // viewport scrolls by mouse_scroll_lines (pane_input.rs
+                        // 155-175, 236-300). The pre-M3 path scrolled the
+                        // scrollback through pane.scroll NDJSON only — a
+                        // mouse-reading app never saw the wheel (§5.10).
+                        // Resolution keeps venule's documented fallback to
+                        // the selected pane (herdr: no hit -> ignored);
+                        // wheel-also-focuses remains deferred (§5.10).
                         let pid3 = panes[sel].pane_id.clone()
                         if !in_tab_bar && sy < surf.height {
                             let phit = client.desktop.pane_hit_at(surf, sx, sy)
@@ -1399,26 +1706,72 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 .None => { }
                             }
                         }
-                        let si_fail = client.api.ScrollInfo { found: false, offset: 0, max_offset: 0, viewport: 0 }
-                        let si = client.api.pane_get_scroll(pid3) ?? si_fail
-                        if si.found {
-                            let sline = client.config.ui_mouse_scroll_lines(cfg)
-                            let target = if me.kind == client.mouse.KIND_SCROLL_UP {
-                                if si.offset + sline < si.max_offset { si.offset + sline } else { si.max_offset }
-                            } else {
-                                if si.offset >= sline { si.offset - sline } else { 0 }
+                        // Pane-relative coordinates (herdr pane_mouse_
+                        // position, mouse.rs:2338-2349 — saturating).
+                        let wpi: u64 = 0
+                        let wfound = false
+                        while wpi < surf.panes.len() {
+                            if surf.panes[wpi].pane_id == pid3 { wfound = true; break }
+                            wpi = wpi + 1
+                        }
+                        let plc: u64 = 0
+                        let plr: u64 = 0
+                        if wfound {
+                            let wsp = surf.panes[wpi]
+                            plc = if sx >= wsp.inner_rect.x { sx - wsp.inner_rect.x } else { 0 }
+                            plr = if sy >= wsp.inner_rect.y { sy - wsp.inner_rect.y } else { 0 }
+                        }
+                        let wsl = client.config.ui_mouse_scroll_lines(cfg)
+                        let wsm = client.mouse.mods_bits(me.shift, me.alt, me.ctrl)
+                        let wok3 = client.endpoint.pane_send_mouse(ep_fd, pid3.clone(), me.kind, client.mouse.BUTTON_LEFT, plc, plr, wsm, wsl) ?? false
+                        if !wok3 { note = "ERR pane mouse (wheel)"; note_ticks = 20 }
+                        continue
+                    }
+                    // M3 (audit): Moved + middle — herdr mouse.rs:2281-2305:
+                    // the middle button forwards only to mouse_reporting
+                    // panes' inner rects (the gesture holds); Moved forwards
+                    // only to the mouse_reporting pane under the cursor
+                    // (1003 any-motion). Everything else is ignored.
+                    if me.kind == client.mouse.KIND_MOVED {
+                        let mhit = client.desktop.pane_hit_at(surf, sx, sy)
+                        match mhit {
+                            .Some(mpi) => {
+                                let msp = surf.panes[mpi]
+                                let min_inner = sx >= msp.inner_rect.x && sx < msp.inner_rect.x + msp.inner_rect.width && sy >= msp.inner_rect.y && sy < msp.inner_rect.y + msp.inner_rect.height
+                                if msp.mouse_reporting && min_inner {
+                                    let mlc = sx - msp.inner_rect.x
+                                    let mlr = sy - msp.inner_rect.y
+                                    let msl = client.config.ui_mouse_scroll_lines(cfg)
+                                    let msm = client.mouse.mods_bits(me.shift, me.alt, me.ctrl)
+                                    let _mok = client.endpoint.pane_send_mouse(ep_fd, msp.pane_id.clone(), me.kind, client.mouse.BUTTON_LEFT, mlc, mlr, msm, msl) ?? false
+                                }
                             }
-                            if target != si.offset {
-                                let sok = client.api.pane_scroll(pid3, target) ?? false
-                                if sok {
-                                    note = "scrolled ${pid3} -> ${target}/${si.max_offset}"
-                                    note_ticks = 30
-                                } else { note = "ERR pane.scroll"; note_ticks = 20 }
-                            }
+                            .None => { }
                         }
                         continue
                     }
-                    // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
+                    if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_MIDDLE {
+                        let ohit = client.desktop.pane_hit_at(surf, sx, sy)
+                        match ohit {
+                            .Some(opi) => {
+                                let osp = surf.panes[opi]
+                                let oin_inner = sx >= osp.inner_rect.x && sx < osp.inner_rect.x + osp.inner_rect.width && sy >= osp.inner_rect.y && sy < osp.inner_rect.y + osp.inner_rect.height
+                                if osp.mouse_reporting && oin_inner {
+                                    let olc = sx - osp.inner_rect.x
+                                    let olr = sy - osp.inner_rect.y
+                                    let ols = client.config.ui_mouse_scroll_lines(cfg)
+                                    let _ook = client.endpoint.pane_send_mouse(ep_fd, osp.pane_id.clone(), me.kind, me.button, olc, olr, 0, ols) ?? false
+                                    mouse_rep_pane = osp.pane_id.clone()
+                                    mouse_rep_button = me.button
+                                }
+                            }
+                            .None => { }
+                        }
+                        continue
+                    }
+                    // Moved / right / middle: deferred (DESIGN §5.7-§5.9) —
+                    // right now forwards through the M3 gate above; the
+                    // remaining Moved/middle cases are the herdr ignores.
                 }
 
                 // P6i item 2: forward the extracted bracketed pastes. The popup
@@ -2690,6 +3043,18 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         }
                         continue
                     } else {
+                        // M3 (audit): herdr clears the terminal-mode selection
+                        // on committed input (input.rs:203-209
+                        // prepare_committed_text + 662-668 key dispatch —
+                        // mode != Copy take-and-clear, ahead of the dispatch
+                        // match). venule's copy mode carries its own
+                        // selection, so the clear is scoped to this branch.
+                        if term_sel_phase > 0 {
+                            term_sel.visible = false
+                            term_sel_phase = 0
+                            word_clear_ns = 0
+                            dirty = true
+                        }
                         // --- terminal-mode dispatch (herdr Terminal arm,
                         // input.rs:671-685): (1) direct config bindings fire
                         // their command, (2) the prefix key enters prefix
@@ -2951,6 +3316,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     search_current = 0
                                     search_has_current = false
                                     copy_active = true
+                                    // M3 (audit): herdr clears the terminal selection on
+                                    // copy-mode entry (copy_mode.rs:69 — selection =
+                                    // None); copy mode carries its own selection state.
+                                    term_sel.visible = false
+                                    term_sel_phase = 0
                                     note = "copy mode — /? search n/N q:exit"
                                     note_ticks = 40
                                     need_clear = true
@@ -3707,6 +4077,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 note_ticks = note_ticks - 1
                 if note_ticks == 0 { note = ""; dirty = true }
             }
+            // M3 (audit): the transient word-selection highlight expires —
+            // herdr's selection_highlight_clear_deadline (word_selection.rs:
+            // 150-155): a plain double-click copy keeps the highlight for
+            // 500ms, then clears it.
+            if word_clear_ns > 0 && mouse_clock.elapsed_ns() >= word_clear_ns {
+                word_clear_ns = 0
+                if term_sel_phase == 3 { term_sel.visible = false; term_sel_phase = 0; dirty = true }
+            }
             // P6j item 2: live scrollback during copy mode (herdr #3812 — copy
             // mode stays active while output continues; herdr's copy view IS the
             // live surface, and new output re-pins offset_from_bottom so the
@@ -3838,7 +4216,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     pid_sel = panes[si].pane_id.clone()
                 }
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pid_sel, palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pid_sel, palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0, term_sel: term_sel.clone() }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 // The pane-surface area (herdr layout.pane_surface —
                 // config.rs:393-437: below the tab bar, right of the
@@ -3973,7 +4351,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if !confirm_label.is_empty() { msg.push(" (${confirm_label})") }
                 msg.push("?")
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0, term_sel: term_sel.clone() }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 // R6: herdr's confirm popup is 64x6 clamped (overlays.rs:
                 // 1261 popup(area, 64, 6) + popup_with_width_cap 268-279).
@@ -3997,7 +4375,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let preview = client.overlays.navigate_frame(rows, nav_cols, client.overlays.NavigateInput { workspaces: workspaces.clone(), pane_ids: ppane_ids, pane_titles: ppane_titles, preview_ws: navigate_ws, preview_pane: navigate_pane, focused_ws: ep_session.snapshot.focused_workspace_id.clone(), hint: "1-9 workspace · enter accept · esc cancel" })
                 let main_cols_n = if cols > nav_cols { cols - nav_cols } else { cols }
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, main_cols_n, tab_scroll, false)
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: true }
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: true, term_sel: term_sel.clone() }
                 let main_cols = if cols > nav_cols { cols - nav_cols } else { cols }
                 let desktop = client.desktop.desktop_frame(rows, main_cols, din)
                 let out = client.render.blit(mut blitter, client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop), rows, cols)
@@ -4007,7 +4385,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             } else if help_active {
                 // Searchable keybind popup over the desktop; herdr composition.rs:561-582.
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0, term_sel: term_sel.clone() }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 // R6: herdr's help overlay is popup(area, 76, 22) —
                 // overlays.rs:1125 + the popup_with_width_cap clamp.
@@ -4022,7 +4400,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let cur_theme = client.config.theme_name(cfg)
                 let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicator_style: settings_indicator_style.clone(), sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close", palette: active_palette.clone() }
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0, term_sel: term_sel.clone() }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 // R6: herdr's settings overlay is popup(area, 76, height) —
                 // settings_overlay.rs:42-50: height 22, or the Integrations
@@ -4120,7 +4498,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     reveal_focused_tab = false
                     // Audit R1: the frame body rides the cell-diff blitter
                     // (herdr BlitEncoder parity); S3: sel_ws rides the frame call.
-                    let rb = render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_r, mode_bar, collapsed_groups, sidebar_scroll, sidebar_scroll_manual)
+                    let rb = render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_r, mode_bar, collapsed_groups, sidebar_scroll, sidebar_scroll_manual, term_sel.clone())
                     let rout = client.render.blit(mut blitter, rb, rows, cols)
                     if rout.len() > 0 {
                         let _: i64 = client.host.write(rout)
@@ -4339,7 +4717,7 @@ priv fn sidebar_column_width(cols: u64, sidebar_mode: bool, ep_tiled: bool, cfg:
 // caller blits it through the cell diff (herdr BlitEncoder parity —
 // render.blood). The mobile switcher overlay replaces the whole frame;
 // the \x1b[H preamble is the blitter's, not the frame's.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, sel_ws: str, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool, sidebar_scroll: u64, tstrip: client.desktop.TabStrip, mode_bar: bool, sb_collapsed: Vec<str>, sb_scroll: u64, sb_scroll_manual: bool) -> str needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, sel_ws: str, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool, sidebar_scroll: u64, tstrip: client.desktop.TabStrip, mode_bar: bool, sb_collapsed: Vec<str>, sb_scroll: u64, sb_scroll_manual: bool, tsel: client.mouse.TermSel) -> str needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     if mobile_switcher.len() > 0 {
         return mobile_switcher.clone()
     }
@@ -4357,7 +4735,7 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, sel_ws: str, rows:
     } else if ep_tiled {
         let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
         let main_cols = if cols > sw { cols - sw } else { cols }
-        let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone(), tstrip: tstrip.clone(), mode_bar }
+        let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone(), tstrip: tstrip.clone(), mode_bar, term_sel: tsel.clone() }
         let frame = client.desktop.desktop_frame(rows, main_cols, din)
         let groups3 = sidebar_display_groups(groups, sess_ws, remote_secs, remote_mode)
         let sb = if sw > 0 { client.sidebar.sidebar_layout(rows, sw, groups3, sel, sel_ws, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame } else { "" }

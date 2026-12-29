@@ -446,6 +446,253 @@ pub fn scrollbar_offset_from_drag_row(metrics: ListScrollMetrics, track_height: 
 
 
 // ---------------------------------------------------------------------------
+// M3/M4 mouse residuals (audit evidence/parity-audit-DIVERGENCES.md:225-237)
+// — pane mouse-report forwarding + terminal-mode selection helpers. Every
+// mapping is grounded in herdr's client/shell/mouse.rs, selection.rs and
+// app/actions.rs; client.patch (~/config/configs/herdr/client.patch) touches
+// none of these paths (its mouse content is the stable-id hit test).
+// ---------------------------------------------------------------------------
+
+// ClientMouseButton tags (wire.rs:87-91): Left=0, Right=1, Middle=2 — NOT
+// crossterm's order. venule's BUTTON_* codes (client.mouse header) map
+// through here onto the wire (herdr's ClientMouseButton::from_crossterm,
+// wire.rs:266-272).
+pub fn wire_mouse_button(button: u64) -> u64 {
+    if button == 1 { return 2 } // BUTTON_MIDDLE -> ClientMouseButton::Middle
+    if button == 2 { return 1 } // BUTTON_RIGHT -> ClientMouseButton::Right
+    return 0 // BUTTON_LEFT -> ClientMouseButton::Left
+}
+
+// The wire `modifiers: u8` is crossterm KeyModifiers::bits() — herdr sends
+// modifiers.difference(stripped).bits() (mouse.rs:893, 2402); crossterm
+// bits (event.rs:841-846, the P6g popup precedent): SHIFT=0x01,
+// CONTROL=0x02, ALT=0x04.
+pub fn mods_bits(shift: bool, alt: bool, ctrl: bool) -> u64 {
+    let m: u64 = 0
+    if shift { m = m | 1 }
+    if alt { m = m | 4 }
+    if ctrl { m = m | 2 }
+    return m
+}
+
+// herdr's ClientPaneClick::is_double_click_for (state.rs:778-783): the
+// same pane, the next press within 350ms, and the viewport row AND
+// column at most 1 apart. last_pane == "" means no recorded click.
+pub fn is_double_click(last_pane: str, last_row: u64, last_col: u64, last_ns: u64, pane: str, row: u64, col: u64, now_ns: u64) -> bool {
+    if last_pane.len() == 0 { return false }
+    if last_pane != pane { return false }
+    let dt: u64 = if now_ns >= last_ns { now_ns - last_ns } else { 0 }
+    if dt > 350000000 { return false }
+    let dr: u64 = if row >= last_row { row - last_row } else { last_row - row }
+    if dr > 1 { return false }
+    let dc: u64 = if col >= last_col { col - last_col } else { last_col - col }
+    return dc <= 1
+}
+
+// --- terminal-mode selection (herdr selection.rs) --------------------------
+//
+// herdr stores selection rows in ABSOLUTE screen-buffer coordinates
+// (selection.rs:11-13 — "keeps selection stable while the pane scrolls");
+// the viewport row maps through the pane's scroll metrics
+// (absolute_row_for_viewport_row :277-279, viewport_top_row :262-268 ==
+// max_offset_from_bottom - offset_from_bottom, 0 without metrics). Phase
+// Anchored is not rendered (is_visible :142-146 = Dragging || Done).
+
+// TermSel — the rendered selection state (visible = herdr's is_visible).
+pub struct TermSel {
+    pub visible: bool
+    pub pane_id: str
+    pub ar: u64 // absolute anchor row
+    pub ac: u64 // pane-relative anchor column (display cell)
+    pub cr: u64 // absolute cursor row
+    pub cc: u64 // pane-relative cursor column
+}
+
+// The default (no selection) TermSel — DesktopInput's term_sel default for
+// callers without a selection (tests, degraded frames).
+pub fn empty_term_sel() -> TermSel {
+    TermSel { visible: false, pane_id: "", ar: 0, ac: 0, cr: 0, cc: 0
+    }
+}
+
+// herdr's viewport_top_row (selection.rs:262-268).
+pub fn sel_viewport_top(has_scroll: bool, offset: u64, max_offset: u64) -> u64 {
+    if !has_scroll { return 0 }
+    if max_offset >= offset { max_offset - offset } else { 0 }
+}
+
+// The display-column span (pane-relative, inclusive) the selection covers
+// on one surface row — herdr's visible_rects (:192-236) reduced to that
+// row's rectangle: the first row covers [start_col, width), middle rows
+// [0, width), the last row [0, end_col + 1); a row outside
+// [viewport_top, viewport_top + height) or an invisible selection covers
+// nothing. ordered() reading order at :176-186.
+pub fn sel_row_span(sel: TermSel, surface_row: u64, inner: client.endpoint.SurfaceRect, has_scroll: bool, offset: u64, max_offset: u64) -> Option<(u64, u64)> {
+    if !sel.visible { return .None }
+    if inner.width == 0 || inner.height == 0 { return .None }
+    let top: u64 = sel_viewport_top(has_scroll, offset, max_offset)
+    if surface_row < inner.y { return .None }
+    let vr: u64 = surface_row - inner.y
+    if vr >= inner.height { return .None }
+    let abs: u64 = top + vr
+    let sr: u64 = 0
+    let sc: u64 = 0
+    let er: u64 = 0
+    let ec: u64 = 0
+    if sel.ar < sel.cr || (sel.ar == sel.cr && sel.ac <= sel.cc) {
+        sr = sel.ar; sc = sel.ac; er = sel.cr; ec = sel.cc
+    } else {
+        sr = sel.cr; sc = sel.cc; er = sel.ar; ec = sel.ac
+    }
+    if abs < sr || abs > er { return .None }
+    let w: u64 = inner.width
+    if sr == er {
+        let lo: u64 = if sc < w { sc } else { w }
+        let hi: u64 = if ec + 1 < w { ec } else { w - 1 }
+        if lo > hi { return .None }
+        return .Some((lo, hi))
+    }
+    if abs == sr {
+        let lo: u64 = if sc < w { sc } else { w }
+        if lo >= w { return .None }
+        return .Some((lo, w - 1))
+    }
+    if abs == er {
+        let hi: u64 = if ec + 1 < w { ec } else { w - 1 }
+        return .Some((0, hi))
+    }
+    return .Some((0, w - 1))
+}
+
+// --- selection style (herdr ui/panes.rs automatic_selection_style) ---------
+//
+// Style::reset().fg(selection_fg_for_bg(bg)).bg(bg) (panes.rs:832-838).
+// venule has no host-appearance data (audit V1 — AP_NONE), so the
+// background is the palette fallback (selection_palette_background
+// :861-867: panel_bg, surface_dim when panel_bg is Reset). The foreground
+// is the higher-contrast black/white (selection_fg_for_bg :870-883):
+// black wins iff (L+0.05)/0.05 > 1.05/(L+0.05) — i.e. L > 0.1791 — under
+// WCAG relative_luminance (:904-914).
+
+priv fn wcag_channel(v: u64) -> f64 {
+    let x: f64 = (v.to_f64()) / 255.0
+    if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+}
+
+priv fn wcag_luminance(r: u64, g: u64, b: u64) -> f64 {
+    0.2126 * wcag_channel(r) + 0.7152 * wcag_channel(g) + 0.0722 * wcag_channel(b)
+}
+
+// herdr's automatic_selection_style with the palette-fallback background.
+pub fn sel_style(p: client.theme.Palette) -> client.ansi.CellStyle {
+    let bg: u64 = if p.panel_bg != client.theme.C_RESET { p.panel_bg } else { p.surface_dim }
+    // theme.blood rgb() packing: 0x2000000 | r<<16 | g<<8 | b. A named
+    // (non-RGB) token has no channel data — herdr's color_to_rgb resolves
+    // named colors; venule's panel_bg/surface_dim are always rgb-packed
+    // (theme.blood:101,107,125 + the light palette), so the named fallback
+    // only fires on a custom palette: default to black-on-light there.
+    let fg: u64 = client.theme.rgb(0, 0, 0)
+    if (bg & 0x3E000000) == 0x2000000 {
+        let r: u64 = (bg >> 16) & 255
+        let g: u64 = (bg >> 8) & 255
+        let b: u64 = bg & 255
+        if wcag_luminance(r, g, b) <= 0.1791 { fg = client.theme.rgb(255, 255, 255) }
+    }
+    client.ansi.CellStyle { fg: fg, bg: bg, modifier: 0 }
+}
+
+// --- word selection (herdr app/actions.rs word_bounds_at_column) -----------
+//
+// herdr maps the row into display cells (text_cells :1133-1152 — width-0
+// combining marks attach to the previous cell), finds the clicked cell
+// (cell_index_at_column :1155-1159), expands the separator-delimited token
+// (token_span_at_column :1115-1131; is_word_separator :1286-1299), trims
+// wrapper edges (trim_token_edges :1308-1324, leading :1326-1328 /
+// trailing :1330-1334) and returns the inclusive display-column bounds
+// (CellSpan::columns :1075-1077). The URL and quoted-path preference
+// spans (:1173-1284) are NOT ported: "/" ":" "." are not separators, so
+// URLs/paths survive the token span anyway — a space inside a quoted path
+// selects the inner token instead (documented divergence).
+
+// herdr's is_word_separator (actions.rs:1286-1299): whitespace or one of
+// | ( ) [ ] { } , ; ! and the CJK punctuation （ ） ： 、 。 ，.
+priv fn is_word_sep(cp: u32) -> bool {
+    if std.text.is_whitespace(std.text.Char(cp)) { return true }
+    if cp == 124 { return true } // |
+    if cp == 40 || cp == 41 { return true } // ( )
+    if cp == 91 || cp == 93 { return true } // [ ]
+    if cp == 123 || cp == 125 { return true } // { }
+    if cp == 44 { return true } // ,
+    if cp == 59 { return true } // ;
+    if cp == 33 { return true } // !
+    if cp == 65288 || cp == 65289 { return true } // （ ）
+    if cp == 65306 { return true } // ：
+    if cp == 12289 || cp == 12290 { return true } // 、 。
+    if cp == 65292 { return true } // ，
+    return false
+}
+
+// trim_token_edges wrappers: leading ( [ { < " ' ` (:1326-1328);
+// trailing ) ] } > " ' ` . , ; : ! ? (:1330-1334).
+priv fn is_lead_wrapper(cp: u32) -> bool {
+    cp == 40 || cp == 91 || cp == 123 || cp == 60 || cp == 34 || cp == 39 || cp == 96
+}
+
+priv fn is_trail_wrapper(cp: u32) -> bool {
+    cp == 41 || cp == 93 || cp == 125 || cp == 62 || cp == 34 || cp == 39 || cp == 96
+        || cp == 46 || cp == 44 || cp == 59 || cp == 58 || cp == 33 || cp == 63
+}
+
+// herdr's word_bounds_at_column (actions.rs:1086-1098) — token-span path.
+// None when the clicked cell is a separator or the trimmed span is empty
+// (herdr cancels the word selection then — word_selection.rs:207-211).
+pub fn word_span(text: str, col: u64) -> Option<(u64, u64)> {
+    let cps: Vec<u32> = Vec.new()
+    for c: u32 in text.chars() { cps.push(c) }
+    let n: u64 = cps.len()
+    if n == 0 { return .None }
+    // text_cells (:1133-1152): display-column bounds per codepoint.
+    let starts: Vec<u64> = Vec.new()
+    let ends: Vec<u64> = Vec.new()
+    let next_col: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let w: u64 = std.text.char_width(std.text.Char(cps[i]))
+        let sc: u64 = if w == 0 { if next_col >= 1 { next_col - 1 } else { 0 } } else { next_col }
+        starts.push(sc)
+        if w > 0 { next_col = next_col + w }
+        ends.push(if next_col >= 1 { next_col - 1 } else { 0 })
+        i = i + 1
+    }
+    // cell_index_at_column (:1155-1159).
+    let clicked: u64 = 0
+    let found = false
+    i = 0
+    while i < n {
+        if col >= starts[i] && col <= ends[i] { clicked = i; found = true; break }
+        i = i + 1
+    }
+    if !found { return .None }
+    if is_word_sep(cps[clicked]) { return .None } // :1116-1118
+    // token_span_at_column expansion (:1120-1128).
+    let start: u64 = clicked
+    while start > 0 && !is_word_sep(cps[start - 1]) { start = start - 1 }
+    let end: u64 = clicked
+    while end + 1 < n && !is_word_sep(cps[end + 1]) { end = end + 1 }
+    // trim_token_edges (:1308-1324).
+    while start <= end && is_lead_wrapper(cps[start]) { start = start + 1 }
+    if start < end && cps[end] == 36 && is_trail_wrapper(cps[end - 1]) { end = end - 1 }
+    while start <= end {
+        if !is_trail_wrapper(cps[end]) { break }
+        if end == 0 { return .None }
+        end = end - 1
+    }
+    if start > end { return .None }
+    // CellSpan::columns (:1075-1077): inclusive display-column bounds.
+    return .Some((starts[start], ends[end]))
+}
+
+// ---------------------------------------------------------------------------
 // Tests — DESIGN-p6h-mouse.md §6 (parser unit fixtures; the crossterm
 // parse_cb truth table + the three encodings + carry + passthrough).
 // ---------------------------------------------------------------------------
@@ -649,3 +896,113 @@ test "scrollbar row jumps and thumb drags map rows to offsets" {
     let m0 = ListScrollMetrics { offset: 0, viewport: 10, max_offset: 0 }
     assert scrollbar_offset_from_row(m0, 10, 5) == 0
 }
+
+// --- M3/M4 residual tests (audit M3/M4) ------------------------------------
+
+test "wire button and modifier mappings follow herdr's wire.rs/crossterm" {
+    // ClientMouseButton (wire.rs:87-91): Left=0, Right=1, Middle=2.
+    assert wire_mouse_button(BUTTON_LEFT) == 0
+    assert wire_mouse_button(BUTTON_MIDDLE) == 2
+    assert wire_mouse_button(BUTTON_RIGHT) == 1
+    // crossterm modifier bits (P6g popup precedent): SHIFT=1, CONTROL=2, ALT=4.
+    assert mods_bits(false, false, false) == 0
+    assert mods_bits(true, false, false) == 1
+    assert mods_bits(false, false, true) == 2
+    assert mods_bits(false, true, false) == 4
+    assert mods_bits(true, true, true) == 7
+}
+
+test "double-click detection mirrors herdr's is_double_click_for" {
+    // state.rs:778-783: same pane, <=350ms, row and column at most 1 apart.
+    assert is_double_click("w1:p1", 5, 7, 1000000000, "w1:p1", 5, 7, 1300000000)
+    assert is_double_click("w1:p1", 5, 7, 1000000000, "w1:p1", 6, 8, 1100000000)
+    assert !is_double_click("w1:p1", 5, 7, 1000000000, "w1:p2", 5, 7, 1100000000)
+    assert !is_double_click("w1:p1", 5, 7, 1000000000, "w1:p1", 7, 7, 1100000000)
+    assert !is_double_click("w1:p1", 5, 7, 1000000000, "w1:p1", 5, 9, 1100000000)
+    // 350ms boundary: exactly at the deadline is a double click.
+    assert is_double_click("w1:p1", 5, 7, 1000000000, "w1:p1", 5, 7, 1350000000)
+    assert !is_double_click("w1:p1", 5, 7, 1000000000, "w1:p1", 5, 7, 1350000001)
+    // No recorded click.
+    assert !is_double_click("", 0, 0, 0, "w1:p1", 5, 7, 100)
+}
+
+test "selection viewport-top and row spans follow herdr's selection.rs" {
+    // viewport_top_row (:262-268): max_offset_from_bottom - offset_from_bottom.
+    assert sel_viewport_top(false, 0, 0) == 0
+    assert sel_viewport_top(true, 3, 10) == 7
+    assert sel_viewport_top(true, 0, 0) == 0
+    let inner = client.endpoint.SurfaceRect { x: 2, y: 1, width: 5, height: 3 }
+    // Single-row selection: [start_col, end_col] on the anchor row only.
+    // Rows are ABSOLUTE (selection.rs:11-13); no scroll -> top 0, so the
+    // surface row 1 (viewport row 0) is absolute row 0.
+    let sel = TermSel { visible: true, pane_id: "p", ar: 0, ac: 1, cr: 0, cc: 3 }
+    let sp = sel_row_span(sel, 1, inner, false, 0, 0)
+    let (sp_lo, sp_hi) = sp ?? (0, 0)
+    assert sp.is_some() && sp_lo == 1 && sp_hi == 3
+    // Other rows: nothing.
+    assert sel_row_span(sel, 0, inner, false, 0, 0).is_none()
+    assert sel_row_span(sel, 2, inner, false, 0, 0).is_none()
+    // Multi-row: first row [start, width), middle [0, width), last [0, end].
+    let sel2 = TermSel { visible: true, pane_id: "p", ar: 0, ac: 2, cr: 2, cc: 1 }
+    let (m1_lo, m1_hi) = sel_row_span(sel2, 1, inner, false, 0, 0) ?? (0, 0)
+    assert m1_lo == 2 && m1_hi == 4
+    let (m2_lo, m2_hi) = sel_row_span(sel2, 2, inner, false, 0, 0) ?? (0, 0)
+    assert m2_lo == 0 && m2_hi == 4
+    let (m3_lo, m3_hi) = sel_row_span(sel2, 3, inner, false, 0, 0) ?? (0, 0)
+    assert m3_lo == 0 && m3_hi == 1
+    // Reverse drag (cursor above the anchor): the same rectangles.
+    let sel3 = TermSel { visible: true, pane_id: "p", ar: 2, ac: 1, cr: 0, cc: 2 }
+    let (r1_lo, r1_hi) = sel_row_span(sel3, 1, inner, false, 0, 0) ?? (0, 0)
+    assert r1_lo == 2 && r1_hi == 4
+    let (r3_lo, r3_hi) = sel_row_span(sel3, 3, inner, false, 0, 0) ?? (0, 0)
+    assert r3_lo == 0 && r3_hi == 1
+    // Invisible (Anchored phase) selects nothing.
+    let sel4 = TermSel { visible: false, pane_id: "p", ar: 1, ac: 1, cr: 1, cc: 3 }
+    assert sel_row_span(sel4, 1, inner, false, 0, 0).is_none()
+    // Scrolled pane: the absolute rows map through the viewport top.
+    // top = 10 - 4 = 6; absolute row 6 == viewport row 0 (surface row 1).
+    let sel5 = TermSel { visible: true, pane_id: "p", ar: 6, ac: 0, cr: 7, cc: 4 }
+    let (s1_lo, s1_hi) = sel_row_span(sel5, 1, inner, true, 4, 10) ?? (0, 0)
+    assert s1_lo == 0 && s1_hi == 4
+    let (s2_lo, s2_hi) = sel_row_span(sel5, 2, inner, true, 4, 10) ?? (0, 0)
+    assert s2_lo == 0 && s2_hi == 4
+    assert sel_row_span(sel5, 4, inner, true, 4, 10).is_none()
+}
+
+test "selection style is herdr's automatic style over the palette fallback" {
+    // No host appearance (audit V1): bg = panel_bg; dark panel_bg -> white
+    // fg (selection_fg_for_bg contrast rule, panes.rs:870-883).
+    let dp = client.theme.catppuccin()
+    let st = sel_style(dp)
+    assert st.bg == dp.panel_bg
+    assert st.fg == client.theme.rgb(255, 255, 255)
+    assert st.modifier == 0
+    // The light palette's panel_bg is light -> black fg.
+    let lp = client.theme.catppuccin_latte()
+    let st2 = sel_style(lp)
+    assert st2.bg == lp.panel_bg
+    assert st2.fg == client.theme.rgb(0, 0, 0)
+}
+
+test "word span ports herdr's token span with display-cell mapping" {
+    // Plain token expansion (actions.rs:1120-1128).
+    let (w1_lo, w1_hi) = word_span("hello world", 7) ?? (0, 0)
+    assert w1_lo == 6 && w1_hi == 10
+    let (w2_lo, w2_hi) = word_span("hello world", 1) ?? (0, 0)
+    assert w2_lo == 0 && w2_hi == 4
+    // Separator click: None (herdr cancels — word_selection.rs:207-211).
+    assert word_span("a | b", 2).is_none()
+    assert word_span("a,b", 1).is_none()
+    // Leading/trailing wrapper trim (:1308-1324).
+    let (w3_lo, w3_hi) = word_span("(foo)", 2) ?? (0, 0)
+    assert w3_lo == 1 && w3_hi == 3
+    let (w4_lo, w4_hi) = word_span("foo.", 1) ?? (0, 0)
+    assert w4_lo == 0 && w4_hi == 2
+    // Wide characters occupy display columns (text_cells :1133-1152):
+    // "a你b" — 你 spans columns 1-2; clicking it selects the token 0..3.
+    let (w5_lo, w5_hi) = word_span("a\u{4f60}b", 2) ?? (0, 0)
+    assert w5_lo == 0 && w5_hi == 3
+    // Empty text.
+    assert word_span("", 0).is_none()
+}
+

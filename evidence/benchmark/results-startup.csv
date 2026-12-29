@@ -1,0 +1,15 @@
+run,client,t_first_frame_ms,t_first_big_chunk_ms,exit_code
+1,herdr,277.0,270.0,0
+2,herdr,266.0,262.0,0
+3,herdr,268.0,265.0,0
+4,herdr,267.0,262.0,0
+5,herdr,262.0,261.0,0
+6,herdr,261.0,259.0,0
+7,herdr,264.0,260.0,0
+1,venule,10.0,10.0,0
+2,venule,5.0,5.0,0
+3,venule,6.0,6.0,0
+4,venule,7.0,7.0,0
+5,venule,5.0,5.0,0
+6,venule,6.0,6.0,0
+7,venule,8.0,8.0,0

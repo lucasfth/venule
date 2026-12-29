@@ -115,7 +115,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         let _: i64 = harness.ptyrun.PtyShim.set_winsize(master, rows, cols)
         let timer = std.time.Timer.start()
         let cmd_repr: str = harness.pyargs.py_repr_list(cmd)
-        harness.ptyrun.log_line(log_fd, timer, "start ${cmd_repr} at ${cols}x${rows}")
+        harness.ptyrun.log_line(log_fd, timer, "start ${cmd_repr} pid=${pid} at ${cols}x${rows}")
         let timeout_ns: u64 = harness.ptyrun.secs_to_ns(timeout_f)
 
         let timed_out: bool = false

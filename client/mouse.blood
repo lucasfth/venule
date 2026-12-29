@@ -348,6 +348,102 @@ pub fn parse_stream(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<MouseEvent>, Vec<u8>
     }
     (events, rest, new_carry)
 }
+// ---------------------------------------------------------------------------
+// List-scrollbar math (mouse-parity M1/S8) — a TOP-referenced port of
+// herdr's ui/scrollbar.rs (scrollbar_thumb :36-69, scrollbar_thumb_grab_
+// offset :73-83, scrollbar_offset_from_thumb_top :85-106,
+// scrollbar_offset_from_row :108-122, scrollbar_offset_from_drag_row
+// :124-133).
+//
+// herdr's list metrics are bottom-referenced (offset_from_bottom); venule's
+// sidebar list window (client.sidebar.sidebar_layout) is top-referenced
+// (scroll_offset), so the same formulas are re-expressed with the top
+// offset:
+//
+//   total     = max_offset + viewport
+//   thumb_len = clamp(round(viewport * track / total), 1, track)
+//   thumb_top = clamp(round(offset * (track - thumb_len) / max_offset),
+//                 0, track - thumb_len)
+//   row -> off = clamp(round(desired_top * max_offset / (track - thumb_len)),
+//                 0, max_offset)
+//
+// Rows are TRACK-relative (the caller subtracts the track's y). max_offset
+// == 0 or an empty track means "no scrollbar" (herdr's
+// should_show_scrollbar: max_offset_from_bottom > 0, scrollbar.rs:27-29).
+// round() is herdr's f32 .round() (half away from zero) in integer math.
+// ---------------------------------------------------------------------------
+
+pub struct ListScrollMetrics {
+    pub offset: u64 // current top-referenced scroll offset
+    pub viewport: u64 // visible rows
+    pub max_offset: u64 // total - viewport; 0 => no overflow, no scrollbar
+}
+
+priv fn round_div(num: u64, den: u64) -> u64 {
+    if den == 0 { return 0 }
+    (num * 2 + den) / (2 * den)
+}
+
+// herdr's scrollbar_thumb — (top within the track, length). (0, 0) = no
+// scrollbar (the caller treats it as track-miss).
+pub fn scrollbar_thumb(metrics: ListScrollMetrics, track_height: u64) -> (u64, u64) {
+    if metrics.max_offset == 0 || track_height == 0 { return (0, 0) }
+    let total: u64 = metrics.max_offset + metrics.viewport
+    if total == 0 { return (0, 0) }
+    let tl: u64 = round_div(metrics.viewport * track_height, total)
+    let tl2: u64 = if tl < 1 { 1 } else { if tl > track_height { track_height } else { tl } }
+    let max_thumb_top: u64 = track_height - tl2
+    if max_thumb_top == 0 { return (0, tl2) }
+    let top: u64 = round_div(metrics.offset * max_thumb_top, metrics.max_offset)
+    let top2: u64 = if top > max_thumb_top { max_thumb_top } else { top }
+    (top2, tl2)
+}
+
+// herdr's scrollbar_thumb_grab_offset — Some(row - thumb.top) when the row
+// is on the thumb (the caller DRAGS), None otherwise (the caller JUMPS).
+// The bool replaces herdr's Option.
+pub fn scrollbar_grab_offset(metrics: ListScrollMetrics, track_height: u64, row: u64) -> (u64, bool) {
+    let (top, len) = scrollbar_thumb(metrics, track_height)
+    if len == 0 { return (0, false) }
+    if row >= top && row < top + len { return (row - top, true) }
+    (0, false)
+}
+
+// herdr's scrollbar_offset_from_thumb_top, top-referenced.
+priv fn offset_from_thumb_top(metrics: ListScrollMetrics, track_height: u64, thumb_len: u64, desired_top: u64) -> u64 {
+    if metrics.max_offset == 0 { return 0 }
+    let max_thumb_top: u64 = if track_height > thumb_len { track_height - thumb_len } else { 0 }
+    if max_thumb_top == 0 { return 0 }
+    let dt: u64 = if desired_top > max_thumb_top { max_thumb_top } else { desired_top }
+    let o: u64 = round_div(dt * metrics.max_offset, max_thumb_top)
+    if o > metrics.max_offset { metrics.max_offset } else { o }
+}
+
+// herdr's scrollbar_offset_from_row — a click off the thumb centers it on
+// the clicked row (row_offset - thumb_len/2).
+pub fn scrollbar_offset_from_row(metrics: ListScrollMetrics, track_height: u64, row: u64) -> u64 {
+    let (top, len) = scrollbar_thumb(metrics, track_height)
+    let _: u64 = top
+    if len == 0 { return 0 }
+    let row_offset: u64 = if row < track_height { row } else { if track_height > 0 { track_height - 1 } else { 0 } }
+    let center: i64 = (len / 2).to_i64()
+    let desired: i64 = row_offset.to_i64() - center
+    let dt: u64 = if desired < 0 { 0 } else { desired.to_u64() }
+    offset_from_thumb_top(metrics, track_height, len, dt)
+}
+
+// herdr's scrollbar_offset_from_drag_row — the thumb follows the pointer,
+// preserving the grab position within the thumb.
+pub fn scrollbar_offset_from_drag_row(metrics: ListScrollMetrics, track_height: u64, row: u64, grab: u64) -> u64 {
+    let (top, len) = scrollbar_thumb(metrics, track_height)
+    let _: u64 = top
+    if len == 0 { return 0 }
+    let row_offset: u64 = if row < track_height { row } else { if track_height > 0 { track_height - 1 } else { 0 } }
+    let desired: i64 = row_offset.to_i64() - grab.to_i64()
+    let dt: u64 = if desired < 0 { 0 } else { desired.to_u64() }
+    offset_from_thumb_top(metrics, track_height, len, dt)
+}
+
 
 // ---------------------------------------------------------------------------
 // Tests — DESIGN-p6h-mouse.md §6 (parser unit fixtures; the crossterm
@@ -510,4 +606,46 @@ test "mouse sequences interleave with keys in arrival order" {
     assert carry.len() == 0
     let labels = client.keymaps.decode_keys(rest)
     assert labels.len() == 2 && labels[0] == "a" && labels[1] == "b"
+}
+
+test "sidebar scrollbar thumb geometry follows herdr's model" {
+    // 20 total rows, viewport 10, track 10: thumb_len = round(10*10/20) = 5.
+    let m = ListScrollMetrics { offset: 0, viewport: 10, max_offset: 10 }
+    let (top, len) = scrollbar_thumb(m, 10)
+    assert top == 0 && len == 5
+    // Mid-scroll: offset 5 -> max_thumb_top 5 -> round(5*5/10) = round(2.5) = 3.
+    let m2 = ListScrollMetrics { offset: 5, viewport: 10, max_offset: 10 }
+    let (top2, len2) = scrollbar_thumb(m2, 10)
+    assert top2 == 3 && len2 == 5
+    // No overflow -> no scrollbar (herdr's should_show_scrollbar).
+    let m3 = ListScrollMetrics { offset: 0, viewport: 10, max_offset: 0 }
+    let (t3, l3) = scrollbar_thumb(m3, 10)
+    assert t3 == 0 && l3 == 0
+    // Empty track -> no scrollbar.
+    let (t4, l4) = scrollbar_thumb(m, 0)
+    assert t4 == 0 && l4 == 0
+    // Grab: rows 3..7 are on the thumb at offset 5; row 0 is off it.
+    let (g, on) = scrollbar_grab_offset(m2, 10, 4)
+    assert on && g == 1
+    let (g2, on2) = scrollbar_grab_offset(m2, 10, 0)
+    assert !on2 && g2 == 0
+}
+
+test "scrollbar row jumps and thumb drags map rows to offsets" {
+    let m = ListScrollMetrics { offset: 0, viewport: 10, max_offset: 10 }
+    // Click row 8 (thumb top 0, len 5): desired_top = 8 - 2 = 6 -> clamped
+    // to max_thumb_top 5 -> offset = round(5*10/5) = 10.
+    assert scrollbar_offset_from_row(m, 10, 8) == 10
+    // Click row 2: desired_top = 0 -> offset 0.
+    assert scrollbar_offset_from_row(m, 10, 2) == 0
+    // Drag grabbed 1 row into the thumb (thumb top 3, grab 1) to row 7:
+    // desired_top = 6 -> clamped 5 -> offset 10.
+    assert scrollbar_offset_from_drag_row(m, 10, 7, 1) == 10
+    // Drag preserving the grab: row 4, grab 1 -> desired_top 3 -> 6.
+    assert scrollbar_offset_from_drag_row(m, 10, 4, 1) == 6
+    // Degenerate inputs stay total (herdr saturates; venule clamps).
+    assert scrollbar_offset_from_row(m, 0, 3) == 0
+    assert scrollbar_offset_from_drag_row(m, 10, 3, 99) == 0
+    let m0 = ListScrollMetrics { offset: 0, viewport: 10, max_offset: 0 }
+    assert scrollbar_offset_from_row(m0, 10, 5) == 0
 }

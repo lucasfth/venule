@@ -423,7 +423,40 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let lease_boot = ""
         let mouse_split_drag = false
         let mouse_split_idx: u64 = 0
-        let mouse_split_grab: u64 = 0
+        // Mouse-parity M2: herdr's split grab offset is SIGNED (i32,
+        // mouse.rs:2216) — a press right of the divider goes negative.
+        let mouse_split_grab: i64 = 0
+        // herdr cancels a split drag when the focused tab changes
+        // (pane_split_target_is_current, mouse.rs:429-439).
+        let mouse_split_tab = ""
+        // Mouse-parity M1/S8: sidebar list scroll (wheel-driven; the
+        // INTEGRATION POINT for the independent scroll state), workspace
+        // row press, scrollbar drag, and the grouping collapse state.
+        let sidebar_scroll: u64 = 0
+        let sidebar_scroll_manual = false
+        let sidebar_press_active = false
+        let sidebar_press_ws = ""
+        let sidebar_press_row: u64 = 0
+        let sidebar_press_col: u64 = 0
+        let sidebar_scroll_drag = false
+        let sidebar_scroll_grab: u64 = 0
+        // Mouse-parity item 3 (audit R1/T1): the tab-strip scroll state
+        // (herdr's tab_scroll + reveal_focused_tab, tabs.rs:7-20).
+        let tab_scroll: u64 = 0
+        let reveal_focused_tab = false
+        let last_focused_tab = ""
+        // Workspace grouping collapse state (herdr's collapsed_groups,
+        // mouse.rs:2095-2099 toggle_collapsed_group).
+        let collapsed_groups: Vec<str> = Vec.new()
+        // Mouse-parity S8: herdr records the tab-bar press on Down and
+        // sends tab.focus on Up (mouse.rs:2116-2141, 1376-1386); a moved
+        // press starts herdr's tab reorder drag (mouse.rs:1240-1258) —
+        // venule has no tab reorder, so a moved press cancels (the
+        // workspace-press treatment).
+        let tab_press_active = false
+        let tab_press_id = ""
+        let tab_press_row: u64 = 0
+        let tab_press_col: u64 = 0
 
         // P10/UG16 (DESIGN-p10 §3.6): the terminal session mode — decided
         // BEFORE the endpoint handshake (the first message decides the
@@ -571,7 +604,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher_scroll = msc
         }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+        let (tstrip_i, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, 0, false)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, tstrip_i, false, Vec.new(), 0, false)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -760,6 +794,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 }
                 if hit < panes.len() { sel = hit }
             }
+            // Mouse-parity item 3: the focused tab changed -> reveal it in
+            // the tab strip (herdr's reveal_focused_tab, tabs.rs:50-58).
+            let ft = ep_session.snapshot.focused_tab_id.clone()
+            if ft.len() > 0 && ft != last_focused_tab {
+                if last_focused_tab.len() > 0 { reveal_focused_tab = true }
+                last_focused_tab = ft
+            }
             // Non-blocking key poll; the 33ms timeout doubles as the tick
             // (P6a: ~30Hz redraw so forwarded echoes are instant).
             let n = client.host.HostTerm.term_poll_key(mut key_buf, 33)
@@ -934,32 +975,179 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
                         continue
                     }
-                    // --- grid view (tiled desktop) — P7: real pane-grid
-                    // hit-testing (the P6h-deferred layout clicks,
-                    // DESIGN-p6h §5.1-§5.2; herdr mouse.rs:2195-2280 hit
-                    // order: splits -> panes; the tab-bar row hit-tests tabs).
-                    if sidebar_mode { continue }
+                    // --- desktop + sidebar hit routing (mouse-parity
+                    // M1/M2/T1; audit M1/M2/T1). herdr's hit order
+                    // (mouse.rs:1930-2280): sidebar chrome -> scrollbar ->
+                    // group toggle -> workspace/agent rows -> tab bar ->
+                    // split -> pane. Screen coords: the sidebar column is
+                    // cols 0..sb_w-1 on every row; the desktop starts at
+                    // sb_w (row 0 = its tab bar; rows 1.. map to surface
+                    // rows sy = row-1 with a desktop-local sx).
                     if total == 0 { continue }
-                    // Screen -> surface coords: row 0 = the tab bar; rows 1..
-                    // map to surface rows (sy = row-1). me.col/me.row are the
-                    // SGR cell coords (0-based).
-                    let sx = me.col
-                    let in_tab_bar = me.row == 0
+                    let sb_w = if ep_tiled { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { if sidebar_mode { cols } else { 0 } }
+                    let in_sidebar_col = sb_w > 0 && me.col < sb_w
+                    // Sidebar border rows (top/bottom chrome) consume events.
+                    if in_sidebar_col && (me.row == 0 || me.row + 1 >= rows) { continue }
+                    let sx = if sb_w > 0 && me.col >= sb_w { me.col - sb_w } else { me.col }
+                    let in_tab_bar = me.row == 0 && !in_sidebar_col
                     let sy: u64 = if me.row >= 1 { me.row - 1 } else { 0 }
                     let surf = ep_session.surface
+                    // --- sidebar column: rows, scrollbar, grouping toggle ---
+                    if in_sidebar_col && me.row >= 1 && me.row + 1 < rows {
+                        // The layout for hit testing (the same inputs
+                        // render_once draws from).
+                        let sb_groups = client.sidebar.attach_tokens(groups, ep_session.snapshot.workspaces)
+                        if args.remote.len() == 0 {
+                            for rs in 0..remote_secs.len() {
+                                let sec = remote_secs[rs].clone()
+                                if !sec.is_local {
+                                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+                                    sb_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
+                                }
+                            }
+                        }
+                        let slayout = client.sidebar.sidebar_layout(rows, sb_w, sb_groups, sel, total, panes[sel].pane_id.clone(), "", active_palette, client.config.ui_sidebar_space_rows(cfg), collapsed_groups, sidebar_scroll, sidebar_scroll_manual, ep_session.snapshot.focused_workspace_id.clone())
+                        if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT {
+                            // herdr's order: the scrollbar track (mouse.rs:
+                            // 1977-2000) before the group toggle (2091-2099)
+                            // before the workspace/agent rows (2101-2165).
+                            if slayout.overflow && me.col == sb_w - 2 {
+                                let metrics = client.mouse.ListScrollMetrics { offset: slayout.scroll_offset, viewport: slayout.content_rows, max_offset: slayout.max_offset }
+                                let (grab_off, on_thumb) = client.mouse.scrollbar_grab_offset(metrics, slayout.content_rows, me.row - 1)
+                                if on_thumb {
+                                    sidebar_scroll_drag = true
+                                    sidebar_scroll_grab = grab_off
+                                } else {
+                                    sidebar_scroll = client.mouse.scrollbar_offset_from_row(metrics, slayout.content_rows, me.row - 1)
+                                    sidebar_scroll_manual = true
+                                }
+                                continue
+                            }
+                            let tog: u64 = 0
+                            for hi in 0..slayout.row_hits.len() {
+                                let h = slayout.row_hits[hi]
+                                if h.kind == 3 && h.y == me.row && me.col >= h.x0 && me.col <= h.x1 { tog = hi + 1 }
+                            }
+                            if tog > 0 {
+                                let h = slayout.row_hits[tog - 1]
+                                // Toggle the group's collapsed state (herdr's
+                                // toggle_collapsed_group, mouse.rs:2095-2099).
+                                let found: u64 = 0
+                                for i in 0..collapsed_groups.len() { if collapsed_groups[i] == h.group_key { found = i + 1 } }
+                                if found > 0 {
+                                    let nc: Vec<str> = Vec.new()
+                                    for i in 0..collapsed_groups.len() { if i + 1 != found { nc.push(collapsed_groups[i].clone()) } }
+                                    collapsed_groups = nc
+                                    note = "group expanded"; note_ticks = 20
+                                } else {
+                                    collapsed_groups.push(h.group_key.clone())
+                                    note = "group collapsed"; note_ticks = 20
+                                }
+                                continue
+                            }
+                            let hitidx: u64 = 0
+                            for hi in 0..slayout.row_hits.len() {
+                                let h = slayout.row_hits[hi]
+                                if (h.kind == 1 || h.kind == 2) && h.y == me.row && me.col >= h.x0 && me.col <= h.x1 { hitidx = hi + 1; break }
+                            }
+                            if hitidx > 0 {
+                                let h = slayout.row_hits[hitidx - 1]
+                                if h.kind == 2 {
+                                    // herdr: an agent row focuses its pane on
+                                    // Down (mouse.rs:2148-2165).
+                                    let fok = client.api.pane_focus(h.pane_id.clone()) ?? false
+                                    if fok {
+                                        note = "focus ${h.pane_id} (sidebar)"; note_ticks = 30
+                                        for i in 0..panes.len() { if panes[i].pane_id == h.pane_id { sel = i } }
+                                    } else { note = "ERR pane.focus"; note_ticks = 20 }
+                                } else {
+                                    // herdr: a workspace row records a press
+                                    // on Down; Up completes it (mouse.rs:
+                                    // 2101-2118, 1372-1374). Venule has no
+                                    // workspace drag-reorder — a moved press
+                                    // cancels instead.
+                                    sidebar_press_active = true
+                                    sidebar_press_ws = h.workspace_id.clone()
+                                    sidebar_press_row = me.row
+                                    sidebar_press_col = me.col
+                                }
+                            }
+                            continue
+                        }
+                        if me.kind == client.mouse.KIND_DRAG && me.button == client.mouse.BUTTON_LEFT {
+                            if sidebar_scroll_drag {
+                                let metrics = client.mouse.ListScrollMetrics { offset: sidebar_scroll, viewport: slayout.content_rows, max_offset: slayout.max_offset }
+                                sidebar_scroll = client.mouse.scrollbar_offset_from_drag_row(metrics, slayout.content_rows, me.row - 1, sidebar_scroll_grab)
+                                sidebar_scroll_manual = true
+                                continue
+                            }
+                            if sidebar_press_active {
+                                let dc = if me.col >= sidebar_press_col { me.col - sidebar_press_col } else { sidebar_press_col - me.col }
+                                let dr = if me.row >= sidebar_press_row { me.row - sidebar_press_row } else { sidebar_press_row - me.row }
+                                let delta = if dc > dr { dc } else { dr }
+                                if delta >= 1 { sidebar_press_active = false }
+                            }
+                            continue
+                        }
+                        if me.kind == client.mouse.KIND_UP && me.button == client.mouse.BUTTON_LEFT {
+                            if sidebar_scroll_drag { sidebar_scroll_drag = false; continue }
+                            if sidebar_press_active {
+                                sidebar_press_active = false
+                                let wok = client.api.workspace_focus(sidebar_press_ws.clone()) ?? false
+                                if wok { note = "workspace ${sidebar_press_ws}"; note_ticks = 30 } else { note = "ERR workspace.focus"; note_ticks = 20 }
+                            }
+                            // herdr: an Up anywhere completes a pending tab
+                            // press (mouse.rs:1376-1386).
+                            if tab_press_active {
+                                tab_press_active = false
+                                let tok3 = client.api.tab_focus(tab_press_id.clone()) ?? false
+                                if tok3 { note = "focused tab ${tab_press_id}"; note_ticks = 30 }
+                                else { note = "ERR tab.focus"; note_ticks = 20 }
+                            }
+                            continue
+                        }
+                        if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
+                            // herdr: the sidebar list scrolls one row per
+                            // wheel event (mouse.rs:1915-1930).
+                            if !sidebar_scroll_manual { sidebar_scroll = slayout.scroll_offset; sidebar_scroll_manual = true }
+                            if me.kind == client.mouse.KIND_SCROLL_UP {
+                                if sidebar_scroll > 0 { sidebar_scroll = sidebar_scroll - 1 }
+                            } else {
+                                if sidebar_scroll < slayout.max_offset { sidebar_scroll = sidebar_scroll + 1 }
+                            }
+                            continue
+                        }
+                        continue
+                    }
                     if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT {
                         if in_tab_bar {
-                            // Tab-bar click -> tab.focus (herdr's tab hit).
-                            let segs = client.desktop.tab_segments(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols)
-                            let thit = client.desktop.tab_hit_at(segs, sx)
+                            // Tab-bar click -> scroll buttons first (herdr
+                            // mouse.rs:2057-2089), then tab segments: Down
+                            // records the press, Up focuses (herdr
+                            // mouse.rs:2116-2141, 1376-1386).
+                            let main_cols = if cols > sb_w { cols - sb_w } else { cols }
+                            let (tstrip, tscroll) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, main_cols, tab_scroll, false)
+                            tab_scroll = tscroll
+                            let dl = sx
+                            if tstrip.left_button && main_cols >= 6 && dl < 3 {
+                                if tab_scroll > 0 { tab_scroll = tab_scroll - 1 }
+                                continue
+                            }
+                            if tstrip.right_button && main_cols >= 6 && dl + 3 >= main_cols {
+                                if tab_scroll < tstrip.max_scroll { tab_scroll = tab_scroll + 1 }
+                                continue
+                            }
+                            let thit = client.desktop.tab_hit_at(tstrip.segs, dl)
                             match thit {
                                 .Some(ti) => {
-                                    let seg = segs[ti]
-                                    if !seg.focused {
-                                        let tok = client.api.tab_focus(seg.tab_id.clone()) ?? false
-                                        if tok { note = "focused tab ${seg.tab_id}"; note_ticks = 30 }
-                                        else { note = "ERR tab.focus"; note_ticks = 20 }
-                                    }
+                                    let seg = tstrip.segs[ti]
+                                    // herdr records the press on Down
+                                    // (mouse.rs:2116-2141); tab.focus rides
+                                    // Up (mouse.rs:1376-1386).
+                                    tab_press_active = true
+                                    tab_press_id = seg.tab_id.clone()
+                                    tab_press_row = me.row
+                                    tab_press_col = me.col
                                 }
                                 .None => { }
                             }
@@ -989,7 +1177,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 mouse_split_drag = true
                                 mouse_split_idx = si
                                 let pointer = if sp.horizontal { sx } else { sy }
-                                mouse_split_grab = if sp.pos >= pointer { sp.pos - pointer } else { 0 }
+                                // herdr's grab offset is SIGNED (i32,
+                                // mouse.rs:2216): pos - pointer; a press
+                                // right of the divider yields a negative
+                                // offset (the M2 fix — the old clamp to 0
+                                // shifted the ratio on right-side grabs).
+                                mouse_split_grab = sp.pos.to_i64() - pointer.to_i64()
+                                mouse_split_tab = ep_session.snapshot.focused_tab_id.clone()
                                 mouse_last_row = me.row
                                 mouse_last_col = me.col
                                 continue
@@ -1017,17 +1211,33 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         }
                         continue
                     }
+                    if me.kind == client.mouse.KIND_DRAG && me.button == client.mouse.BUTTON_LEFT && tab_press_active {
+                        // herdr: a moved tab press starts the reorder drag
+                        // (mouse.rs:1240-1258); venule has no tab reorder —
+                        // a moved press cancels instead (the workspace-
+                        // press treatment).
+                        let dc = if me.col >= tab_press_col { me.col - tab_press_col } else { tab_press_col - me.col }
+                        let dr = if me.row >= tab_press_row { me.row - tab_press_row } else { tab_press_row - me.row }
+                        let delta = if dc > dr { dc } else { dr }
+                        if delta >= 1 { tab_press_active = false }
+                        continue
+                    }
                     if me.kind == client.mouse.KIND_DRAG && me.button == client.mouse.BUTTON_LEFT && mouse_split_drag {
                         // Split-divider drag: ratio = (pointer + grab_offset -
                         // origin) / length clamped 0.1..0.9 (herdr
                         // pane_split_ratio mouse.rs:441-451); per-mille integer
                         // math; layout.set_split_ratio on movement (herdr
-                        // throttles to 33ms — venule's tick is 33ms). This is
-                        // the continuous-ratio path P6h §5.4 deferred.
+                        // throttles to 33ms — venule's tick is 33ms). herdr
+                        // cancels the drag when the focused tab changes
+                        // (pane_split_target_is_current, mouse.rs:429-439).
+                        if ep_session.snapshot.focused_tab_id != mouse_split_tab {
+                            mouse_split_drag = false
+                            continue
+                        }
                         if me.row != mouse_last_row || me.col != mouse_last_col {
                             if mouse_split_idx < surf.splits.len() {
                                 let sp = surf.splits[mouse_split_idx]
-                                let pointer = if sp.horizontal { me.col } else { if me.row >= 1 { me.row - 1 } else { 0 } }
+                                let pointer = if sp.horizontal { sx } else { sy }
                                 let permille = client.desktop.split_ratio_permille(sp.horizontal, pointer, mouse_split_grab, sp.area)
                                 mouse_last_row = me.row
                                 mouse_last_col = me.col
@@ -1042,6 +1252,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         mouse_split_drag = false
                         mouse_sel_drag = false
                         mouse_edge = 0
+                        // herdr: an Up anywhere completes a pending
+                        // workspace press (mouse.rs:1372-1374); presses that
+                        // moved were cancelled by the drag threshold.
+                        if sidebar_press_active {
+                            sidebar_press_active = false
+                            let wok = client.api.workspace_focus(sidebar_press_ws.clone()) ?? false
+                            if wok { note = "workspace ${sidebar_press_ws}"; note_ticks = 30 } else { note = "ERR workspace.focus"; note_ticks = 20 }
+                        }
+                        // herdr: an Up completes a pending tab press with
+                        // tab.focus (mouse.rs:1376-1386); a moved press was
+                        // cancelled by the drag threshold.
+                        if tab_press_active {
+                            tab_press_active = false
+                            let tok2 = client.api.tab_focus(tab_press_id.clone()) ?? false
+                            if tok2 { note = "focused tab ${tab_press_id}"; note_ticks = 30 }
+                            else { note = "ERR tab.focus"; note_ticks = 20 }
+                        }
+                        sidebar_scroll_drag = false
                         continue
                     }
                     if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
@@ -3495,7 +3723,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let msg = "close ${confirm_kind} ${confirm_id}"
                 if !confirm_label.is_empty() { msg.push(" (${confirm_label})") }
                 msg.push("?")
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 let panel_cols = if cols > 58 { 58u64 } else { cols }
                 let panel = client.overlays.confirm_frame(3, panel_cols, msg, "y close · n/esc cancel", active_palette)
@@ -3513,7 +3742,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 for i in 0..panes.len() { if panes[i].workspace_id == pws_id && (ptab.is_empty() || panes[i].tab_id == ptab) { ppane_ids.push(panes[i].pane_id.clone()); ppane_titles.push(panes[i].title.clone()) } }
                 let nav_cols = client.config.ui_sidebar_column(cfg, cols, false)
                 let preview = client.overlays.navigate_frame(rows, nav_cols, client.overlays.NavigateInput { workspaces: workspaces.clone(), pane_ids: ppane_ids, pane_titles: ppane_titles, preview_ws: navigate_ws, preview_pane: navigate_pane, focused_ws: ep_session.snapshot.focused_workspace_id.clone(), hint: "1-9 workspace · enter accept · esc cancel" })
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let main_cols_n = if cols > nav_cols { cols - nav_cols } else { cols }
+                let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, main_cols_n, tab_scroll, false)
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: true }
                 let main_cols = if cols > nav_cols { cols - nav_cols } else { cols }
                 let desktop = client.desktop.desktop_frame(rows, main_cols, din)
                 let out = "\x1b[H"
@@ -3521,7 +3752,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let _: i64 = client.host.write(out)
             } else if help_active {
                 // Searchable keybind popup over the desktop; herdr composition.rs:561-582.
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 let panel_rows = if rows > 4 { rows - 4 } else { rows }
                 let panel_cols = if cols > 8 { cols - 8 } else { cols }
@@ -3532,7 +3764,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P8 (UG5): settings popup layered over the visible desktop.
                 let cur_theme = client.config.theme_name(cfg)
                 let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicator_style: settings_indicator_style.clone(), sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close", palette: active_palette.clone() }
-                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
+                let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 let panel_rows = if rows > 4 { rows - 4 } else { rows }
                 let panel_cols = if cols > 8 { cols - 8 } else { cols }
@@ -3582,7 +3815,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P10/UG16: the terminal mode renders the frame view; the
                 // client-shell view is suppressed.
                 if term_mode.len() == 0 {
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+        // Mouse-parity item 3 + mode-bar suppression (audit R1/T1/T2): the
+        // mode bar shows only with an active mode/note/rename (herdr
+        // render.rs:41-43); the tab strip resolves its scroll window here
+        // (herdr tabs.rs:50-60) and the resolved scroll persists.
+        let mode_bar = mode_label.len() > 0 || note.len() > 0 || rename_mode
+        let sw_r = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
+        let main_cols_r = if cols > sw_r { cols - sw_r } else { cols }
+        let (tstrip_r, tscroll_r) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, main_cols_r, tab_scroll, reveal_focused_tab)
+        tab_scroll = tscroll_r
+        reveal_focused_tab = false
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, tstrip_r, mode_bar, collapsed_groups, sidebar_scroll, sidebar_scroll_manual)
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3721,7 +3964,7 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
 }
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool, tstrip: client.desktop.TabStrip, mode_bar: bool, sb_collapsed: Vec<str>, sb_scroll: u64, sb_scroll_manual: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     // P10/UG15: the mobile switcher overlay replaces the whole frame
     // (cursor home first — the capture/VT contract snapshots on home).
@@ -3748,16 +3991,16 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
                 let sec = remote_secs[rs].clone()
                 if !sec.is_local {
                     let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
                 }
             }
             local_groups
         }
-        out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)))
+        out.push(client.sidebar.sidebar_layout(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame)
     } else if ep_tiled {
         let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
         let main_cols = if cols > sw { cols - sw } else { cols }
-        let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone() }
+        let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone(), tstrip: tstrip.clone(), mode_bar }
         let frame = client.desktop.desktop_frame(rows, main_cols, din)
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
         let groups3 = if remote_mode { groups2 } else {
@@ -3766,12 +4009,12 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
                 let sec = remote_secs[rs].clone()
                 if !sec.is_local {
                     let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0, wt_linked: false, wt_key: "" })
                 }
             }
             local_groups
         }
-        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
+        let sb = if sw > 0 { client.sidebar.sidebar_layout(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame } else { "" }
         let frame = if sw > 0 { client.desktop.compose_sidebar_frame(rows, cols, sb, sw, frame) } else { frame }
         out.push(frame)
     } else {

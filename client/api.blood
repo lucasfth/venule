@@ -840,6 +840,25 @@ pub fn tab_focus(tab_id: str) -> bool needs { std.sys.Unix, std.sys.Net } fails 
 // shape for ClientChromeDrag::PaneSplit). ratio rides as "0.NNN" built from
 // per-mille integer math (herdr clamps 0.1..0.9 — pane_split_ratio,
 // mouse.rs:441-451); no float formatting is needed.
+//
+// M2 wire fix (mouse-parity proof): the pre-fix serializer emitted a SECOND
+// dot ("0.2.85") — an invalid JSON number the server rejected with
+// invalid_request, so every drag tick answered "ERR set_split_ratio" and
+// the ratio never moved. Extracted for unit testing.
+// Serialize a clamped per-mille ratio as herdr's "0.NNN" JSON float.
+priv fn split_ratio_json(ratio_permille: u64) -> str {
+    let r = if ratio_permille < 100 { 100 } else { if ratio_permille > 900 { 900 } else { ratio_permille } }
+    let r32: u32 = r.to_u32()
+    let ratio_json = "0."
+    let d1: u32 = r32 / 100
+    let d2: u32 = (r32 / 10) % 10
+    let d3: u32 = r32 % 10
+    std.text.push_scalar(mut ratio_json, 48 + d1)
+    std.text.push_scalar(mut ratio_json, 48 + d2)
+    std.text.push_scalar(mut ratio_json, 48 + d3)
+    ratio_json
+}
+
 pub fn layout_set_split_ratio(tab_id: str, path: Vec<bool>, ratio_permille: u64) -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, std.Malformed, std.json.Bad, client.api.ApiError } {
     let tab_json = json_escape(tab_id)
     let path_json = "["
@@ -848,16 +867,7 @@ pub fn layout_set_split_ratio(tab_id: str, path: Vec<bool>, ratio_permille: u64)
         if path[p] { path_json.push("true") } else { path_json.push("false") }
     }
     path_json.push("]")
-    let r = if ratio_permille < 100 { 100 } else { if ratio_permille > 900 { 900 } else { ratio_permille } }
-    let r32: u32 = r.to_u32()
-    let ratio_json = "0."
-    let d1: u32 = r32 / 100
-    let d2: u32 = (r32 / 10) % 10
-    let d3: u32 = r32 % 10
-    std.text.push_scalar(mut ratio_json, 48 + d1)
-    std.text.push_scalar(mut ratio_json, 46) // '.'
-    std.text.push_scalar(mut ratio_json, 48 + d2)
-    std.text.push_scalar(mut ratio_json, 48 + d3)
+    let ratio_json = split_ratio_json(ratio_permille)
     let req = "{\"id\":\"venule-split-ratio\",\"method\":\"layout.set_split_ratio\",\"params\":{\"tab_id\":\"${tab_json}\",\"pane_id\":null,\"path\":${path_json},\"ratio\":${ratio_json}}}\n"
     let resp = call(req)?
     let raw = std.bytes.of_str(resp)
@@ -1173,6 +1183,25 @@ test "json_escape escapes the P6a raw-VT control bytes" {
     assert json_escape("\x1b[H") == "\\u001b[H"
     assert json_escape("\x1b[5~") == "\\u001b[5~"
     assert json_escape("a\x07b") == "a\\u0007b"
+}
+
+test "split_ratio serializes as a valid 0.NNN JSON float (the M2 wire fix)" {
+    // The pre-fix serializer emitted a second dot ("0.2.85") — invalid
+    // JSON the server rejected with invalid_request on every drag tick.
+    assert split_ratio_json(500) == "0.500"
+    assert split_ratio_json(285) == "0.285"
+    assert split_ratio_json(100) == "0.100"
+    assert split_ratio_json(900) == "0.900"
+    // Clamped to herdr's 0.1..0.9 range (pane_split_ratio, mouse.rs:441-451).
+    assert split_ratio_json(50) == "0.100"
+    assert split_ratio_json(950) == "0.900"
+    // The serialized value is a valid JSON number token: exactly one dot.
+    // (The pre-fix bug emitted two: "0.2.85" — invalid_request on every
+    // drag tick, so the ratio never moved.)
+    let s = split_ratio_json(285)
+    let dots: u64 = 0
+    for c: u32 in s.chars() { if c == 46 { dots = dots + 1 } }
+    assert dots == 1 && s.len() == 5
 }
 
 // Live input lifecycle (needs the running server — the preservation rule

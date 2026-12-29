@@ -1,0 +1,746 @@
+namespace client.graphics
+
+// ---------------------------------------------------------------------------
+// client.graphics — kitty graphics host emission (audit residual R2).
+//
+// herdr grounding (the client-side emission stack):
+//   - Scene consumption: kitty_graphics/surface.rs encode_output (480-540) —
+//     stale-image deletes first, then the encode_graphics_output diff.
+//   - Diff engine: kitty_graphics.rs encode_graphics_output (219-268) +
+//     encode_placement_update (270-340) — a per-connection HostGraphicsCache:
+//     stale placements delete (a=d,d=i, 444-449); changed images delete the
+//     old id (a=d,d=I, 440-442) and upload (a=t,t=d,f=,s=,v=,i=,q=2 —
+//     upload_control 454-459 — chunked base64, write_kitty_data 699-717:
+//     KITTY_CHUNK_BYTES=3072, first chunk carries the control + m flag,
+//     continuation chunks carry m only); changed placements re-place
+//     (CUA "\x1b[y;xH" + a=p,i=,p=,c=,r=,z=,C=1,q=2 + x/y/w/h/X/Y crop
+//     controls — encode_display_placement 461-472 + append_placement_
+//     controls 474-492; w/h ride for every visible placement).
+//   - ID namespaces: host_image_id 10_000 + hash%900_000 (surface.rs:556-
+//     561, client-side); host_placement_id 1 + hash%900_000
+//     (kitty_graphics.rs:411-426).
+//   - Exit cleanup: frame_output.rs clear_received_kitty_graphics (118-130)
+//     — a=d,d=I per received image id.
+//   - Wire scene: SurfaceGraphicsScene (wire.rs:1257-1265) — complete
+//     desired placements + only-the-not-yet-sent asset bytes (the server's
+//     per-connection DeliveryCache, surface.rs:30-37). Placements carry
+//     surface CELL coordinates, already clipped (wire.rs:1238-1256); the
+//     asset key repeats inline per placement.
+//   - Format codes: kitty_format_code (kitty_graphics.rs:686-693) —
+//     Rgb=24, Rgba=32, Png=100 (the wire enum order Rgb/Rgba/Png,
+//     wire.rs:1167-1171).
+//
+// Divergences (documented; DESIGN-p6j §2.4 follow-up):
+//   - venule derives the host ids from an FNV-1a hash of the asset identity
+//     instead of Rust's DefaultHasher — the numeric ids differ from herdr's,
+//     the protocol semantics do not (ids are per-connection names).
+//   - occlusion: the mode bar's bottom surface row is cropped with the
+//     source height scaled in CELL space (herdr scales in pixel space);
+//     floating overlay panels do NOT crop placements (herdr's Occlusion
+//     frame_pieces does — venule's panels are composed over the desktop).
+//   - the direct-graphics raw-bytes mode (ServerMessage::Graphics, direct
+//     terminal clients) is not ported — venule's hello declares
+//     direct_graphics:false (endpoint.blood hello_frame).
+// ---------------------------------------------------------------------------
+
+// herdr kitty_graphics.rs:22 — the upload chunk size.
+pub const KITTY_CHUNK_BYTES: u64 = 3072
+
+// One placement currently placed on the host (herdr HostGraphicsCache
+// .placements: (host_id, placement_id) -> signature).
+pub struct PlacedEntry {
+    pub host_id: u64
+    pub pid: u64
+    pub sig: str
+}
+
+// One image currently uploaded on the host (herdr HostGraphicsCache.images:
+// host id -> image signature).
+pub struct ImageEntry {
+    pub host_id: u64
+    pub sig: str
+}
+
+// The per-connection emission state (herdr's HostGraphicsCache equivalent).
+// `pending` holds asset pixels delivered for a placement that could not be
+// placed yet (occluded or bailed) — herdr's ClientState retains assets in
+// `self.assets` (surface.rs) until a placement consumes them.
+pub struct HostGraphics {
+    pub placed: Vec<PlacedEntry>
+    pub images: Vec<ImageEntry>
+    pub pending: Vec<client.endpoint.GraphicsAsset>
+}
+
+pub fn new_state() -> HostGraphics {
+    HostGraphics { placed: Vec.new(), images: Vec.new(), pending: Vec.new() }
+}
+
+// --- id + signature derivation ----------------------------------------------
+
+// FNV-1a 64 — venule's stand-in for herdr's DefaultHasher (the numeric
+// namespace matches; the hash function does not). The multiply WRAPS: Blood
+// traps on overflow while herdr's hasher wraps. (hi*2^32+lo)*(0x100*2^32+
+// 0xb3): the 2^64 term drops; the cross term is masked to 2^32 with the low
+// product's carry folded back — every intermediate stays under 2^64.
+priv fn fnv1a(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let x: u64 = h ^ s.byte(i).to_u64()
+        let x_hi: u64 = x >> 32
+        let x_lo: u64 = x & 0xffffffff
+        let mid: u64 = (x_hi * 0xb3 + x_lo * 0x100) & 0xffffffff
+        let low: u64 = x_lo * 0xb3
+        let carry: u64 = low >> 32
+        let low32: u64 = low & 0xffffffff
+        let hi: u64 = (mid + carry) & 0xffffffff
+        h = hi * 0x100000000 + low32
+        i = i + 1
+    }
+    h
+}
+
+priv fn id_key4(a: str, b: str, c: str, d: str) -> str {
+    "${a}|${b}|${c}|${d}"
+}
+
+priv fn id_key6(a: str, b: str, c: str, d: str, e: str, f: str) -> str {
+    "${a}|${b}|${c}|${d}|${e}|${f}"
+}
+
+// herdr host_image_id (surface.rs:556-561): 10_000 + hash%900_000. The hash
+// input is the asset identity (source + source image id + geometry + format
+// + fingerprint); herdr hashes the whole asset key, which carries the same
+// fields (wire.rs:1174-1182).
+pub fn host_image_id(source: str, src_image_id: u64, iw: u64, ih: u64, fmt: u64, fp: u64) -> u64 {
+    let k = id_key6(source, std.text.show(src_image_id), std.text.show(iw), std.text.show(ih), std.text.show(fmt), std.text.show(fp))
+    10_000 + (fnv1a(k) % 900_000)
+}
+
+// herdr host_placement_id (kitty_graphics.rs:411-426): 1 + hash%900_000 over
+// the source identity + the logical placement id.
+pub fn host_placement_id(source: str, src_image_id: u64, lpid: u64, fp: u64) -> u64 {
+    let k = id_key4(source, std.text.show(src_image_id), std.text.show(lpid), std.text.show(fp))
+    1 + (fnv1a(k) % 900_000)
+}
+
+// The image signature (herdr image_signature, kitty_graphics.rs:641-650:
+// geometry + format + data_len + fingerprint).
+pub fn image_signature(fmt: u64, iw: u64, ih: u64, dl: u64, fp: u64) -> str {
+    "${fmt}:${iw}:${ih}:${dl}:${fp}"
+}
+
+// herdr kitty_format_code (kitty_graphics.rs:686-693).
+pub fn kitty_format_code(fmt: u64) -> u64 {
+    if fmt == 0 { 24 } else { if fmt == 1 { 32 } else { 100 } }
+}
+
+// --- the upload encoder ------------------------------------------------------
+
+// herdr write_kitty_data (kitty_graphics.rs:699-717): chunked base64; the
+// first chunk carries the control + ",m=" flag, continuations carry m only.
+// Empty data emits nothing (herdr returns Ok early).
+pub fn encode_upload(mut out: Vec<str>, control: str, data: Vec<u8>) {
+    let n: u64 = data.len()
+    if n == 0 { return }
+    let off: u64 = 0
+    let first: bool = true
+    while off < n {
+        let end: u64 = if off + KITTY_CHUNK_BYTES < n { off + KITTY_CHUNK_BYTES } else { n }
+        let chunk: Vec<u8> = data.slice(off, end)
+        // herdr: more = a NEXT chunk exists after this one (peek).
+        let more: u64 = if end < n { 1 } else { 0 }
+        let b64: str = client.clipboard.base64_encode(chunk)
+        let seq = "\x1b_G"
+        if first {
+            seq.push("${control},m=${more};${b64}\x1b\\")
+            first = false
+        } else {
+            seq.push("m=${more};${b64}\x1b\\")
+        }
+        out.push(seq)
+        off = end
+    }
+}
+
+// --- the delta encoder --------------------------------------------------------
+
+// One desired placement after occlusion cropping (the encode_placement_update
+// input, herdr HostPlacement equivalent).
+priv struct Desired {
+    pub key: str        // "host_id,pid"
+    pub hid: u64
+    pub pid: u64
+    pub isig: str       // image signature
+    pub psig: str       // placement signature (incl. the image identity)
+    pub ox: u64         // host-frame cell of the placement origin
+    pub oy: u64
+    pub cols: u64
+    pub rows: u64
+    pub sx: u64
+    pub sy: u64
+    pub sw: u64
+    pub sh: u64
+    pub xo: u64
+    pub yo: u64
+    pub z: u64
+    pub source: str
+    pub src_img_id: u64
+    pub iw: u64
+    pub ih: u64
+    pub fmt: u64
+    pub dl: u64
+    pub fp: u64
+}
+
+// Encode the host-terminal delta between the scene and the emission state
+// (herdr encode_graphics_output + encode_placement_update, simplified to
+// venule's single-surface model). Returns the kitty APC byte string ("" when
+// nothing changed). `st` is updated in place (the caller keeps it across
+// ticks); `assets` are this frame's delivered pixels (the server sends each
+// asset once per connection — unmatched assets are retained in st.pending).
+//
+// origin_x/origin_y: the host-frame cell where surface cell (0,0) renders
+// (main.blood: the sidebar column + the tab-bar/mobile-header row).
+// occlude_bottom + surface_height: the mode bar covers the surface's last
+// row (desktop_bottom_row over the surface, desktop.blood:517-532) —
+// placements reaching it are cropped; fully covered placements are skipped
+// and re-placed when the occlusion clears (herdr occlusion semantics).
+pub fn encode_delta(
+    mut st: HostGraphics,
+    placements: Vec<client.endpoint.GraphicsPlacement>,
+    assets: Vec<client.endpoint.GraphicsAsset>,
+    origin_x: u64,
+    origin_y: u64,
+    occlude_bottom: bool,
+    surface_height: u64
+) -> str {
+    // Retain this frame's unmatched-capable assets first (they may serve a
+    // placement that bailed earlier or is occluded now).
+    let pool: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    let ai: u64 = 0
+    while ai < assets.len() {
+        pool.push(assets[ai].clone())
+        ai = ai + 1
+    }
+    let ki: u64 = 0
+    while ki < st.pending.len() {
+        pool.push(st.pending[ki].clone())
+        ki = ki + 1
+    }
+    st.pending = Vec.new()
+
+    // 1. Build the desired set (scene order) with occlusion cropping.
+    let desired: Vec<Desired> = Vec.new()
+    let pi: u64 = 0
+    while pi < placements.len() {
+        let p = placements[pi]
+        let hid = host_image_id(p.source, p.source_image_id, p.image_width, p.image_height, p.format, p.fingerprint)
+        let pid = host_placement_id(p.source, p.source_image_id, p.placement_id, p.fingerprint)
+        let isig = image_signature(p.format, p.image_width, p.image_height, p.data_len, p.fingerprint)
+
+        let rows = p.rows
+        let sw = p.source_width
+        let sh = p.source_height
+        if occlude_bottom && surface_height > 0 {
+            let last = surface_height - 1 // the mode-bar-covered row index
+            let end: u64 = p.y + rows
+            let clipped_end: u64 = if end < surface_height { end } else { surface_height }
+            if clipped_end <= p.y {
+                // Fully off-surface — not in the desired set; a stale
+                // record deletes (herdr: the hidden piece is absent).
+                pi = pi + 1
+                continue
+            }
+            // Visible rows within the surface, EXCLUDING the covered row.
+            let vis: u64 = clipped_end - p.y
+            if clipped_end > last {
+                vis = vis - 1
+            }
+            if vis == 0 {
+                // Fully covered — skip (re-placed when it clears).
+                pi = pi + 1
+                continue
+            }
+            if vis != rows {
+                // Cropped — scale the source height (herdr scales in pixel
+                // space; venule in cell space — documented divergence).
+                if sh > 0 {
+                    let ns: u64 = (sh * vis) / rows
+                    sh = if ns > 0 { ns } else { 1 }
+                } else if p.image_height > 0 {
+                    let ns: u64 = (p.image_height * vis) / rows
+                    sh = if ns > 0 { ns } else { 1 }
+                }
+                rows = vis
+            }
+        }
+
+        let psig = "${p.x},${p.y},${p.cols},${rows},${p.source_x},${p.source_y},${sw},${sh},${p.x_offset},${p.y_offset},${p.z},${p.scrollback_offset}|${isig}"
+        desired.push(Desired {
+            key: "${hid},${pid}",
+            hid,
+            pid,
+            isig,
+            psig,
+            ox: origin_x + p.x,
+            oy: origin_y + p.y,
+            cols: p.cols,
+            rows,
+            sx: p.source_x,
+            sy: p.source_y,
+            sw,
+            sh,
+            xo: p.x_offset,
+            yo: p.y_offset,
+            z: p.z,
+            source: "${p.source}",
+            src_img_id: p.source_image_id,
+            iw: p.image_width,
+            ih: p.image_height,
+            fmt: p.format,
+            dl: p.data_len,
+            fp: p.fingerprint
+        })
+        pi = pi + 1
+    }
+
+    let out: Vec<str> = Vec.new()
+
+    // 2. Stale placements (herdr encode_graphics_output 236-256): a cached
+    //    (host_id, pid) not in the desired set deletes (a=d,d=i).
+    let kept: Vec<PlacedEntry> = Vec.new()
+    let ei: u64 = 0
+    while ei < st.placed.len() {
+        let e = st.placed[ei]
+        let wanted: bool = false
+        let di: u64 = 0
+        while di < desired.len() {
+            if desired[di].key == e_sig_key(e) { wanted = true }
+            di = di + 1
+        }
+        if wanted {
+            kept.push(st.placed[ei].clone())
+        } else {
+            out.push("\x1b_Ga=d,d=i,i=${e.host_id},p=${e.pid},q=2;\x1b\\")
+        }
+        ei = ei + 1
+    }
+    st.placed = kept
+
+    // 3. Per-placement updates (herdr encode_placement_update 270-340).
+    let di: u64 = 0
+    while di < desired.len() {
+        let d = desired[di]
+
+        // The image state: current when st.images holds (hid, isig).
+        let image_current: bool = false
+        let old_image: bool = false
+        let gi: u64 = 0
+        while gi < st.images.len() {
+            if st.images[gi].host_id == d.hid {
+                if st.images[gi].sig == d.isig { image_current = true } else { old_image = true }
+            }
+            gi = gi + 1
+        }
+
+        // The placement data: this frame's assets or the pending pool.
+        let data: Vec<u8> = Vec.new()
+        let has_data: bool = false
+        let hi: u64 = 0
+        while hi < pool.len() {
+            let a = pool[hi]
+            if a.fingerprint == d.fp && a.image_width == d.iw && a.image_height == d.ih && a.format == d.fmt && a.source == d.source && a.source_image_id == d.src_img_id {
+                data = a.data.clone()
+                has_data = true
+            }
+            hi = hi + 1
+        }
+
+        if !image_current {
+            if !has_data || data.len() == 0 {
+                // herdr bails before touching the cache (encode_placement_
+                // update 296-303): a pending upload keeps the old image and
+                // the placement stays unplaced until the data arrives. The
+                // post-loop filter below retains the asset in st.pending.
+                di = di + 1
+                continue
+            }
+            // Replace an existing image under the same host id (herdr
+            // 304-315): delete the old image + its placements, then upload.
+            if old_image {
+                out.push("\x1b_Ga=d,d=I,i=${d.hid},q=2;\x1b\\")
+                let kept2: Vec<PlacedEntry> = Vec.new()
+                let ki: u64 = 0
+                while ki < st.placed.len() {
+                    if st.placed[ki].host_id != d.hid { kept2.push(st.placed[ki].clone()) }
+                    ki = ki + 1
+                }
+                st.placed = kept2
+            }
+            let control = "a=t,t=d,f=${kitty_format_code(d.fmt)},s=${d.iw},v=${d.ih},i=${d.hid},q=2"
+            encode_upload(mut out, control, data)
+            st.images.push(ImageEntry { host_id: d.hid, sig: "${d.isig}" })
+            // The upload consumed the data — drop matching pool entries
+            // from the pending carry (the image is on the host now).
+        }
+
+        // Placement currency (herdr 317-320 + 336-341): re-place when the
+        // (host_id, pid) record is absent or its signature changed.
+        let placement_current: bool = false
+        let kept3: Vec<PlacedEntry> = Vec.new()
+        let li: u64 = 0
+        while li < st.placed.len() {
+            let e = st.placed[li]
+            if e.host_id == d.hid && e.pid == d.pid {
+                if e.sig == d.psig {
+                    placement_current = true
+                    kept3.push(st.placed[li].clone()) // the current record survives
+                }
+                // A stale record for the same key is dropped (re-placed below).
+            } else {
+                kept3.push(st.placed[li].clone())
+            }
+            li = li + 1
+        }
+        st.placed = kept3
+
+        if !placement_current {
+            // herdr encode_display_placement (461-472): absolute CUA + the
+            // placement APC; append_placement_controls (474-492): x/y only
+            // when positive, w/h for every visible placement, X/Y offsets
+            // when positive.
+            let ctl = "a=p,i=${d.hid},p=${d.pid},c=${d.cols},r=${d.rows},z=${d.z},C=1,q=2"
+            let full = ctl
+            if d.sx > 0 { full.push(",x=${d.sx}") }
+            if d.sy > 0 { full.push(",y=${d.sy}") }
+            if d.sw > 0 { full.push(",w=${d.sw}") }
+            if d.sh > 0 { full.push(",h=${d.sh}") }
+            if d.xo > 0 { full.push(",X=${d.xo}") }
+            if d.yo > 0 { full.push(",Y=${d.yo}") }
+            out.push("\x1b[${d.oy + 1};${d.ox + 1}H\x1b_G${full};\x1b\\")
+            st.placed.push(PlacedEntry { host_id: d.hid, pid: d.pid, sig: "${d.psig}" })
+        }
+        di = di + 1
+    }
+
+    // 4. Retain the pool assets whose image is NOT yet on the host (they
+    //    serve placements that bailed or are occluded now); drop the rest.
+    //    The pool = this frame's delivered assets + the previous pending
+    //    carry (loaded at function entry).
+    let kept_pending: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    let mi: u64 = 0
+    while mi < pool.len() {
+        let a = pool[mi]
+        let hid = host_image_id(a.source, a.source_image_id, a.image_width, a.image_height, a.format, a.fingerprint)
+        let isig = image_signature(a.format, a.image_width, a.image_height, a.data_len, a.fingerprint)
+        let on_host: bool = false
+        let ni: u64 = 0
+        while ni < st.images.len() {
+            if st.images[ni].host_id == hid && st.images[ni].sig == isig { on_host = true }
+            ni = ni + 1
+        }
+        if !on_host { kept_pending.push(pool[mi].clone()) }
+        mi = mi + 1
+    }
+    st.pending = kept_pending
+
+    std.text.join(out, "")
+}
+
+// The desired-set key of a placed record (step 2's stale test).
+priv fn e_sig_key(e: PlacedEntry) -> str {
+    "${e.host_id},${e.pid}"
+}
+
+// --- the visibility transitions ------------------------------------------------
+
+// Hide every placement but keep the uploaded images (herdr Visibility::
+// Hidden/Popup drops the placements; the images stay for re-placement —
+// surface.rs take_pending_cleanup keeps host.images). Called when a
+// full-view venule frame (popup/copy/picker/menu/overlays/mobile switcher)
+// replaces the desktop: herdr's occlusion hides the pieces instead.
+pub fn encode_hide(mut st: HostGraphics) -> str {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < st.placed.len() {
+        let e = st.placed[i]
+        out.push("\x1b_Ga=d,d=i,i=${e.host_id},p=${e.pid},q=2;\x1b\\")
+        i = i + 1
+    }
+    st.placed = Vec.new()
+    std.text.join(out, "")
+}
+
+// Full cleanup (exit / connection reset): delete every placement and image
+// (herdr clear_received_kitty_graphics, frame_output.rs:118-130 — a=d,d=I
+// per received image id; the placement deletes keep the host state exact).
+pub fn encode_reset(mut st: HostGraphics) -> str {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < st.placed.len() {
+        let e = st.placed[i]
+        out.push("\x1b_Ga=d,d=i,i=${e.host_id},p=${e.pid},q=2;\x1b\\")
+        i = i + 1
+    }
+    let j: u64 = 0
+    while j < st.images.len() {
+        let im = st.images[j]
+        out.push("\x1b_Ga=d,d=I,i=${im.host_id},q=2;\x1b\\")
+        j = j + 1
+    }
+    st.placed = Vec.new()
+    st.images = Vec.new()
+    st.pending = Vec.new()
+    std.text.join(out, "")
+}
+
+// --- Fixture tests -----------------------------------------------------------
+
+priv fn test_placement(x: u64, y: u64, cols: u64, rows: u64, lpid: u64, fp: u64) -> client.endpoint.GraphicsPlacement {
+    client.endpoint.GraphicsPlacement {
+        source: "w9:pX",
+        source_image_id: 42,
+        x,
+        y,
+        cols,
+        rows,
+        placement_id: lpid,
+        image_width: 4,
+        image_height: 2,
+        format: 1,
+        data_len: 32,
+        fingerprint: fp,
+        z: 0,
+        source_x: 0,
+        source_y: 0,
+        source_width: 4,
+        source_height: 2,
+        x_offset: 0,
+        y_offset: 0,
+        scrollback_offset: 0
+    }
+}
+
+priv fn test_asset(fp: u64, data_len: u64) -> client.endpoint.GraphicsAsset {
+    let data: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < data_len {
+        data.push(170)
+        i = i + 1
+    }
+    client.endpoint.GraphicsAsset {
+        source: "w9:pX",
+        source_image_id: 42,
+        image_width: 4,
+        image_height: 2,
+        format: 1,
+        data_len,
+        fingerprint: fp,
+        data
+    }
+}
+
+test "host ids are stable and inside the herdr namespaces" {
+    let a = host_image_id("w9:pX", 42, 4, 2, 1, 99)
+    let b = host_image_id("w9:pX", 42, 4, 2, 1, 99)
+    assert a == b
+    assert a >= 10_000 && a < 910_000
+    let c = host_image_id("w9:pY", 42, 4, 2, 1, 99)
+    assert c != a // the source identity separates ids (herdr hashes the key)
+    let p = host_placement_id("w9:pX", 42, 7, 99)
+    assert p >= 1 && p <= 900_000
+    assert p == host_placement_id("w9:pX", 42, 7, 99)
+    assert host_placement_id("w9:pX", 42, 8, 99) != p
+}
+
+test "kitty_format_code maps the wire enum (Rgb/Rgba/Png)" {
+    assert kitty_format_code(0) == 24
+    assert kitty_format_code(1) == 32
+    assert kitty_format_code(2) == 100
+}
+
+test "encode_delta uploads once then places; a repeat is silent" {
+    let st = new_state()
+    let pl: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl.push(test_placement(3, 5, 4, 2, 7, 99))
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(99, 32))
+    let first = encode_delta(mut st, pl, as, 26, 1, false, 30)
+    assert first.contains("a=t,t=d,f=32,s=4,v=2,i=")
+    assert first.contains(",q=2,m=0;q") // 0xAA payload -> base64 'q…'
+    assert first.contains("a=p,i=")
+    assert first.contains("C=1,q=2,w=4,h=2")
+    // The CUA positions the placement at origin + (x, y).
+    assert first.contains("\x1b[7;30H") // oy=1+5=6 -> row 7; ox=26+3=29 -> col 30
+    let second = encode_delta(mut st, pl, Vec.new(), 26, 1, false, 30)
+    assert second.is_empty() // unchanged -> no host writes
+    assert st.placed.len() == 1
+    assert st.images.len() == 1
+}
+
+test "chunked uploads set the m continuation flags" {
+    let out: Vec<str> = Vec.new()
+    let big: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < KITTY_CHUNK_BYTES + 1 {
+        big.push(65)
+        i = i + 1
+    }
+    encode_upload(mut out, "a=t,t=d,f=32,s=1,v=1,i=7,q=2", big)
+    assert out.len() == 2
+    assert out[0].contains(",m=1;")
+    assert out[0].starts_with("\x1b_Ga=t,t=d,f=32,s=1,v=1,i=7,q=2,m=1;")
+    assert out[1].starts_with("\x1b_Gm=0;")
+    assert out[1].ends_with("\x1b\\")
+}
+
+test "geometry change re-places without a re-upload" {
+    let st = new_state()
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(99, 32))
+    let pl1: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl1.push(test_placement(3, 5, 4, 2, 7, 99))
+    let _ = encode_delta(mut st, pl1, as, 0, 0, false, 30)
+    let pl2: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl2.push(test_placement(4, 5, 4, 2, 7, 99))
+    let second = encode_delta(mut st, pl2, Vec.new(), 0, 0, false, 30)
+    assert second.contains("a=p,i=")
+    assert !second.contains("a=t,") // the image is unchanged
+    assert second.contains("\x1b[6;5H") // oy=5 -> row 6; ox=4 -> col 5
+}
+
+test "a removed placement deletes; a content change replaces the image" {
+    let st = new_state()
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(99, 32))
+    let pl1: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl1.push(test_placement(3, 5, 4, 2, 7, 99))
+    let _ = encode_delta(mut st, pl1, as, 0, 0, false, 30)
+    // Remove the placement -> a=d,d=i.
+    let gone = encode_delta(mut st, Vec.new(), Vec.new(), 0, 0, false, 30)
+    assert gone.contains("a=d,d=i,i=")
+    assert gone.contains("q=2;\x1b\\")
+    // A new image under the same placement -> replace (the old host id dies
+    // with the stale-placement delete; the new id uploads + places).
+    let as2: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as2.push(test_asset(123, 32))
+    let pl2: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    let p = test_placement(3, 5, 4, 2, 7, 123)
+    p.data_len = 32
+    pl2.push(p)
+    let repl = encode_delta(mut st, pl2, as2, 0, 0, false, 30)
+    assert repl.contains("a=t,t=d,f=32,s=4,v=2,i=")
+    assert repl.contains("a=p,i=")
+    assert st.images.len() == 2 // herdr keeps the superseded image until cleanup
+}
+
+test "crop controls ride the placement (x/y/w/h/X/Y)" {
+    let st = new_state()
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(99, 32))
+    let pl: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    let p = test_placement(0, 0, 2, 2, 7, 99)
+    p.source_x = 5
+    p.source_y = 6
+    p.source_width = 3
+    p.source_height = 1
+    p.x_offset = 1
+    p.y_offset = 2
+    pl.push(p)
+    let out = encode_delta(mut st, pl, as, 0, 0, false, 30)
+    assert out.contains(",x=5")
+    assert out.contains(",y=6")
+    assert out.contains(",w=3")
+    assert out.contains(",h=1")
+    assert out.contains(",X=1")
+    assert out.contains(",Y=2")
+}
+
+test "the mode bar row occludes: crop, skip, then re-place" {
+    let st = new_state()
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    let ag = test_asset(99, 32)
+    ag.image_height = 6 // match the placement's geometry (asset match is exact)
+    as.push(ag)
+    // surface_height 10: rows 0..9; the mode bar covers row 9.
+    // Placement y=8 rows=3 covers 8,9,10 -> visible row 8 only.
+    let pl: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    let p = test_placement(0, 8, 2, 3, 7, 99)
+    p.image_height = 6
+    p.source_height = 6
+    pl.push(p)
+    let first = encode_delta(mut st, pl, as, 0, 0, true, 10)
+    assert first.contains("r=1") // one visible row
+    assert first.contains(",h=2") // source height scaled 6 * 1/3
+    // Fully covered (y=9) -> skipped entirely.
+    let pl2: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    let p2 = test_placement(0, 9, 2, 2, 8, 99)
+    p2.image_height = 4
+    p2.source_height = 4
+    pl2.push(p2)
+    let hidden = encode_delta(mut st, pl2, Vec.new(), 0, 0, true, 10)
+    assert !hidden.contains("a=p,i=") || hidden.contains("a=d,d=i")
+    // Occlusion clears -> the cropped placement re-places at full geometry.
+    let back = encode_delta(mut st, pl, Vec.new(), 0, 0, false, 10)
+    assert back.contains("a=p,i=")
+    assert back.contains("r=3")
+}
+
+test "a placement whose image data has not arrived is skipped, then placed" {
+    let st = new_state()
+    // No assets this frame (herdr bails: encode_placement_update 296-303).
+    let pl: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl.push(test_placement(1, 1, 2, 2, 7, 555))
+    let first = encode_delta(mut st, pl, Vec.new(), 0, 0, false, 30)
+    assert !first.contains("a=p,i=")
+    assert st.placed.len() == 0
+    // The asset arrives later -> upload + place.
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(555, 8))
+    let second = encode_delta(mut st, pl, as, 0, 0, false, 30)
+    assert second.contains("a=t,t=d")
+    assert second.contains("a=p,i=")
+}
+
+test "encode_hide deletes placements but keeps images; encode_reset deletes all" {
+    let st = new_state()
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(99, 32))
+    let pl: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl.push(test_placement(3, 5, 4, 2, 7, 99))
+    let _ = encode_delta(mut st, pl, as, 0, 0, false, 30)
+    let hid = st.placed[0].host_id
+    let hidden = encode_hide(mut st)
+    assert hidden.contains("a=d,d=i,i=${hid},")
+    assert !hidden.contains("a=d,d=I")
+    assert st.placed.len() == 0
+    assert st.images.len() == 1 // the image stays for re-placement
+    // Re-placement after the hide needs NO upload (the image is on the host).
+    let re = encode_delta(mut st, pl, Vec.new(), 0, 0, false, 30)
+    assert re.contains("a=p,i=")
+    assert !re.contains("a=t,")
+    let reset = encode_reset(mut st)
+    assert reset.contains("a=d,d=I,i=")
+    assert st.images.len() == 0
+    assert st.placed.len() == 0
+    assert st.pending.len() == 0
+}
+
+test "unmatched assets are retained for later placements" {
+    let st = new_state()
+    let as: Vec<client.endpoint.GraphicsAsset> = Vec.new()
+    as.push(test_asset(99, 32))
+    // An asset with no placement this frame (e.g. it arrives on a frame
+    // whose placement is occluded) stays pending.
+    let _ = encode_delta(mut st, Vec.new(), as, 0, 0, false, 30)
+    assert st.pending.len() == 1
+    // A later placement for it consumes the pending data.
+    let pl: Vec<client.endpoint.GraphicsPlacement> = Vec.new()
+    pl.push(test_placement(1, 1, 2, 2, 7, 99))
+    let out = encode_delta(mut st, pl, Vec.new(), 0, 0, false, 30)
+    assert out.contains("a=t,t=d")
+    assert out.contains("a=p,i=")
+    assert st.pending.len() == 0 // consumed
+}

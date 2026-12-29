@@ -1,0 +1,38 @@
+namespace client.r4_setup
+
+// ---------------------------------------------------------------------------
+// client.r4_setup — PTY-proof setup for audit residual R4 (the CJK input
+// path): create a focused scratch tab and LEAVE it focused/open for the
+// venule PTY run. Records the ids in evidence/residuals2/r4-cjk/scratch-ids.txt
+// (the r2_cleanup script consumes the same file shape).
+//
+// Usage: cd client && blood run client.r4_setup
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.SystemFs } {
+        let before = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        let bi: u64 = 0
+        while bi < before.len() {
+            if before[bi].focused { focus_before = before[bi].pane_id.clone() }
+            bi = bi + 1
+        }
+        std.sys.Stdio.eprintln("R4SETUP focus_before=${focus_before}")
+
+        let created = client.api.tab_create("venule-r4-cjk", true) ?? ("", "")
+        let tab_id = created.0
+        let pane_id = created.1
+        if tab_id.is_empty() {
+            std.sys.Stdio.eprintln("R4SETUP tab create FAILED")
+            return 2
+        }
+        std.sys.Stdio.eprintln("R4SETUP tab=${tab_id} pane=${pane_id}")
+        let okw = client.config.save_text("../evidence/residuals2/r4-cjk/scratch-ids.txt", "${tab_id}\n${pane_id}\n${focus_before}") ?? false
+        std.sys.Stdio.eprintln("R4SETUP wrote scratch-ids: ${okw}")
+
+        let timer = std.time.Timer.start()
+        while timer.elapsed_ns() < 1_500_000_000 {}
+        return 0
+    }
+}

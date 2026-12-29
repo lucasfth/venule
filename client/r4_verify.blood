@@ -1,0 +1,29 @@
+namespace client.r4_verify
+
+// ---------------------------------------------------------------------------
+// client.r4_verify — audit residual R4 (the CJK input path): read the
+// scratch pane's recent content and check the typed CJK text arrived. The
+// r4 PTY run types 漢字 + enter into the focused scratch pane through the
+// REAL venule client (host -> venule decode -> pane.send_text -> server ->
+// pane PTY -> shell echo). This reads the server-side ground truth.
+//
+// Usage: cd client && blood run client.r4_verify
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs } {
+        let ids = std.sys.Fs.read_text("../evidence/residuals2/r4-cjk/scratch-ids.txt") ?? ""
+        let lines: Vec<str> = ids.split("\n")
+        if lines.len() < 2 {
+            std.sys.Stdio.eprintln("R4VERIFY no scratch-ids")
+            return 2
+        }
+        let pane_id = lines[1]
+        std.sys.Stdio.eprintln("R4VERIFY reading pane=${pane_id}")
+        let content = client.api.pane_read_recent_ansi(pane_id, 30) ?? ""
+        let has_cjk = content.contains("漢字")
+        std.sys.Stdio.eprintln("R4VERIFY content:\n${content}")
+        std.sys.Stdio.eprintln("R4VERDICT cjk_arrived=${has_cjk}")
+        if has_cjk { return 0 } else { return 1 }
+    }
+}

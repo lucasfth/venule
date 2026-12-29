@@ -328,9 +328,12 @@ pub struct SurfacePane {
 // (wire.rs:1238-1256) — x/y/cols/rows are surface CELL coordinates; the
 // asset key is repeated inline per placement, so the identity fields are
 // inlined here. z is kept opaque (signed on the wire; venule stores the
-// width-classed value as-is). Pixel DATA is skipped at decode (emission
-// deferred — DESIGN-p6j §2.4); data_len/fingerprint identify the asset.
+// width-classed value as-is). R2: the source identity + the source crop ride
+// along too — client.graphics derives the herdr host-id namespaces from them
+// and emits the x/y/w/h/X/Y placement controls (kitty_graphics.rs:461-492).
 pub struct GraphicsPlacement {
+    pub source: str           // SurfaceGraphicsTarget id (pane_id / terminal_id)
+    pub source_image_id: u64  // the source's image_id (Terminal variant)
     pub x: u64
     pub y: u64
     pub cols: u64
@@ -342,6 +345,26 @@ pub struct GraphicsPlacement {
     pub data_len: u64
     pub fingerprint: u64
     pub z: u64
+    pub source_x: u64         // source crop (wire.rs:1246-1249)
+    pub source_y: u64
+    pub source_width: u64
+    pub source_height: u64
+    pub x_offset: u64
+    pub y_offset: u64
+    pub scrollback_offset: u64
+}
+// R2: one asset of the scene — the pixel data RETAINED for emission (the
+// server's per-connection DeliveryCache sends each asset once, wire.rs:
+// 1256-1265; client.graphics consumes it into the host upload).
+pub struct GraphicsAsset {
+    pub source: str
+    pub source_image_id: u64
+    pub image_width: u64
+    pub image_height: u64
+    pub format: u64
+    pub data_len: u64
+    pub fingerprint: u64
+    pub data: Vec<u8>
 }
 
 // One draggable BSP split handle (PaneSurfaceSplit, wire.rs:1124-1132).
@@ -486,6 +509,16 @@ pub struct Session {
     pub term_w: u64
     pub term_h: u64
     pub term_bytes: Vec<u8>
+    // R2: asset pixels delivered by the server but not yet consumed by the
+    // host-emission encoder (decode appends each frame's new assets; the
+    // server's per-connection DeliveryCache sends each asset exactly once —
+    // wire.rs:1256-1265). main.blood clears the list after
+    // client.graphics.encode_delta has had its turn; client.graphics
+    // additionally carries undeliverable assets in HostGraphics.pending.
+    pub graphics_assets_new: Vec<GraphicsAsset>
+    // The boot_id the emission state was last synced to (a change means a
+    // new server connection -> full host cleanup + fresh state).
+    pub graphics_boot_synced: str
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -577,7 +610,9 @@ pub fn new_session() -> Session {
         term_full: false,
         term_w: 0,
         term_h: 0,
-        term_bytes: Vec.new()
+        term_bytes: Vec.new(),
+        graphics_assets_new: Vec.new(),
+        graphics_boot_synced: ""
     }
 }
 
@@ -1283,24 +1318,27 @@ priv fn decode_surface_panes(mut c: Cur) -> Vec<SurfacePane> {
 // wire.rs:1149-1165 — enum tag + string) plus an image_id u32; the
 // PaneLayer (1) variant carries two strings. Enum tags are width-classed
 // variant indices (like the split directions / popup sizes). Returns
-// (image_width, image_height, format, data_len, fingerprint); the source
-// payload is opaque to venule until an emission path exists (DESIGN-p6j
-// §2.4). The key repeats inline in every placement and retained asset —
-// decode and discard the repeated copies here.
-priv fn decode_graphics_key(mut c: Cur) -> (u64, u64, u64, u64, u64) {
+// (image_width, image_height, format, data_len, fingerprint, source_id,
+// source_image_id) — R2: the source identity now rides along (herdr hashes
+// it into the host-id namespaces, kitty_graphics.rs:404-426). The key
+// repeats inline in every placement and retained asset — decode and keep
+// the copies that matter here.
+priv fn decode_graphics_key(mut c: Cur) -> (u64, u64, u64, u64, u64, str, u64) {
     let source: u64 = cur_int(mut c)
+    let src_id: str = ""
+    let src_img: u64 = 0
     if source == 0 {
         // Terminal { target, image_id }
         let target: u64 = cur_int(mut c)
         if target == 0 {
-            let _pane_id: str = cur_str(mut c)
+            src_id = cur_str(mut c) // Pane{pane_id}
         } else {
-            let _term_id: str = cur_str(mut c)
+            src_id = cur_str(mut c) // Popup{terminal_id}
         }
-        let _image_id: u64 = cur_int(mut c)
+        src_img = cur_int(mut c)
     } else {
         // PaneLayer { pane_id, layer_id }
-        let _layer_pane: str = cur_str(mut c)
+        src_id = cur_str(mut c)
         let _layer_id: str = cur_str(mut c)
     }
     let iw: u64 = cur_int(mut c)
@@ -1308,24 +1346,41 @@ priv fn decode_graphics_key(mut c: Cur) -> (u64, u64, u64, u64, u64) {
     let fmt: u64 = cur_int(mut c)
     let dl: u64 = cur_int(mut c)
     let fp: u64 = cur_int(mut c)
-    (iw, ih, fmt, dl, fp)
+    (iw, ih, fmt, dl, fp, src_id, src_img)
 }
 
 // SurfaceGraphicsScene (wire.rs:1257-1265) — "complete desired placements
 // plus only the image bytes not already sent for the current live scene on
 // this connection" (the server's per-connection DeliveryCache tracks
-// delivery, surface.rs:30-37). assets: Vec<Asset{key, data}> — the pixel
-// bytes are SKIPPED here (emission deferred, DESIGN-p6j §2.4);
+// delivery, surface.rs:30-37). assets: Vec<Asset{key, data}> — R2: the pixel
+// bytes are RETAINED (GraphicsAsset) for client.graphics; before R2 they
+// were skipped (DESIGN-p6j §2.4).
 // placements: Vec<Placement{key, logical_placement_id, x, y, cols, rows,
-// source crop, offsets, z, scrollback_offset}>; retained_assets: Vec<key>.
-// Returns (this frame's asset count, decoded placements).
-priv fn decode_graphics_scene(mut c: Cur) -> (u64, Vec<GraphicsPlacement>) {
+// source crop, offsets, z, scrollback_offset}>; retained_assets: Vec<key>
+// (direct-uploaded assets live outside the scene — key-only, no pixels).
+// Returns (this frame's asset count, decoded placements, retained assets).
+priv fn decode_graphics_scene(mut c: Cur) -> (u64, Vec<GraphicsPlacement>, Vec<GraphicsAsset>) {
     let nassets: u64 = cur_int(mut c)
+    let assets_out: Vec<GraphicsAsset> = Vec.new()
     let ai: u64 = 0
     while ai < nassets {
-        let _k = decode_graphics_key(mut c)
+        let k = decode_graphics_key(mut c)
         let dlen: u64 = cur_int(mut c) // Vec<u8> width-classed length
-        c.i = c.i + dlen // pixel bytes — skipped (deferred emission)
+        // R2: retain the pixel bytes (truncation-guarded like cur_str).
+        let avail: u64 = dlen
+        if c.i + avail > c.b.len() { avail = c.b.len() - c.i }
+        let data: Vec<u8> = c.b.slice(c.i, c.i + avail)
+        c.i = c.i + avail
+        assets_out.push(GraphicsAsset {
+            source: k.5,
+            source_image_id: k.6,
+            image_width: k.0,
+            image_height: k.1,
+            format: k.2,
+            data_len: dlen,
+            fingerprint: k.4,
+            data
+        })
         ai = ai + 1
     }
     let npl: u64 = cur_int(mut c)
@@ -1338,15 +1393,17 @@ priv fn decode_graphics_scene(mut c: Cur) -> (u64, Vec<GraphicsPlacement>) {
         let py: u64 = cur_int(mut c)
         let cols: u64 = cur_int(mut c)
         let rows: u64 = cur_int(mut c)
-        let _sx: u64 = cur_int(mut c)
-        let _sy: u64 = cur_int(mut c)
-        let _sw: u64 = cur_int(mut c)
-        let _sh: u64 = cur_int(mut c)
-        let _xo: u64 = cur_int(mut c)
-        let _yo: u64 = cur_int(mut c)
+        let sx: u64 = cur_int(mut c)
+        let sy: u64 = cur_int(mut c)
+        let sw: u64 = cur_int(mut c)
+        let sh: u64 = cur_int(mut c)
+        let xo: u64 = cur_int(mut c)
+        let yo: u64 = cur_int(mut c)
         let zz: u64 = cur_int(mut c)
-        let _so: u64 = cur_int(mut c)
+        let so: u64 = cur_int(mut c)
         out.push(GraphicsPlacement {
+            source: k.5,
+            source_image_id: k.6,
             x: px,
             y: py,
             cols,
@@ -1357,7 +1414,14 @@ priv fn decode_graphics_scene(mut c: Cur) -> (u64, Vec<GraphicsPlacement>) {
             format: k.2,
             data_len: k.3,
             fingerprint: k.4,
-            z: zz
+            z: zz,
+            source_x: sx,
+            source_y: sy,
+            source_width: sw,
+            source_height: sh,
+            x_offset: xo,
+            y_offset: yo,
+            scrollback_offset: so
         })
         pi = pi + 1
     }
@@ -1367,8 +1431,10 @@ priv fn decode_graphics_scene(mut c: Cur) -> (u64, Vec<GraphicsPlacement>) {
         let _k = decode_graphics_key(mut c)
         ri = ri + 1
     }
-    (nassets, out)
+    (nassets, out, assets_out)
 }
+// The retained-keys loop above decodes-and-discards (herdr's retained_assets
+// are direct-upload assets living outside the scene; venule emits none).
 // PaneSurfaceFrame (wire.rs:1268-1281): boot_id, projection_revision,
 // surface_revision, frame, panes, splits, popup, graphics. P7 decodes and
 // KEEPS everything up to `popup` (the tiled surface cells, the per-pane
@@ -1486,10 +1552,18 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
     }
     // P6j item 1: the graphics scene — the LAST PaneSurfaceFrame field
     // (wire.rs:1279). Decoded into the surface state: placements + the
-    // frame's asset count; pixel data skipped (DESIGN-p6j §2.3-2.4).
+    // frame's asset count. R2: the asset PIXELS are retained too —
+    // client.graphics consumes them into the host upload (the server's
+    // DeliveryCache sends each asset once per connection).
     let gres = decode_graphics_scene(mut c)
     s.surface.graphics_assets = gres.0
     s.surface.graphics_placements = gres.1
+    let assets_g: Vec<GraphicsAsset> = gres.2
+    let agi: u64 = 0
+    while agi < assets_g.len() {
+        s.graphics_assets_new.push(assets_g[agi].clone())
+        agi = agi + 1
+    }
 }
 
 
@@ -1748,12 +1822,13 @@ priv fn test_surface_frame_payload(boot: str, proj: u64, rev: u64, sym: str, cur
     p
 }
 
-test "decode_graphics_scene reads placements, skips asset pixels" {
-    // P6j item 1: a synthetic scene — one 5-byte asset, one placement
-    // (cell coords 3,5 size 4x2, lpid 7, z 1) and one retained key. The
-    // decoder must return the asset count, decode the placement (identity
-    // inlined from the repeated key) and consume EVERY byte — the pixel
-    // skip and the retained-key discard are exact.
+test "decode_graphics_scene retains asset pixels and reads placements" {
+    // P6j item 1 + R2: a synthetic scene — one 5-byte asset, one placement
+    // (cell coords 3,5 size 4x2, lpid 7, z 1, source crop 1,2,3,4 + offsets
+    // 5,6) and one retained key. The decoder must return the asset count,
+    // RETAIN the asset pixels (R2 — the emission path consumes them), decode
+    // the placement (identity + source inlined from the repeated key) and
+    // consume EVERY byte — the retained-key discard stays exact.
     let p: std.bytes.Bytes = std.bytes.Bytes.new()
     wc_push(mut p, 1) // assets len
     wc_push(mut p, 0) // source: Terminal
@@ -1779,8 +1854,8 @@ test "decode_graphics_scene reads placements, skips asset pixels" {
     wc_push(mut p, 7) // logical_placement_id
     wc_push(mut p, 3); wc_push(mut p, 5) // x, y
     wc_push(mut p, 4); wc_push(mut p, 2) // cols, rows
-    wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0); wc_push(mut p, 0) // source crop
-    wc_push(mut p, 0); wc_push(mut p, 0) // offsets
+    wc_push(mut p, 1); wc_push(mut p, 2); wc_push(mut p, 3); wc_push(mut p, 4) // source crop
+    wc_push(mut p, 5); wc_push(mut p, 6) // offsets
     wc_push(mut p, 1) // z
     wc_push(mut p, 0) // scrollback_offset
     wc_push(mut p, 1) // retained len
@@ -1811,7 +1886,31 @@ test "decode_graphics_scene reads placements, skips asset pixels" {
     assert pl.data_len == 5
     assert pl.fingerprint == 99
     assert pl.z == 1
-    assert c.i == raw_len // every byte consumed — exact pixel skip
+    // R2: the source identity + crop ride the placement.
+    assert pl.source == "w9:pX"
+    assert pl.source_image_id == 42
+    assert pl.source_x == 1
+    assert pl.source_y == 2
+    assert pl.source_width == 3
+    assert pl.source_height == 4
+    assert pl.x_offset == 5
+    assert pl.y_offset == 6
+    assert pl.scrollback_offset == 0
+    // R2: the asset pixels are RETAINED (not skipped).
+    let assets_g: Vec<GraphicsAsset> = gres.2
+    assert assets_g.len() == 1
+    let ag: GraphicsAsset = assets_g[0]
+    assert ag.source == "w9:pX"
+    assert ag.source_image_id == 42
+    assert ag.image_width == 4
+    assert ag.image_height == 2
+    assert ag.format == 0
+    assert ag.data_len == 5
+    assert ag.fingerprint == 99
+    assert ag.data.len() == 5
+    let zi: u64 = 0
+    while zi < 5 { assert ag.data[zi] == 65; zi = zi + 1 }
+    assert c.i == raw_len // every byte consumed — exact retention
 }
 
 // --- server message dispatch --------------------------------------------------

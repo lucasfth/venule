@@ -1,0 +1,5 @@
+SETUP focus_before=w9:p12Y
+SETUP wrote focus-before: true
+SETUP tab=w9:t1JS pane=w9:p1QD
+SETUP wrote scratch-ids: true
+SETUP sent image ok=true

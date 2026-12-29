@@ -655,6 +655,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // P6a: loop-iteration counter — the note TTL decrements every 3rd
         // tick to preserve the wall-clock durations of the 100ms era.
         let tick: u64 = 0
+        // P-AUDIT R2: the kitty graphics emission state (client.graphics —
+        // herdr's per-connection HostGraphicsCache equivalent). gfx_boot
+        // tracks the server connection (a boot_id change = a new server
+        // -> full host cleanup + fresh state); gfx_prev_hidden edge-triggers
+        // the placement hide/restore when full-view frames replace the
+        // desktop.
+        let gfx_state = client.graphics.new_state()
+        let gfx_boot = ""
+        let gfx_prev_hidden = false
         loop {
             // SIGWINCH -> re-query size; clear+redraw only if it changed.
             if client.host.HostTerm.term_resize_check() != 0 {
@@ -710,6 +719,58 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 } else {
                     let _: i64 = client.host.write("\x1b[?1006l\x1b[?1016l\x1b[?1015l\x1b[?1005l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?9l")
                 }
+            }
+            // P-AUDIT R2: kitty graphics emission — the SurfaceGraphicsScene
+            // decoded on each full surface frame is diffed against the
+            // per-connection host state (client.graphics) and the delta rides
+            // the host writer (herdr client/shell/graphics.rs compose_graphics
+            // + kitty_graphics surface.rs encode_output / kitty_graphics.rs
+            // encode_graphics_output idiom). Full-view venule frames (popup /
+            // copy / picker / menu / overlays / mobile switcher / no panes)
+            // replace the desktop: the placements hide (herdr's occlusion
+            // hides the pieces) and re-place when the desktop returns — the
+            // uploaded images stay on the host (the server's DeliveryCache
+            // never resends them).
+            if term_mode.len() == 0 && ep_session.surface.has {
+                // A new server connection -> full host cleanup + fresh state.
+                if ep_session.surface.boot_id != gfx_boot {
+                    gfx_boot = ep_session.surface.boot_id.clone()
+                    gfx_state = client.graphics.new_state()
+                    let gfx_clr = client.graphics.encode_reset(mut gfx_state)
+                    if !gfx_clr.is_empty() { let _: i64 = client.host.write(gfx_clr) }
+                }
+                let gfx_hidden = ep_session.popup.active || copy_active || picker_active || menu_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active || mobile_switcher_active || panes.len() == 0
+                if gfx_hidden != gfx_prev_hidden {
+                    gfx_prev_hidden = gfx_hidden
+                    if gfx_hidden {
+                        let gfx_hide_seq = client.graphics.encode_hide(mut gfx_state)
+                        if !gfx_hide_seq.is_empty() { let _: i64 = client.host.write(gfx_hide_seq) }
+                    }
+                }
+                if !gfx_hidden {
+                    // The surface origin: the sidebar column (render_once's
+                    // sw — ui_sidebar_column when the mobile header is
+                    // inactive) + the tab-bar/mobile-header row (the desktop
+                    // frame puts the surface at row 1). Navigate composes a
+                    // nav column beside the desktop; confirm/help/settings
+                    // render the desktop full-width.
+                    let gfx_mob = !sidebar_mode && client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg))
+                    let gfx_sw = if gfx_mob { 0u64 } else { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) }
+                    let gfx_ox = if navigate_active { client.config.ui_sidebar_column(cfg, cols, false) } else { if confirm_active || help_active || settings_active { 0u64 } else { gfx_sw } }
+                    // The mode bar covers the surface's bottom row when
+                    // visible (desktop_bottom_row over the surface; the
+                    // per-state mode_bar flags at the render sites).
+                    let gfx_occ = if navigate_active { true } else { if confirm_active || help_active || settings_active { note.len() > 0 } else { prefix_active || resize_active || note.len() > 0 || rename_mode } }
+                    let gfx_seq = client.graphics.encode_delta(mut gfx_state, ep_session.surface.graphics_placements.clone(), ep_session.graphics_assets_new.clone(), gfx_ox, 1, gfx_occ, ep_session.surface.height)
+                    ep_session.graphics_assets_new = Vec.new()
+                    if !gfx_seq.is_empty() { let _: i64 = client.host.write(gfx_seq) }
+                } else {
+                    ep_session.graphics_assets_new = Vec.new()
+                }
+            } else {
+                // Terminal mode renders raw ANSI (no tiled surface): the
+                // retained assets must not accumulate.
+                ep_session.graphics_assets_new = Vec.new()
             }
             // P9: redraw gating — screen-affecting server pushes dirty the
             // frame; host-only effects (title/bell/mouse-capture) do not.
@@ -4149,6 +4210,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 dirty = false
                 last_drawn_note = note.clone()
             }
+        }
+        // P-AUDIT R2: delete the host graphics on exit (herdr
+        // clear_received_kitty_graphics, frame_output.rs:118-130 — a=d,d=I
+        // per received image id; the placement deletes keep the host exact).
+        if gfx_boot.len() > 0 {
+            let gfx_fin = client.graphics.encode_reset(mut gfx_state)
+            if !gfx_fin.is_empty() { let _: i64 = client.host.write(gfx_fin) }
         }
         return 0
     }

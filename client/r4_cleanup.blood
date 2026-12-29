@@ -1,0 +1,30 @@
+namespace client.r4_cleanup
+
+// ---------------------------------------------------------------------------
+// client.r4_cleanup — PTY-proof cleanup for audit residual R4: restore the
+// pre-run focus and close the scratch tab (the preservation rule). Reads
+// evidence/residuals2/r4-cjk/scratch-ids.txt (tab, pane, focus_before).
+//
+// Usage: cd client && blood run client.r4_cleanup
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.SystemFs } {
+        let ids = std.sys.Fs.read_text("../evidence/residuals2/r4-cjk/scratch-ids.txt") ?? ""
+        let lines: Vec<str> = ids.split("\n")
+        if lines.len() < 3 {
+            std.sys.Stdio.eprintln("R4CLEANUP no scratch-ids")
+            return 2
+        }
+        let tab_id = lines[0]
+        let focus_before = lines[2]
+        std.sys.Stdio.eprintln("R4CLEANUP tab=${tab_id} restore=${focus_before}")
+        if !focus_before.is_empty() {
+            let fok = client.api.pane_focus(focus_before) ?? false
+            std.sys.Stdio.eprintln("R4CLEANUP focus restore ${focus_before}: ${fok}")
+        }
+        let closed = client.api.tab_close(tab_id) ?? false
+        std.sys.Stdio.eprintln("R4CLEANUP tab close ${tab_id}: ${closed}")
+        return 0
+    }
+}

@@ -1,0 +1,46 @@
+namespace client.r2_setup
+
+// ---------------------------------------------------------------------------
+// client.r2_setup — PTY-proof setup for audit residual R2: create a focused
+// scratch tab, transmit a 1x1 RGBA kitty image into its pane, and LEAVE it
+// focused/open for the venule PTY run. Records the pre-run focused pane in
+// evidence/residuals2/r2-pty/focus-before.txt for the cleanup script.
+//
+// Usage: cd client && blood run client.r2_setup
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live, std.sys.SystemFs } {
+        let before = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        let bi: u64 = 0
+        while bi < before.len() {
+            if before[bi].focused { focus_before = before[bi].pane_id.clone() }
+            bi = bi + 1
+        }
+        std.sys.Stdio.eprintln("SETUP focus_before=${focus_before}")
+        let okw = client.config.save_text("../evidence/residuals2/r2-pty/focus-before.txt", focus_before) ?? false
+        std.sys.Stdio.eprintln("SETUP wrote focus-before: ${okw}")
+
+        let created = client.api.tab_create("venule-r2-pty", true) ?? ("", "")
+        let tab_id = created.0
+        let pane_id = created.1
+        if tab_id.is_empty() {
+            std.sys.Stdio.eprintln("SETUP tab create FAILED")
+            return 2
+        }
+        std.sys.Stdio.eprintln("SETUP tab=${tab_id} pane=${pane_id}")
+        let okw2 = client.config.save_text("../evidence/residuals2/r2-pty/scratch-ids.txt", "${tab_id}\n${pane_id}\n${focus_before}") ?? false
+        std.sys.Stdio.eprintln("SETUP wrote scratch-ids: ${okw2}")
+
+        // Give the shell a moment, then transmit the image (the p6j canonical
+        // shape — herdr's own emission idiom, native_graphics.rs:575).
+        let timer = std.time.Timer.start()
+        while timer.elapsed_ns() < 1_500_000_000 {}
+        let cmd = "printf '\\e_Ga=T,f=32,t=d,i=1,p=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\\e\\\\'\r"
+        let ok = client.api.pane_send_text(pane_id, cmd) ?? false
+        std.sys.Stdio.eprintln("SETUP sent image ok=${ok}")
+        while timer.elapsed_ns() < 3_000_000_000 {}
+        return 0
+    }
+}

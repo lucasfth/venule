@@ -428,6 +428,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         // (the P6h enable set above); the server's MouseCapture pushes take
         // over from there.
         ep_session.mouse_capture_active = if client.config.ui_mouse_capture(cfg) { 1 } else { 0 }
+        ep_session.mouse_capture_active = if client.config.ui_mouse_capture(cfg) { 1 } else { 0 }
+        // P-AUDIT V3: the notification delivery delay (ui.toast.delay_seconds
+        // — herdr model.rs:1253 default 1) gates WHEN the delivery effect
+        // fires (notification_policy.rs:105-110); 30 ticks per second.
+        ep_session.notif_delay_ticks = client.config.ui_toast_delay_seconds(cfg) * 30
         // P7: tiled-desktop state. ep_tiled = the endpoint connected AND the
         // hello succeeded — the tiled view is then the grid; otherwise
         // render_once falls back to the pre-P7 single-pane frame. last_sync_
@@ -741,24 +746,26 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             client.endpoint.tick_notifications(mut ep_session)
             // P9: a promoted/expired toast changes the visible card.
             if ep_session.notif_current.title != notif_before { dirty = true }
-            // P6i item 5: "system" delivery fires an OS desktop notification
-            // once per notification (herdr ToastDelivery::System ->
-            // platform::show_desktop_notification); "tui" renders the card at
-            // the render site, "off" shows nothing. P-AUDIT (settings
-            // residual 1): "terminal" emits the OSC 9/99 terminal
-            // notification (herdr ToastDelivery::Terminal ->
-            // NotifyKind::Toast, server/notifications.rs:15 ->
-            // client/notifications.rs:167-175 terminal_notify).
-            if settings_toast == "system" && !ep_session.notif_current.title.is_empty() && !ep_session.notif_fired {
-                let nt = ep_session.notif_current.title.clone()
-                let nb = ep_session.notif_current.body.clone()
-                let _ok = client.clipboard.osascript_notify(nt, nb) ?? false
-                ep_session.notif_fired = true
-            } else if settings_toast == "terminal" && !ep_session.notif_current.title.is_empty() && !ep_session.notif_fired {
-                let nt = ep_session.notif_current.title.clone()
-                let nb = ep_session.notif_current.body.clone()
-                let _ok = client.termnotify.show(nt, nb)
-                ep_session.notif_fired = true
+            // P-AUDIT V3: the delivery effect queue — herdr's
+            // tick_notifications emits System/Terminal effects once the
+            // pending deadline passes (notification_policy.rs:228-249);
+            // main drains them here. "system" -> client.sysnotif.show
+            // (herdr platform::show_desktop_notification,
+            // client/notifications.rs:176-184); "terminal" ->
+            // client.termnotify.show (OSC 9/99, client/notifications.rs:
+            // 167-175). "tui" renders the card at the render site;
+            // "off" shows nothing.
+            let neffects = ep_session.notif_effects.slice(0, ep_session.notif_effects.len())
+            ep_session.notif_effects = Vec.new()
+            let nei: u64 = 0
+            while nei < neffects.len() {
+                let eff = neffects[nei]
+                nei = nei + 1
+                if eff.channel == "system" {
+                    let _ok = client.sysnotif.show(eff.event.title.clone(), eff.event.body.clone()) ?? false
+                } else {
+                    let _ok = client.termnotify.show(eff.event.title.clone(), eff.event.body.clone())
+                }
             }
             // P6i/UG18: the SURFACE LEASE — the real herdr client sends
             // client_shell.surface.set{active:true} from its activation
@@ -891,12 +898,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // clears link hover, which venule does not have). A gained
                 // event also re-queries the host appearance (herdr
                 // client/mod.rs:965-966 + raw_input.rs:995-998).
+                // P-AUDIT V3: outer_focused tracks the reports (herdr
+                // state.rs:951 Option<bool>) — the notification
+                // suppression gate needs them (notification_policy.rs:
+                // 196-197: suppress_external = target_active &&
+                // outer_focused != Some(false)).
                 let fi: u64 = 0
                 while fi + 3 <= focus_events.len() {
                     if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 73 {
+                        ep_session.outer_focused = 1
                         if redraw_on_focus { dirty = true }
                         let rq = client.config.host_appearance_query_sequence()
                         let _: i64 = client.host.write(rq)
+                    } else if focus_events[fi] == 27 && focus_events[fi + 1] == 91 && focus_events[fi + 2] == 79 {
+                        ep_session.outer_focused = 0
                     }
                     fi = fi + 3
                 }
@@ -4040,11 +4055,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         let _: i64 = client.host.write(rout)
                     }
                 }
-                // P6i item 5: composite the notification card over the live view
-                // (herdr floats the toast over the buffer). render_once drew the
-                // view; the card is written on top via cursor positioning when
-                // delivery is "tui". "system" fired an OS notification above;
-                // "off" shows nothing.
+                // P6i item 5 / P-AUDIT V3: composite the notification card
+                // over the live view (herdr floats the toast over the
+                // buffer). render_once drew the view; the card is written
+                // on top via cursor positioning when delivery is "tui" —
+                // herdr shows NO in-TUI card under System/Terminal delivery
+                // (notification_policy.rs:219-249); those deliveries fire
+                // through the effect queue drained above.
                 if settings_toast == "tui" && !ep_session.notif_current.title.is_empty() {
                     let n = ep_session.notif_current.clone()
                     let card = client.overlays.notification_card(n.title, n.body, n.kind, cols, active_palette)

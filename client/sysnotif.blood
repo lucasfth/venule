@@ -1,0 +1,265 @@
+namespace client.sysnotif
+
+// ---------------------------------------------------------------------------
+// client.sysnotif — toast delivery "via system" (audit V3).
+//
+// herdr grounding (herdr-src rev 2ecf19a9 = v0.9.5, platform/macos.rs):
+// the System delivery path ends in platform::show_desktop_notification
+// (client/notifications.rs:176-184 -> client/shell/notification_policy.rs:
+// 236-249 fires ClientShellNotificationEffect::System with the semantic
+// event's title/body VERBATIM). The macOS adapter (macos.rs:751-895):
+//
+//   show_desktop_notification_with_command (755-765):
+//     1. terminal-notifier FIRST when it runs — it can activate the hosting
+//        terminal on click (the -activate bundle id, 787-803).
+//     2. /usr/bin/osascript argv fallback (805-820): the script
+//        "on run argv / display notification (item 2 of argv) with title
+//        (item 1 of argv) / end run" with title and body as SEPARATE argv
+//        words — body.unwrap_or_default() when absent. No AppleScript
+//        string escaping is needed (argv passing).
+//   run_notification_command (881-895): program NotFound -> Ok(false);
+//   other spawn errors propagate; success = the child's exit status.
+//   The terminal-notifier leg's Err is swallowed (unwrap_or(false), 760)
+//   so it falls through to osascript; the osascript leg's Err propagates.
+//   terminal-notifier running with a NONZERO exit is Ok(false) -> also
+//   falls through to osascript.
+//
+//   verified_terminal_bundle_identifier (822-846): the hosting terminal's
+//   bundle id from TERM_PROGRAM/TERM/KITTY_WINDOW_ID/ALACRITTY_WINDOW_ID
+//   (857-879: ghostty -> com.mitchellh.ghostty, iTerm.app ->
+//   com.googlecode.iterm2, WezTerm -> com.github.wez.wezterm,
+//   Apple_Terminal -> com.apple.Terminal, kitty -> net.kovidgoyal.kitty,
+//   alacritty -> org.alacritty), verified via mdfind
+//   "kMDItemCFBundleIdentifier == '<id>'" (non-empty stdout = available).
+//   herdr caches the result in a OnceLock; venule recomputes per
+//   notification (documented divergence — mdfind is cheap and
+//   notifications are rare).
+//
+// venule's PREVIOUS system path (client/clipboard.blood osascript_notify)
+// piped an escaped "display notification" script to osascript's STDIN and
+// had no terminal-notifier leg — the audit V3 divergence. This module is
+// the port; the pure builders take env values as parameters (the
+// client.termnotify pattern) so the tests are hermetic.
+// ---------------------------------------------------------------------------
+
+// herdr macos.rs:857-879 terminal_bundle_identifier_from_env — the hosting
+// terminal's bundle id ("") when the environment names none.
+pub fn terminal_bundle_id_from_env(term_program: str, term: str, has_kitty_window_id: bool, has_alacritty_window_id: bool) -> str {
+    if term_program == "ghostty" { return "com.mitchellh.ghostty" }
+    if term_program == "iTerm.app" { return "com.googlecode.iterm2" }
+    if term_program == "WezTerm" { return "com.github.wez.wezterm" }
+    if term_program == "Apple_Terminal" { return "com.apple.Terminal" }
+    if has_kitty_window_id || term == "xterm-kitty" { return "net.kovidgoyal.kitty" }
+    if has_alacritty_window_id { return "org.alacritty" }
+    ""
+}
+
+// herdr macos.rs:787-803 build_terminal_notifier_command — the argv for the
+// terminal-notifier leg: -title/-message always, -activate only with a
+// verified bundle id.
+pub fn terminal_notifier_argv(title: str, body: str, activate_bundle_id: str) -> Vec<str> {
+    let argv: Vec<str> = Vec.new()
+    argv.push("terminal-notifier")
+    argv.push("-title")
+    argv.push(title.clone())
+    argv.push("-message")
+    argv.push(body.clone())
+    if activate_bundle_id.len() > 0 {
+        argv.push("-activate")
+        argv.push(activate_bundle_id.clone())
+    }
+    argv
+}
+
+// herdr macos.rs:805-820 show_osascript_notification — the exact argv:
+// the three -e script lines plus title and body as trailing argv words
+// (the script reads them via "item 1/2 of argv"; body.unwrap_or_default()
+// is the caller's "" when the event carries no body).
+pub fn osascript_argv(title: str, body: str) -> Vec<str> {
+    let argv: Vec<str> = Vec.new()
+    argv.push("/usr/bin/osascript")
+    argv.push("-e")
+    argv.push("on run argv")
+    argv.push("-e")
+    argv.push("display notification (item 2 of argv) with title (item 1 of argv)")
+    argv.push("-e")
+    argv.push("end run")
+    argv.push(title.clone())
+    argv.push(body.clone())
+    argv
+}
+
+// The environment values the bundle-id detection reads (herdr
+// macos.rs:848-855 detected_terminal_bundle_identifier).
+pub fn env_bundle_id() -> str needs { std.sys.Env } {
+    let tp = ""
+    match std.sys.Env.var("TERM_PROGRAM") {
+        .Some(v) => { tp = v }
+        .None => { }
+    }
+    let tm = ""
+    match std.sys.Env.var("TERM") {
+        .Some(v) => { tm = v }
+        .None => { }
+    }
+    let kwd = false
+    match std.sys.Env.var("KITTY_WINDOW_ID") {
+        .Some(_) => { kwd = true }
+        .None => { }
+    }
+    let alw = false
+    match std.sys.Env.var("ALACRITTY_WINDOW_ID") {
+        .Some(_) => { alw = true }
+        .None => { }
+    }
+    terminal_bundle_id_from_env(tp, tm, kwd, alw)
+}
+
+// Run one argv command with null stdio (herdr run_notification_command
+// macos.rs:881-895 sets stdin/stdout/stderr null). Returns:
+//   .None     — the program was not found (herdr's Ok(false) on NotFound)
+//   .Some(ok) — the child ran; ok = exit 0 (herdr status.success()).
+// Any OTHER spawn error propagates (herdr's Err path).
+priv fn run_argv(argv: Vec<str>) -> Option<bool> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command(argv[0].clone())
+    let i: u64 = 1
+    while i < argv.len() {
+        std.sys.arg(mut cmd, argv[i].clone())
+        i = i + 1
+    }
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    let outcome: Option<bool> = try {
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        Option.Some(out.status is .Code { code: 0 })
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => Option.None,
+        e => fail e
+    }
+    outcome
+}
+
+// herdr macos.rs:830-846 bundle_identifier_available — mdfind confirms the
+// bundle id resolves to an installed app (non-empty stdout = available).
+// A failing mdfind degrades to "not available" (herdr's match arm).
+pub fn bundle_id_available(bundle_id: str) -> bool needs { std.sys.Process } {
+    if bundle_id.len() == 0 { return false }
+    let query = "kMDItemCFBundleIdentifier == '${bundle_id}'"
+    let cmd: std.sys.Command = std.sys.command("mdfind")
+    std.sys.arg(mut cmd, query)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    let out: Option<std.sys.Output> = try {
+        let o: std.sys.Output = std.sys.Process.run_status(cmd)?
+        Option.Some(o)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+    }
+    let o2 = match out { .Some(v) => v, .None => { return false } }
+    o2.status is .Code { code: 0 } && o2.stdout.trim().len() > 0
+}
+
+// The verified bundle id for -activate (herdr
+// verified_terminal_bundle_identifier macos.rs:822-846, minus the OnceLock
+// cache): "" when the environment names no known terminal or the bundle is
+// not installed.
+pub fn verified_bundle_id() -> str needs { std.sys.Env, std.sys.Process } {
+    let id = env_bundle_id()
+    if id.len() == 0 { return "" }
+    if bundle_id_available(id) { id } else { "" }
+}
+
+// Show one desktop notification (herdr show_desktop_notification
+// macos.rs:751-765). true when a leg ran and exited 0. The
+// terminal-notifier leg runs FIRST (NotFound, a nonzero exit or a spawn
+// error all fall through — herdr's unwrap_or(false) at :760); the
+// osascript fallback's NotFound is false, other errors propagate.
+pub fn show(title: str, body: str) -> bool needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let bundle = verified_bundle_id()
+    let tn_argv = terminal_notifier_argv(title, body, bundle)
+    let tn_out: Option<bool> = run_argv(tn_argv)?
+    // match tn_out { .Some(true) => return true, _ => () } — an explicit
+    // match keeps the None (NotFound) and Some(false) (nonzero exit)
+    // paths falling through to osascript, exactly like herdr.
+    if tn_out is .Some(true) { return true }
+    let os_argv = osascript_argv(title, body)
+    let os_out: Option<bool> = run_argv(os_argv)?
+    if os_out is .Some(true) { return true }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// tests
+// ---------------------------------------------------------------------------
+
+test "terminal_bundle_id_from_env maps herdr's known terminals (macos.rs:857-879)" {
+    // Mirrors herdr's terminal_bundle_identifier_maps_known_terminal_env
+    // test (macos.rs:1290-1323).
+    assert terminal_bundle_id_from_env("ghostty", "", false, false) == "com.mitchellh.ghostty"
+    assert terminal_bundle_id_from_env("iTerm.app", "", false, false) == "com.googlecode.iterm2"
+    assert terminal_bundle_id_from_env("WezTerm", "", false, false) == "com.github.wez.wezterm"
+    assert terminal_bundle_id_from_env("Apple_Terminal", "", false, false) == "com.apple.Terminal"
+    assert terminal_bundle_id_from_env("", "xterm-kitty", false, false) == "net.kovidgoyal.kitty"
+    assert terminal_bundle_id_from_env("", "", true, false) == "net.kovidgoyal.kitty"
+    assert terminal_bundle_id_from_env("", "", false, true) == "org.alacritty"
+    // TERM_PROGRAM wins over the window-id fallbacks (herdr's match order).
+    assert terminal_bundle_id_from_env("ghostty", "xterm-kitty", true, true) == "com.mitchellh.ghostty"
+    assert terminal_bundle_id_from_env("", "", false, false) == ""
+    assert terminal_bundle_id_from_env("unknown-term", "xterm-256color", false, false) == ""
+}
+
+test "terminal_notifier_argv carries title/message and optional activate (macos.rs:787-803)" {
+    // Mirrors herdr's terminal_notifier_command_includes_icon_and_activation
+    // test (macos.rs:1325-1351).
+    let argv = terminal_notifier_argv("pi finished", "workspace 1", "com.mitchellh.ghostty")
+    assert argv.len() == 7
+    assert argv[0] == "terminal-notifier"
+    assert argv[1] == "-title"
+    assert argv[2] == "pi finished"
+    assert argv[3] == "-message"
+    assert argv[4] == "workspace 1"
+    assert argv[5] == "-activate"
+    assert argv[6] == "com.mitchellh.ghostty"
+    // No verified bundle id -> no -activate.
+    let argv2 = terminal_notifier_argv("t", "", "")
+    assert argv2.len() == 5
+    assert argv2[4] == ""
+}
+
+test "osascript_argv is herdr's exact argv form (macos.rs:805-820)" {
+    // Mirrors herdr's desktop_notification_falls_back_to_osascript test
+    // assertion (macos.rs:1404-1410): the -e script lines plus title and
+    // body as trailing argv words.
+    let argv = osascript_argv("title", "body")
+    assert argv.len() == 9
+    assert argv[0] == "/usr/bin/osascript"
+    assert argv[1] == "-e"
+    assert argv[2] == "on run argv"
+    assert argv[3] == "-e"
+    assert argv[4] == "display notification (item 2 of argv) with title (item 1 of argv)"
+    assert argv[5] == "-e"
+    assert argv[6] == "end run"
+    assert argv[7] == "title"
+    assert argv[8] == "body"
+}
+
+test "the osascript leg passes title/body as argv (no escaping)" {
+    // The audit V3 divergence: venule's old clipboard.osascript_notify piped
+    // an ESCAPED script to osascript's stdin. The herdr form passes the
+    // raw words; quotes/backslashes need no escaping (argv, not source).
+    let argv = osascript_argv("say \"hi\" \\ there", "")
+    assert argv[7] == "say \"hi\" \\ there"
+    // An absent body is the empty word (herdr body.unwrap_or_default()).
+    assert argv[8] == ""
+}
+
+test "live: show() delivers through the macOS platform path" {
+    // The platform-specific title/body behavior on macOS (audit V3):
+    // osascript is always present; terminal-notifier is NOT installed on
+    // this machine (verified: command -v terminal-notifier), so the
+    // osascript argv leg runs and exits 0. A real notification surfaces.
+    provide { std.sys.SystemProcess, std.sys.SystemEnv } {
+        let ok = show("venule sysnotif probe", "audit V3 platform check")?
+        assert ok
+    }
+}

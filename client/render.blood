@@ -1559,3 +1559,535 @@ test "prompt_edit_apply kill ring is single-entry; unknown labels are no-ops" {
     assert t == "abc"
     assert k == "xyz"
 }
+
+// ---------------------------------------------------------------------------
+// Cell-diff blitter (audit R1) — herdr BlitEncoder parity.
+//
+// herdr never repaints the full screen: BlitEncoder (src/protocol/
+// render_ansi.rs:60-137, 673-737, 1006-1063) keeps the last FrameData, writes
+// only changed cells on subsequent frames, and wraps every frame in
+// synchronized output (CSI ? 2026 h/l — render_ansi.rs:690/726). Venule's
+// redraw loop used to home + overwrite the full frame every tick; this block
+// adds the same discipline:
+//
+//   1. Blitter keeps the previous frame body (the text last written to the
+//      host, rows joined with \r\n, without the \x1b[H preamble).
+//   2. blit() emits only changed cells: an unchanged frame produces no output
+//      at all; a changed segment is diffed codepoint-by-codepoint
+//      (client.ansi.parse_line — char + style per cell, the comparison herdr's
+//      cells_visually_equal makes) and only dirty runs are written, each
+//      preceded by the CUP that parks the cursor on it.
+//   3. Every painted frame is wrapped in \x1b[?2026h ... \x1b[?2026l so
+//      supporting terminals present it atomically (herdr render_ansi.rs:22).
+//   4. A full frame (\x1b[H + the body verbatim) is emitted whenever the
+//      buffer is invalid — first paint, resize (need_clear), a mode switch
+//      that changes the row count, or an explicit invalidation (the
+//      notification card paints over the buffer without going through it).
+//
+// Divergences from herdr (documented):
+//   - No per-frame cursor hide/show or final cursor anchor: venule's surface
+//     protocol carries no per-pane cursor state (main.blood ui.host_cursor
+//     comment); the host cursor keeps its startup state and the 2026 brackets
+//     cover intermediate-CUP visibility on supporting terminals.
+//   - No OSC 8 reset per frame: venule frames carry no hyperlinks.
+//   - Wide characters are handled on a cell grid (herdr diffs ratatui cells
+//     directly); a codepoint whose cells changed is re-emitted, and width
+//     mismatches compare against a sentinel so stale cells cannot survive.
+//
+// Merge note: this block is self-contained at the tail of render.blood
+// (audit R1 owner); copy-mode edits above do not touch it.
+// ---------------------------------------------------------------------------
+
+pub struct Blitter {
+    pub valid: bool // the buffer holds the frame body last written to the host
+    pub text: str   // the previous frame body (rows joined with \r\n)
+    pub rows: u64
+    pub cols: u64
+}
+
+@derive(Copy)
+priv struct BlitSgr {
+    pub have: bool // a style has been emitted in the current frame
+    pub style: client.ansi.CellStyle
+}
+
+// The initial (invalid) blitter state — the first blit is a full redraw.
+pub fn blit_new() -> Blitter {
+    Blitter { valid: false, text: "", rows: 0, cols: 0 }
+}
+
+// Expand a parsed line into cell arrays: one entry per display cell (a wide
+// codepoint repeats across its cells) + the total cell count.
+priv fn expand_cells(vis: str, sty: Vec<client.ansi.CellStyle>) -> (Vec<u32>, Vec<client.ansi.CellStyle>, u64) {
+    let cps: Vec<u32> = Vec.new()
+    for c: u32 in vis.chars() { cps.push(c) }
+    let cell_ch: Vec<u32> = Vec.new()
+    let cell_st: Vec<client.ansi.CellStyle> = Vec.new()
+    let w_sum: u64 = 0
+    let k: u64 = 0
+    while k < cps.len() {
+        let w: u64 = std.text.char_width(std.text.Char(cps[k]))
+        let t: u64 = 0
+        while t < w {
+            cell_ch.push(cps[k])
+            let s = if k < sty.len() { sty[k] } else { client.ansi.default_style() }
+            cell_st.push(s)
+            t = t + 1
+        }
+        w_sum = w_sum + w
+        k = k + 1
+    }
+    (cell_ch, cell_st, w_sum)
+}
+
+// Parse "r;c" CUP parameters (the frames emit plain numbers).
+priv fn cup_row_col(params: str) -> (u64, u64) {
+    let r: u64 = 0
+    let c: u64 = 0
+    let n = params.len()
+    let i: u64 = 0
+    let start: u64 = 0
+    let slot: u64 = 0
+    while i <= n {
+        let at_end: bool = i == n
+        let b: u8 = if at_end { 59u8 } else { params.byte(i) }
+        if at_end || b == 59u8 {
+            let piece = if i > start { params[start..i].clone() } else { "" }
+            let v = std.num.parse_u64(piece) ?? 0
+            if slot == 0 { r = v } else if slot == 1 { c = v }
+            slot = slot + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    (r, c)
+}
+
+// The screen origin of a frame segment. A segment with a leading CUP is
+// positioned (compose_popup's panel lines): the CUP is stripped and the
+// origin becomes its (row, col). A bare \x1b[H homes. Otherwise the segment
+// is written sequentially from home: origin (idx, 0).
+priv fn seg_origin(seg: str, idx: u64) -> (str, u64, u64) {
+    let n = seg.len()
+    if n >= 2 && seg.byte(0) == 27 && seg.byte(1) == 91 {
+        let j: u64 = 2
+        let final_at: u64 = 0
+        while j < n {
+            let b = seg.byte(j)
+            j = j + 1
+            if b >= 64 && b <= 126 { final_at = j - 1; break }
+        }
+        if final_at > 0 && seg.byte(final_at) == 72 {
+            let params = if final_at > 2 { seg[2..final_at].clone() } else { "" }
+            let rest = if final_at + 1 < n { seg[final_at + 1..n].clone() } else { "" }
+            if params == "" || params == "1;1" || params == ";1" {
+                return (rest, 0, 0)
+            }
+            let (pr, pc) = cup_row_col(params)
+            return (rest, if pr >= 1 { pr - 1 } else { 0 }, if pc >= 1 { pc - 1 } else { 0 })
+        }
+    }
+    (seg.clone(), idx, 0)
+}
+
+// Diff one segment's cells and append the changed-run writes to out.
+// prev_line/new_line are the CUP-stripped segment bodies; (oro, oco) is the
+// segment's screen origin. st tracks the SGR state emitted in this frame
+// (herdr's last_sgr/last_style — render_ansi.rs:1007-1009). Returns whether
+// anything was appended.
+priv fn diff_segment(mut out: str, prev_line: str, new_line: str, oro: u64, oco: u64, mut st: BlitSgr) -> bool {
+    let (pv, ps) = client.ansi.parse_line(prev_line)
+    let (nv, ns) = client.ansi.parse_line(new_line)
+    let (p_ch, p_st, p_cells) = expand_cells(pv, ps)
+    let (n_ch, n_st, n_cells) = expand_cells(nv, ns)
+    let cps: Vec<u32> = Vec.new()
+    for c: u32 in nv.chars() { cps.push(c) }
+    // Per-codepoint cell offsets of the new line (CUP positioning).
+    let n_off: Vec<u64> = Vec.new()
+    let acc: u64 = 0
+    let ko: u64 = 0
+    while ko < cps.len() {
+        n_off.push(acc)
+        acc = acc + std.text.char_width(std.text.Char(cps[ko]))
+        ko = ko + 1
+    }
+    // Cell-level comparison over the wider of the two lines; a cell beyond
+    // the shorter line compares against a sentinel so stale cells cannot
+    // survive a diff.
+    let max_cells = if p_cells > n_cells { p_cells } else { n_cells }
+    let SENT: u32 = 4294967295
+    let dirty: Vec<bool> = Vec.filled(max_cells, false)
+    let j: u64 = 0
+    while j < max_cells {
+        let pc: u32 = if j < p_cells { p_ch[j] } else { SENT }
+        let nc: u32 = if j < n_cells { n_ch[j] } else { SENT }
+        let p_sx = if j < p_cells { p_st[j] } else { client.ansi.default_style() }
+        let n_sx = if j < n_cells { n_st[j] } else { client.ansi.default_style() }
+        if pc != nc || !client.ansi.same_style(p_sx, n_sx) { dirty[j] = true }
+        j = j + 1
+    }
+    // A codepoint is dirty when any of its cells is dirty.
+    let dp: Vec<bool> = Vec.filled(cps.len(), false)
+    let k: u64 = 0
+    while k < cps.len() {
+        let w: u64 = std.text.char_width(std.text.Char(cps[k]))
+        let d: bool = false
+        let t: u64 = 0
+        while t < w {
+            let ci: u64 = n_off[k] + t
+            if ci < max_cells && dirty[ci] { d = true }
+            t = t + 1
+        }
+        dp[k] = d
+        k = k + 1
+    }
+    // Emit runs of consecutive dirty codepoints: CUP + SGR (when the style
+    // changed) + text. The cursor advances inline after a written run
+    // (herdr's next_inline_col — render_ansi.rs:1032-1046).
+    let wrote: bool = false
+    let have_inline: bool = false
+    let inline_pos: u64 = 0
+    let n_cp: u64 = cps.len()
+    let k2: u64 = 0
+    while k2 < n_cp {
+        if !dp[k2] { k2 = k2 + 1; continue }
+        let j2: u64 = k2 + 1
+        while j2 < n_cp && dp[j2] { j2 = j2 + 1 }
+        let cup_col: u64 = oco + n_off[k2]
+        if !(have_inline && inline_pos == cup_col) {
+            out.push("\x1b[${oro + 1};${cup_col + 1}H")
+        }
+        let sty = if k2 < ns.len() { ns[k2] } else { client.ansi.default_style() }
+        if !st.have || !client.ansi.same_style(st.style, sty) {
+            out.push(client.ansi.sgr_for(sty))
+            st.have = true
+            st.style = sty
+        }
+        let t: u64 = k2
+        while t < j2 { std.text.push_scalar(mut out, cps[t]); t = t + 1 }
+        wrote = true
+        let lw: u64 = std.text.char_width(std.text.Char(cps[j2 - 1]))
+        inline_pos = n_off[j2 - 1] + lw
+        have_inline = true
+        k2 = j2
+    }
+    // A narrower new line: cover the cells the previous line left behind.
+    if n_cells < p_cells {
+        out.push("\x1b[${oro + 1};${oco + n_cells + 1}H")
+        out.push(std.text.repeat(" ", p_cells - n_cells))
+        wrote = true
+    }
+    // A difference invisible in the cell grid (e.g. a zero-width combining
+    // mark): re-emit the segment verbatim at its origin.
+    if !wrote && new_line != prev_line {
+        out.push("\x1b[${oro + 1};${oco + 1}H")
+        out.push(new_line)
+        st.have = false
+        wrote = true
+    }
+    wrote
+}
+
+// Paint one frame through the cell diff. `frame` is the frame body (the rows
+// the old redraw loop wrote after \x1b[H; a leading \x1b[H — as compose_popup
+// embeds one — is stripped). Returns the bytes to write: "" when the frame
+// is visually identical to the buffer (no output at all), a full
+// "\x1b[?2026h\x1b[H<body>\x1b[?2026l" when the buffer is invalid, and
+// otherwise "\x1b[?2026h\x1b[H" + only the changed-cell writes.
+pub fn blit(mut b: Blitter, frame: str, rows: u64, cols: u64) -> str {
+    let flen = frame.len()
+    let body = if flen >= 3 && frame.byte(0) == 27 && frame.byte(1) == 91 && frame.byte(2) == 72 { frame[3..flen].clone() } else { frame.clone() }
+    // Full redraw: first paint, geometry change, or an empty frame.
+    if !b.valid || b.rows != rows || b.cols != cols || body.len() == 0 {
+        b.text = body.clone()
+        b.rows = rows
+        b.cols = cols
+        b.valid = true
+        return "\x1b[?2026h\x1b[H${body}\x1b[?2026l"
+    }
+    let nl: Vec<str> = body.lines()
+    let pl: Vec<str> = b.text.lines()
+    if nl.len() != pl.len() {
+        // Structural change (a view switch with a different row count).
+        b.text = body.clone()
+        b.rows = rows
+        b.cols = cols
+        b.valid = true
+        return "\x1b[?2026h\x1b[H${body}\x1b[?2026l"
+    }
+    let out = "\x1b[?2026h\x1b[H"
+    let st = BlitSgr { have: false, style: client.ansi.default_style() }
+    let wrote_any: bool = false
+    let i: u64 = 0
+    while i < nl.len() {
+        if nl[i] != pl[i] {
+            let (pseg, porow, pocol) = seg_origin(pl[i], i)
+            let (nseg, nrow, nocol) = seg_origin(nl[i], i)
+            if nrow != porow || nocol != pocol {
+                // The segment moved: re-emit it verbatim at its new origin.
+                out.push("\x1b[${nrow + 1};${nocol + 1}H")
+                out.push(nseg)
+                wrote_any = true
+                st.have = false
+            } else {
+                let w = diff_segment(mut out, pseg, nseg, nrow, nocol, mut st)
+                if w { wrote_any = true }
+            }
+        }
+        i = i + 1
+    }
+    if !wrote_any {
+        // Visually identical — no output at all.
+        return ""
+    }
+    out.push("\x1b[0m")
+    out.push("\x1b[?2026l")
+    b.text = body.clone()
+    b.rows = rows
+    b.cols = cols
+    b.valid = true
+    out
+}
+
+test "blitter: an identical frame produces no output" {
+    let b = client.render.blit_new()
+    let f = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let o1 = client.render.blit(mut b, f, 6, 60)
+    assert o1.len() > 0
+    assert o1.contains("\x1b[H")
+    assert o1.contains(f)
+    let o2 = client.render.blit(mut b, f, 6, 60)
+    assert o2 == ""
+    let o3 = client.render.blit(mut b, f, 6, 60)
+    assert o3 == ""
+    // The buffer stays valid: a later change still diffs (minimally).
+    let f2 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbetX", note: "", palette: client.theme.catppuccin() })
+    let o4 = client.render.blit(mut b, f2, 6, 60)
+    assert o4.len() > 0
+    assert o4.len() < 120
+}
+
+test "blitter: a single-cell change emits only that cell" {
+    let b = client.render.blit_new()
+    let f1 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let f2 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbetX", note: "", palette: client.theme.catppuccin() })
+    let o1 = client.render.blit(mut b, f1, 6, 60)
+    let o2 = client.render.blit(mut b, f2, 6, 60)
+    assert o1.len() > 0
+    // The changed cell is row 2 (1-based 3), column 5 (1-based 6).
+    assert o2.contains("\x1b[3;6H")
+    assert o2.contains("X")
+    // Unchanged rows are not re-emitted.
+    assert !o2.contains("┌")
+    assert !o2.contains("└")
+    assert !o2.contains("alpha")
+    // Minimal: far smaller than the full frame.
+    assert o2.len() < f2.len()
+}
+
+test "blitter: a resize forces a full redraw" {
+    let b = client.render.blit_new()
+    let f1 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let o1 = client.render.blit(mut b, f1, 6, 60)
+    assert o1.len() > 0
+    let f2 = frame(8, 80, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let o2 = client.render.blit(mut b, f2, 8, 80)
+    assert o2.len() > 0
+    assert o2.contains(f2)
+    assert o2.contains("┌")
+    assert o2.contains("└")
+}
+
+test "blitter: invalidation and row-count change force a full redraw" {
+    let b = client.render.blit_new()
+    let f1 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let o1 = client.render.blit(mut b, f1, 6, 60)
+    assert o1.len() > 0
+    b.valid = false
+    let o2 = client.render.blit(mut b, f1, 6, 60)
+    assert o2.len() > 0
+    assert o2.contains(f1)
+    // A view switch whose frame has a different row count.
+    b.valid = true
+    let f3 = frame(4, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let o3 = client.render.blit(mut b, f3, 6, 60)
+    assert o3.len() > 0
+    assert o3.contains(f3)
+}
+
+test "blitter: CUP-positioned segments diff at their positioned origin" {
+    let b = client.render.blit_new()
+    let fa = "a\r\nb\r\n\x1b[3;2Hxy"
+    let fb = "a\r\nb\r\n\x1b[3;2HxZ"
+    let o1 = client.render.blit(mut b, fa, 3, 10)
+    assert o1.len() > 0
+    let o2 = client.render.blit(mut b, fb, 3, 10)
+    // Origin (2,1) + cell offset 1 -> CUP row 3 col 3; only "Z" is written.
+    assert o2.contains("\x1b[3;3H")
+    assert o2.contains("Z")
+    assert !o2.contains("x")
+    assert !o2.contains("a")
+}
+
+// ---------------------------------------------------------------------------
+// Grid-equivalence proof harness (audit R1): a minimal xterm-model replay
+// (mirrors harness.vt.replay — bare-home snapshot, positioned CUP, 2J clear,
+// CR/LF, deferred wrap, width-aware advance; every other escape ignored) so
+// the blit stream and the old full-frame stream can be compared cell for
+// cell without the PTY harness.
+// ---------------------------------------------------------------------------
+
+priv fn grid_clone(grid: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+    let cp: Vec<Vec<u32>> = Vec.new()
+    for row in grid.view_of() {
+        let nr: Vec<u32> = Vec.new()
+        for ch in row.view_of() { nr.push(ch) }
+        cp.push(nr)
+    }
+    cp
+}
+
+priv fn grids_equal(a: Vec<Vec<u32>>, b: Vec<Vec<u32>>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i].len() != b[i].len() { return false }
+        let j: u64 = 0
+        while j < a[i].len() {
+            if a[i][j] != b[i][j] { return false }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn mini_replay(stream: str, rows: u64, cols: u64) -> (Vec<Vec<u32>>, Vec<Vec<Vec<u32>>>) {
+    let grid: Vec<Vec<u32>> = Vec.new()
+    let r: u64 = 0
+    while r < rows {
+        let row: Vec<u32> = Vec.filled(cols, 32u32)
+        grid.push(row)
+        r = r + 1u64
+    }
+    let snapshots: Vec<Vec<Vec<u32>>> = Vec.new()
+    let x: u64 = 0
+    let y: u64 = 0
+    let pending: bool = false
+    let n: u64 = stream.len()
+    let i: u64 = 0
+    while i < n {
+        let d = std.text.decode_char(stream, i)
+        let ch: u32 = d.c
+        if ch == 27u32 {
+            if i + 1 < n && stream.byte(i + 1) == 91u8 {
+                // CSI: scan the parameter bytes to the final byte (0x40-0x7E).
+                let j: u64 = i + 2
+                let final_at: u64 = 0
+                while j < n {
+                    let b = stream.byte(j)
+                    j = j + 1
+                    if b >= 64 && b <= 126 { final_at = j - 1; break }
+                }
+                let fin: u8 = if final_at > 0 { stream.byte(final_at) } else { 0u8 }
+                let p_start: u64 = i + 2
+                let params = if final_at > p_start { stream[p_start..final_at].clone() } else { "" }
+                i = if final_at > 0 { final_at + 1 } else { n }
+                if fin == 72u8 || fin == 102u8 {
+                    // H/f: bare home snapshots and parks at (0,0); a
+                    // positioned CUP moves without snapshotting.
+                    if params == "" || params == "1;1" || params == ";1" {
+                        snapshots.push(grid_clone(grid))
+                        x = 0
+                        y = 0
+                    } else {
+                        let (pr, pc) = cup_row_col(params)
+                        y = if pr >= 1 { pr - 1 } else { 0 }
+                        x = if pc >= 1 { pc - 1 } else { 0 }
+                        if y >= rows { y = rows - 1 }
+                        if x >= cols { x = cols - 1 }
+                    }
+                    pending = false
+                } else if fin == 74u8 {
+                    let r2: u64 = 0
+                    while r2 < rows {
+                        grid[r2] = Vec.filled(cols, 32u32)
+                        r2 = r2 + 1
+                    }
+                }
+                // SGR, 2026, mouse modes, ... — ignored (grid-neutral).
+            } else if i + 1 < n && stream.byte(i + 1) == 93u8 {
+                // OSC: skip to BEL or ESC \.
+                let j: u64 = i + 2
+                while j < n {
+                    let b = stream.byte(j)
+                    if b == 7u8 { j = j + 1; break }
+                    if b == 27u8 { j = j + 2; break }
+                    j = j + 1
+                }
+                i = j
+            } else {
+                i = i + 2
+            }
+            continue
+        }
+        i = i + d.len
+        if ch == 13u32 {
+            x = 0
+            pending = false
+            continue
+        }
+        if ch == 10u32 {
+            y = y + 1u64
+            if y >= rows { y = rows - 1u64 }
+            pending = false
+            continue
+        }
+        // Printable codepoint (deferred-wrap model, width-aware).
+        if pending {
+            y = y + 1u64
+            if y >= rows { y = rows - 1u64 }
+            x = 0
+            pending = false
+        }
+        if x < cols { grid[y][x] = ch }
+        let w: u64 = std.text.char_width(std.text.Char(ch))
+        if w >= 1 {
+            if x + w >= cols { pending = true; x = cols - 1 } else { x = x + w }
+        }
+    }
+    snapshots.push(grid_clone(grid))
+    (grid, snapshots)
+}
+
+test "blitter: diff frames render identically to full-frame frames" {
+    let f1 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbeta", note: "", palette: client.theme.catppuccin() })
+    let f2 = frame(6, 60, 1, 4, FrameInput { pane_id: "w1:p2", title: "demo", screen: "alpha\nbetX", note: "", palette: client.theme.catppuccin() })
+    let f3 = frame(6, 60, 2, 4, FrameInput { pane_id: "w1:p2", title: "demo2", screen: "gamma\nbetX", note: "hi", palette: client.theme.catppuccin() })
+    let f4 = frame(8, 60, 2, 4, FrameInput { pane_id: "w1:p2", title: "demo2", screen: "gamma\nbetX", note: "hi", palette: client.theme.catppuccin() })
+    // Stream A: the blit path — full, diff, identical (no output), resize.
+    let b = client.render.blit_new()
+    let sa = client.render.blit(mut b, f1, 6, 60)
+    sa.push(client.render.blit(mut b, f2, 6, 60))
+    sa.push(client.render.blit(mut b, f3, 6, 60))
+    sa.push(client.render.blit(mut b, f3, 6, 60))
+    sa.push(client.render.blit(mut b, f4, 8, 60))
+    // Stream B: the old full-frame path — home + full body per frame.
+    let sb = "\x1b[H${f1}\x1b[H${f2}\x1b[H${f3}\x1b[H${f3}\x1b[H${f4}"
+    let (ga, snap_a) = mini_replay(sa, 8, 60)
+    let (gb, snap_b) = mini_replay(sb, 8, 60)
+    // The final grids must be identical.
+    assert grids_equal(ga, gb)
+    // The blit stream homes once per PAINTED frame; the identical f3 emits
+    // no home (the grid is unchanged), so its home-snapshot set is the full
+    // stream's with the duplicate frame removed. Each stream also carries
+    // the EOF snapshot (mini_replay mirrors harness.vt): snap_a[4] and
+    // snap_b[5] are both the final f4 grid.
+    assert snap_a.len() == 5
+    assert snap_b.len() == 6
+    assert grids_equal(snap_a[0], snap_b[0])
+    assert grids_equal(snap_a[1], snap_b[1])
+    assert grids_equal(snap_a[2], snap_b[2])
+    assert grids_equal(snap_a[3], snap_b[3])
+    assert grids_equal(snap_a[4], snap_b[5])
+}

@@ -570,8 +570,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher = msf
             mobile_switcher_scroll = msc
         }
+        // Audit R1: the cell-diff blitter state (herdr BlitEncoder parity —
+        // render.blood); the first blit is a full redraw (invalid buffer).
+        let blitter = client.render.blit_new()
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+        let ib = client.render.blit(mut blitter, render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0), rows, cols)
+        if ib.len() > 0 {
+            let _: i64 = client.host.write(ib)
+        }
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -648,6 +654,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 term_last_seq = ep_session.term_seq
                 let fv = client.attachmode.frame_view(ep_session.term_bytes.clone(), ep_session.term_full)
                 let _: i64 = client.host.write(fv)
+                blitter.valid = false // the passthrough frame wiped the grid the buffer describes
             }
             // P10/UG14: the IME input-source reconcile (herdr
             // input_source.rs) — the desired vs active state + the pending
@@ -3378,6 +3385,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             if need_clear {
                 client.host.write("\x1b[2J")
                 need_clear = false
+                blitter.valid = false // \x1b[2J wiped the grid; the buffer no longer matches
             }
             if should_draw {
             // P6g: while an omni popup is open its surface replaces the
@@ -3389,10 +3397,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // picker view (row 12); otherwise the status hint: rename
             // prompt (while typing) > prefix indicator > transient notes.
             if ep_session.popup.active {
-                let pout = ""
-                pout.push("\x1b[H")
-                pout.push(client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols))
-                let _: i64 = client.host.write(pout)
+                let pout = client.render.blit(mut blitter, client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols), rows, cols)
+                if pout.len() > 0 {
+                    let _: i64 = client.host.write(pout)
+                }
             } else if copy_active {
                 let cinput = client.render.CopyFrameInput {
                     pane_id: panes[sel].pane_id.clone(),
@@ -3417,10 +3425,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     styles: copy_styles.clone(),
                     note: note.clone()
                 }
-                let cout = ""
-                cout.push("\x1b[H")
-                cout.push(client.render.copy_frame(rows, cols, cinput))
-                let _: i64 = client.host.write(cout)
+                let cout = client.render.blit(mut blitter, client.render.copy_frame(rows, cols, cinput), rows, cols)
+                if cout.len() > 0 {
+                    let _: i64 = client.host.write(cout)
+                }
             } else if picker_active {
                 let matches = picker_matches(panes, picker_filter)
                 if picker_sel >= matches.len() {
@@ -3444,10 +3452,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if matches.len() == 0 {
                     items.push("(no matches)")
                 }
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.render.picker_frame(picker_filter, items, rows, cols, active_palette))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.render.picker_frame(picker_filter, items, rows, cols, active_palette), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if menu_active {
                 // P10/UG10: the global menu (herdr's GlobalMenu overlay —
                 // venule renders a centered box; DESIGN-p10 §3.3).
@@ -3456,40 +3464,40 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 for it in 0..menu_items.len() {
                     badges.push(client.whatsnew.menu_item_badge(ep_session.snapshot, menu_items[it].1))
                 }
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.whatsnew.global_menu_frame(menu_items, badges, menu_sel, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.whatsnew.global_menu_frame(menu_items, badges, menu_sel, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if whatsnew_active {
                 // P10/UG10: the release-notes (what's new) overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.whatsnew.release_notes_frame(ep_session.snapshot, whatsnew_scroll, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.whatsnew.release_notes_frame(ep_session.snapshot, whatsnew_scroll, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if announcement_active {
                 // P10/UG10: the product-announcement overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if wt_create_active {
                 // P10/UG11: the worktree create overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.worktreemgr.create_frame(wt_repo_name, wt_branch, wt_checkout_path, wt_error, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.worktreemgr.create_frame(wt_repo_name, wt_branch, wt_checkout_path, wt_error, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if wt_open_active {
                 // P10/UG11: the worktree open overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.worktreemgr.open_frame(wt_open_entries, wt_open_sel, wt_error, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.worktreemgr.open_frame(wt_open_entries, wt_open_sel, wt_error, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if wt_remove_active {
                 // P10/UG11: the worktree remove confirm.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if confirm_active {
                 // herdr composition.rs:561-582 layers a cleared, bordered popup over the desktop.
                 let msg = "close ${confirm_kind} ${confirm_id}"
@@ -3499,8 +3507,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 let panel_cols = if cols > 58 { 58u64 } else { cols }
                 let panel = client.overlays.confirm_frame(3, panel_cols, msg, "y close · n/esc cancel", active_palette)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols)
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if navigate_active {
                 // Render a navigation column beside the live tiled desktop.
                 let wsn = workspaces.len()
@@ -3516,9 +3526,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
                 let main_cols = if cols > nav_cols { cols - nav_cols } else { cols }
                 let desktop = client.desktop.desktop_frame(rows, main_cols, din)
-                let out = "\x1b[H"
-                out.push(client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if help_active {
                 // Searchable keybind popup over the desktop; herdr composition.rs:561-582.
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
@@ -3526,8 +3537,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let panel_rows = if rows > 4 { rows - 4 } else { rows }
                 let panel_cols = if cols > 8 { cols - 8 } else { cols }
                 let panel = client.overlays.help_frame(panel_rows, panel_cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if settings_active {
                 // P8 (UG5): settings popup layered over the visible desktop.
                 let cur_theme = client.config.theme_name(cfg)
@@ -3537,8 +3550,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let panel_rows = if rows > 4 { rows - 4 } else { rows }
                 let panel_cols = if cols > 8 { cols - 8 } else { cols }
                 let panel = client.overlays.settings_frame(panel_rows, panel_cols, sin)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else {
                 // P7: mode_label for the tiled mode bar (herdr's mode
                 // segments, render.rs:31-100). The hint carries the status
@@ -3582,7 +3597,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P10/UG16: the terminal mode renders the frame view; the
                 // client-shell view is suppressed.
                 if term_mode.len() == 0 {
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+                    let rb = render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+                    let rout = client.render.blit(mut blitter, rb, rows, cols)
+                    if rout.len() > 0 {
+                        let _: i64 = client.host.write(rout)
+                    }
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3601,6 +3620,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         ci = ci + 1
                     }
                     let _: i64 = client.host.write(cout)
+                    blitter.valid = false // the card painted over cells the buffer describes
                 }
             }
                 dirty = false
@@ -3721,23 +3741,19 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
 }
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
-    let out = ""
-    // P10/UG15: the mobile switcher overlay replaces the whole frame
-    // (cursor home first — the capture/VT contract snapshots on home).
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) -> str needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+    // Audit R1: render_once returns the frame body; the caller blits it
+    // through the cell diff (herdr BlitEncoder parity — render.blood). The
+    // mobile switcher overlay replaces the whole frame; the \x1b[H preamble
+    // is the blitter's, not the frame's.
     if mobile_switcher.len() > 0 {
-        out.push("\x1b[H")
-        out.push(mobile_switcher)
-        let _: i64 = client.host.write(out)
-        return
+        return mobile_switcher.clone()
     }
-    out.push("\x1b[H")
     if panes.len() == 0 {
         let message = if remote_mode { "remote endpoint unavailable — local inventory hidden" } else { "no panes — q to quit" }
-        out.push(client.render.cell(message, cols, " "))
-        let _: i64 = client.host.write(out)
-        return
+        return client.render.cell(message, cols, " ")
     }
+    let out = ""
     let pane = panes[sel]
     if sidebar_mode && !ep_tiled {
         let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
@@ -3781,7 +3797,7 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)
         out.push(frame)
     }
-    let _: i64 = client.host.write(out)
+    out
 }
 
 // ---------------------------------------------------------------------------

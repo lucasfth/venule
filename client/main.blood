@@ -3644,7 +3644,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                             ep_session.snapshot.agents.clone(),
                                             client.config.ui_status_indicators(cfg)
                                         )
-                                        mobile_switcher_sel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                        // O4: the selection starts at the
+                                        // FOCUSED workspace — herdr's picker
+                                        // previews from the focused target
+                                        // (actions.rs:157).
+                                        let msel = client.mobilelayout.next_selectable(sitems, 0, 1)
+                                        for i in 0..sitems.len() {
+                                            if sitems[i].kind == "workspace" && sitems[i].target == mfw { msel = i }
+                                        }
+                                        mobile_switcher_sel = msel
                                         note = "switcher — j/k select · enter activate · esc close"
                                     } else {
                                         navigate_active = true

@@ -1,0 +1,30 @@
+ switch                                           │ close   
+────────────────────────────────────────────────────────────
+ workspaces─────────────────────────────────────────────────
+   · [1] ecoray — tab EcoRay                                
+ > ○ [2] personal · focused — tab config › zsh · 2/2        
+ agents─────────────────────────────────────────────────────
+   huginn — ⏳ 4 subagents (task) · mobile residuals R2 R3   
+ actions────────────────────────────────────────────────────
+   new workspace                                            
+   new tab                                                  
+   menu                                                     
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+ up/down · enter · esc                                      

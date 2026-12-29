@@ -1,0 +1,6 @@
+frame-01-59x16.txt size=59x16
+frame-02-60x30.txt size=60x30
+frame-03-60x30.txt size=60x30
+frame-04-60x30.txt size=60x30
+frame-05-60x30.txt size=60x30
+frame-06-58x30.txt size=58x30

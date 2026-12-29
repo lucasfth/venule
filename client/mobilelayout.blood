@@ -238,14 +238,6 @@ pub fn header_lines(icon: str, label: str, tab_status: str, summary: str, badge:
     out
 }
 
-// The one-row mobile header (the rows-1 degenerate case + the existing
-// call contract): header_lines at height 1, no summary, no badge.
-pub fn header_line(icon: str, label: str, tab_status: str, cols: u64) -> str {
-    let lines = header_lines(icon, label, tab_status, "", "", cols, 1)
-    if lines.len() == 0 { return "" }
-    lines[0].clone()
-}
-
 // R2: the switch-button hit area (herdr mobile.rs:60-69 hits.mobile_switch
 // + super::contains — the last min(BUTTON_WIDTH, cols) columns of the
 // header, full header height). main.blood routes a tap to the shared
@@ -427,8 +419,9 @@ test "compact_tab_status matches herdr's shapes" {
     assert compact_tab_status(three, 9) == "tab zsh · 1/3"
 }
 
-test "header_line places the status left and the 10-column button right" {
-    let line = header_line("●", "personal", "tab zsh", 50)
+test "header_lines height 1 places the status left and the 10-column button right" {
+    let hl1 = header_lines("●", "personal", "tab zsh", "", "", 50, 1)
+    let line = hl1[0].clone()
     assert client.render.vis_width(line) == 50
     assert line.starts_with(" ● personal")
     assert line.contains("tab zsh")
@@ -437,7 +430,7 @@ test "header_line places the status left and the 10-column button right" {
     assert line.contains("switch")
     assert line.ends_with("switch  ")
     // A long label truncates before the button.
-    let long = header_line("○", "a very long workspace label indeed", "tab x", 30)
+    let long = header_lines("○", "a very long workspace label indeed", "tab x", "", "", 30, 1)[0].clone()
     assert client.render.vis_width(long) == 30
     assert long.contains("switch")
 }
@@ -598,9 +591,6 @@ test "header_lines one row, badge and narrow terminals" {
     assert lines.len() == 1
     assert lines[0].ends_with("×")
     assert lines[0].contains("switch")
-    // header_line delegates to the same geometry (no badge).
-    let plain = header_lines("●", "personal", "tab zsh", "", "", 50, 1)
-    assert header_line("●", "personal", "tab zsh", 50) == plain[0]
     // cols == BUTTON_WIDTH: no status area — the button fills the row.
     let narrow = header_lines("●", "w", "tab zsh", " no agents", "", 10, 30)
     assert narrow.len() == 2

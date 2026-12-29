@@ -1,0 +1,9 @@
+restore-frame-01-106x30.txt size=106x30
+restore-frame-02-114x30.txt size=114x30
+restore-frame-03-114x30.txt size=114x30
+restore-frame-04-114x30.txt size=114x30
+restore-frame-05-120x30.txt size=120x30
+restore-frame-06-120x30.txt size=120x30
+restore-frame-07-120x30.txt size=120x30
+restore-frame-08-120x30.txt size=120x30
+restore-frame-09-120x30.txt size=120x30

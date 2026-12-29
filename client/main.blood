@@ -698,7 +698,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let last_drawn_note = ""
         // P6a: loop-iteration counter — the note TTL decrements every 3rd
         // tick to preserve the wall-clock durations of the 100ms era.
+        // P-LAT: hot-window iterations (4ms polls) do not count as ticks —
+        // the TTL cadence is wall-clock, not iteration-count.
         let tick: u64 = 0
+        // P-LAT (input->response latency): the input hot-window deadline
+        // (monotonic ns). Any input drops the key poll to 4ms for
+        // HOT_WINDOW_NS (200ms) so the server's echo push is caught within
+        // ~1 iteration instead of waiting for the next 33ms tick; the poll
+        // site below owns the window. The idle 33ms tick (and venule's
+        // CPU/memory profile) is unchanged — no input, no window.
+        let input_hot_until_ns: u64 = 0
         // P-AUDIT R2: the kitty graphics emission state (client.graphics —
         // herdr's per-connection HostGraphicsCache equivalent). gfx_boot
         // tracks the server connection (a boot_id change = a new server
@@ -961,10 +970,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if last_focused_tab.len() > 0 { reveal_focused_tab = true }
                 last_focused_tab = ft
             }
-            // Non-blocking key poll; the 33ms timeout doubles as the tick
-            // (P6a: ~30Hz redraw so forwarded echoes are instant).
-            let n = client.host.HostTerm.term_poll_key(mut key_buf, 33)
+            // P-LAT (input->response latency): the 33ms poll doubles as
+            // the tick (P6a ~30Hz), and the drain above runs ONCE per
+            // iteration BEFORE this poll — a server push arriving during
+            // the poll is only noticed at the NEXT iteration's drain, a
+            // full tick before its redraw (the 69ms input->response
+            // median: key -> send_text ~1ms -> echo push ~5ms -> missed
+            // drain -> 33ms poll -> next drain -> +33ms -> redraw). After
+            // any input, drop the poll to 4ms for 200ms so the echo is
+            // caught within ~1 iteration; the window then relaxes back to
+            // the 33ms idle tick. `hot` also gates the tick counter (the
+            // note-TTL site below) so note durations and the 3-tick copy
+            // re-read keep their wall-clock cadence during the window.
+            let hot = mouse_clock.elapsed_ns() < input_hot_until_ns
+            let poll_ms: i32 = if hot { 4 } else { 33 }
+            let n = client.host.HostTerm.term_poll_key(mut key_buf, poll_ms)
             if n > 0 {
+                // P-LAT: open/refresh the hot window on every input.
+                input_hot_until_ns = mouse_clock.elapsed_ns() + 200000000
                 // P9: any input dirties the frame (redraw gating).
                 dirty = true
                 // P6h: split the chunk into mouse events + the key stream
@@ -4439,7 +4462,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // Transient note TTL — P6a: ticks are 33ms loop iterations, so
             // the decrement runs every 3rd iteration; the wall-clock
             // durations the 100ms-era values were sized for are preserved.
-            tick = tick + 1
+            // P-LAT: hot-window iterations do not count as ticks (the
+            // counter gates on `hot` from the poll site above).
+            if !hot { tick = tick + 1 }
             if note_ticks > 0 && tick % 3 == 0 {
                 note_ticks = note_ticks - 1
                 if note_ticks == 0 { note = ""; dirty = true }
@@ -4541,6 +4566,19 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         }
                     }
                 }
+            }
+            // P-LAT: a second drain after the poll (hot window only) — a
+            // push that arrived DURING the poll (the echo of a key
+            // forwarded this or the previous iteration) is caught and
+            // drawn THIS iteration instead of waiting for the next
+            // iteration's top-of-loop drain. Idle iterations keep the
+            // single drain (the idle CPU profile is untouched); the
+            // host-effect queue (title/bell/graphics/notifications) set
+            // by this drain is applied on the next iteration (~4ms away
+            // while hot).
+            if hot {
+                let _: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut ep_session)?; Option.None } } catch { e => Option.Some(e) }
+                if ep_session.rx_screen_last > 0 { dirty = true }
             }
             // P9: redraw gating (herdr's event-driven repaint — DESIGN-p9).
             // The frame repaints when anything changed: input (dirty),

@@ -1430,6 +1430,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 while pfi < pastes.len() {
                     let ptext = pastes[pfi]
                     pfi = pfi + 1
+                    // R7 (audit R1): herdr's empty-bracketed-paste image
+                    // trigger (clipboard_images.rs:63-66) — the terminal
+                    // signalled an image paste; read the clipboard instead
+                    // of forwarding the empty text. Without the bridge the
+                    // empty paste forwards exactly as before (a no-op).
+                    if ptext.len() == 0 {
+                        let overlay_up_p = confirm_active || help_active || settings_active || navigate_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active || menu_active || mobile_switcher_active
+                        let bn_p = clipboard_image_bridge(ep_fd, panes, sel, total, ep_session.popup.active, ep_session.popup.terminal_id, overlay_up_p, copy_active && search_active, args.remote.len() == 0, ep_tiled)
+                        if !bn_p.is_empty() {
+                            note = bn_p
+                            note_ticks = 30
+                            continue
+                        }
+                    }
                     if ep_session.popup.active {
                         let _: bool = client.endpoint.popup_send_text(ep_fd, ep_session.popup.terminal_id, ptext) ?? false
                     } else if total > 0 {
@@ -3619,6 +3633,31 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note_ticks = 0
                                     need_clear = true
                                 }
+                                .RemoteImagePaste => {
+                                    // R7 (audit R1): herdr's clipboard-image
+                                    // bridge (client/mod.rs:844-867 +
+                                    // clipboard_images.rs). The bridge fires
+                                    // only when the active endpoint accepts
+                                    // local images (remote client process OR
+                                    // non-local endpoint + active surface);
+                                    // for a local setup herdr's should_bridge
+                                    // returns false and the key falls through
+                                    // to the pane exactly the same way.
+                                    let overlay_up = confirm_active || help_active || settings_active || navigate_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active || menu_active || mobile_switcher_active
+                                    let bn = clipboard_image_bridge(ep_fd, panes, sel, total, ep_session.popup.active, ep_session.popup.terminal_id, overlay_up, copy_active && search_active, args.remote.len() == 0, ep_tiled)
+                                    if !bn.is_empty() {
+                                        note = bn
+                                        note_ticks = 30
+                                    } else {
+                                        // No bridge (local endpoint / no
+                                        // target) or no image in the
+                                        // clipboard: herdr processes the
+                                        // trigger as a normal key — pass it
+                                        // through to the pane.
+                                        let e = forward_label(panes, sel, label)
+                                        if !e.is_empty() { note = e; note_ticks = 20 }
+                                    }
+                                }
                                 .Recognized { field } => {
                                     note = "no venule action: ${field}"
                                     note_ticks = 20
@@ -3779,16 +3818,52 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 blitter.valid = false // \x1b[2J wiped the grid; the buffer no longer matches
             }
             if should_draw {
-            // P6g: while an omni popup is open its surface replaces the
-            // grid/sidebar (DESIGN-p6g §3.4 — herdr FLOATS the popup over
-            // the grid; venule renders it full-view, documented divergence).
-            // P6b copy-mode view replaces the grid/sidebar while active (like
-            // the picker); P8 overlays (confirm dialog / Navigate mode / help
-            // / settings) likewise replace it while active. Otherwise the
+            // R6 (audit R7): the server popup FLOATS over the desktop like
+            // herdr (composition.rs:561-593); the P6g full-view contract is
+            // superseded. P6b copy-mode view replaces the grid/sidebar while
+            // active (like the picker); P8 overlays (confirm dialog /
+            // Navigate mode / help / settings) likewise. Otherwise the
             // picker view (row 12); otherwise the status hint: rename
             // prompt (while typing) > prefix indicator > transient notes.
             if ep_session.popup.active {
-                let pout = client.render.blit(mut blitter, client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols), rows, cols)
+                // R6 (audit R7): herdr FLOATS the server popup over the
+                // desktop (composition.rs:561-593 + popup_size.rs:49-86):
+                // resolve the outer rect against the pane-surface area,
+                // clear it, draw the accent-bordered panel on panel_bg,
+                // blit the popup frame inside. Venule's P6g rendered it
+                // full-view; this composes it like the O3 utility popups.
+                let pid_sel = ""
+                if panes.len() > 0 {
+                    let si = if sel < panes.len() { sel } else { 0 }
+                    pid_sel = panes[si].pane_id.clone()
+                }
+                let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pid_sel, palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
+                let desktop = client.desktop.desktop_frame(rows, cols, din)
+                // The pane-surface area (herdr layout.pane_surface —
+                // config.rs:393-437: below the tab bar, right of the
+                // sidebar; the mode bar rides inside it).
+                let psw = client.config.ui_sidebar_column(cfg, cols, sidebar_mode)
+                let ax: u64 = if cols > psw { psw } else { cols }
+                let aw: u64 = if cols > psw { cols - psw } else { cols }
+                let ay: u64 = 1
+                let ah: u64 = if rows >= 2 { rows - 1 } else { rows }
+                let hw = client.overlays.resolve_popup_size_hint(ep_session.popup.hint_width, ep_session.popup.hint_width_kind, aw)
+                let hh = client.overlays.resolve_popup_size_hint(ep_session.popup.hint_height, ep_session.popup.hint_height_kind, ah)
+                let geo = client.overlays.resolve_popup_geometry(hw, hh, ax, ay, aw, ah)
+                let composed = if geo.ok {
+                    let panel = client.overlays.popup_panel(ep_session.popup.title.clone(), ep_session.popup.cells.clone(), ep_session.popup.width, ep_session.popup.height, geo, active_palette.clone())
+                    client.overlays.compose_popup_in(rows, cols, desktop, panel, geo.h, geo.w, ax, ay, aw, ah)
+                } else {
+                    // Degenerate area: herdr skips the popup (geometry None).
+                    let dout = "\x1b[H"
+                    dout.push(desktop)
+                    dout
+                }
+                // P9 cell-diff: the composed frame rides main's blitter
+                // gating (the R6 branch predates the cell-diff redraw);
+                // an unchanged desktop under the popup produces no repaint.
+                let pout = client.render.blit(mut blitter, composed, rows, cols)
                 if pout.len() > 0 {
                     let _: i64 = client.host.write(pout)
                 }
@@ -3900,9 +3975,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
-                let panel_cols = if cols > 58 { 58u64 } else { cols }
-                let panel = client.overlays.confirm_frame(3, panel_cols, msg, "y close · n/esc cancel", active_palette)
-                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols), rows, cols)
+                // R6: herdr's confirm popup is 64x6 clamped (overlays.rs:
+                // 1261 popup(area, 64, 6) + popup_with_width_cap 268-279).
+                let (panel_rows, panel_cols) = client.overlays.popup_panel_size(64, 6, rows, cols, 4)
+                let panel = client.overlays.confirm_frame(panel_rows, panel_cols, msg, "y close · n/esc cancel", active_palette)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
                 if out.len() > 0 {
                     let _: i64 = client.host.write(out)
                 }
@@ -3932,8 +4009,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
-                let panel_rows = if rows > 4 { rows - 4 } else { rows }
-                let panel_cols = if cols > 8 { cols - 8 } else { cols }
+                // R6: herdr's help overlay is popup(area, 76, 22) —
+                // overlays.rs:1125 + the popup_with_width_cap clamp.
+                let (panel_rows, panel_cols) = client.overlays.popup_panel_size(76, 22, rows, cols, 4)
                 let panel = client.overlays.help_frame(panel_rows, panel_cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette)
                 let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
                 if out.len() > 0 {
@@ -3946,8 +4024,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: note.len() > 0 }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
-                let panel_rows = if rows > 4 { rows - 4 } else { rows }
-                let panel_cols = if cols > 8 { cols - 8 } else { cols }
+                // R6: herdr's settings overlay is popup(area, 76, height) —
+                // settings_overlay.rs:42-50: height 22, or the Integrations
+                // section's 14 + max(len,1) + min(msgs,6) floored at 22
+                // (venule carries no integration messages — the term drops).
+                let s_h: u64 = if settings_section == 4 {
+                    let il = if settings_integrations.len() > 0 { settings_integrations.len() } else { 1 }
+                    let ih = 14 + il
+                    if ih > 22 { ih } else { 22 }
+                } else { 22 }
+                let (panel_rows, panel_cols) = client.overlays.popup_panel_size(76, s_h, rows, cols, 4)
                 let panel = client.overlays.settings_frame(panel_rows, panel_cols, sin)
                 let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
                 if out.len() > 0 {
@@ -4114,6 +4200,39 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
         }
     }
 }
+
+// R7 (audit R1): the clipboard-image bridge (herdr client/mod.rs:844-867):
+// the target decision (shell/input.rs:1094-1124 — the popup input target
+// wins; announcement-style overlays and the copy search prompt suppress
+// it; otherwise the focused pane), the endpoint gate
+// (clipboard_images.rs:55-69), the osascript clipboard read
+// (platform/macos.rs:698-737 via client.clipboard) and the tag-2 send
+// (wire.rs:482-490). Returns the status note — "" when the bridge did not
+// fire (the caller falls through exactly as herdr does: the trigger is
+// processed as a normal key/paste).
+priv fn clipboard_image_bridge(ep_fd: std.os.Fd, panes: Vec<client.api.PaneRef>, sel: u64, total: u64, popup_active: bool, popup_terminal_id: str, overlay_up: bool, copy_search: bool, ep_local: bool, surface_active: bool) -> str needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
+    let tkind: u64 = 0
+    let tid = ""
+    if popup_active {
+        tkind = 2
+        tid = popup_terminal_id.clone()
+    } else if !overlay_up && !copy_search && total > 0 {
+        let si = if sel < total { sel } else { 0 }
+        tkind = 1
+        tid = panes[si].pane_id.clone()
+    }
+    if tkind == 0 { return "" }
+    if !client.remotes.endpoint_accepts_local_images(false, ep_local, surface_active) { return "" }
+    let img = client.clipboard.read_clipboard_image_png()
+    match img {
+        .Some(bytes) => {
+            let ok_i = client.endpoint.send_clipboard_image(ep_fd, tkind, tid, "png", bytes) ?? false
+            if ok_i { "pasted clipboard image (${tid})" } else { "ERR clipboard image send" }
+        }
+        .None => ""
+    }
+}
+
 
 // Render one frame: the sidebar view, the P7 TILED DESKTOP (tab bar +
 // server-rendered pane surface + mode bar), or — when the endpoint never

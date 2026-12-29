@@ -1,0 +1,25 @@
+frame-01-100x30.txt size=100x30
+frame-02-100x30.txt size=100x30
+frame-03-100x30.txt size=100x30
+frame-04-100x30.txt size=100x30
+frame-05-100x30.txt size=100x30
+frame-06-100x30.txt size=100x30
+frame-07-88x29.txt sel=[1/63] size=88x29
+frame-08-88x29.txt sel=[1/63] size=88x29
+frame-09-88x29.txt sel=[1/63] size=88x29
+frame-10-100x30.txt sel=[5/8] size=100x30
+frame-11-100x30.txt sel=[5/8] size=100x30
+frame-12-100x30.txt size=100x30
+frame-13-100x30.txt size=100x30
+frame-14-96x30.txt size=96x30
+frame-15-96x30.txt size=96x30
+frame-16-96x29.txt size=96x29
+frame-17-96x29.txt size=96x29
+frame-18-100x30.txt sel=[5/8] size=100x30
+frame-19-100x30.txt size=100x30
+frame-20-82x30.txt size=82x30
+frame-21-82x30.txt size=82x30
+frame-22-82x30.txt size=82x30
+frame-23-100x30.txt size=100x30
+frame-24-100x30.txt size=100x30
+frame-25-100x30.txt sel=[5/8] size=100x30

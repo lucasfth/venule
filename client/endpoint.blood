@@ -270,6 +270,15 @@ pub struct PopupState {
     pub title: str
     pub width: u64
     pub height: u64
+    // R6 (audit R7): the server's size hints (Option<ClientShellPopupSize>,
+    // wire.rs:1316-1317) — herdr resolves them against the pane surface
+    // (composition.rs:563-567 + popup_size.rs). kind: 0 None (herdr None —
+    // default half-area), 1 Cells(value), 2 Percent(value = % of area).
+    // width/height above stay the FRAME-priority flatten (blit size).
+    pub hint_width: u64
+    pub hint_width_kind: u64
+    pub hint_height: u64
+    pub hint_height_kind: u64
     pub cells: Vec<PopupCell> // row-major, len = width * height
 }
 
@@ -518,6 +527,10 @@ pub fn empty_popup() -> PopupState {
         title: "",
         width: 0,
         height: 0,
+        hint_width: 0,
+        hint_width_kind: 0,
+        hint_height: 0,
+        hint_height_kind: 0,
         cells: Vec.new()
     }
 }
@@ -677,6 +690,30 @@ pub fn detach_frame() -> std.bytes.Bytes {
     wc_push(mut body, 4) // ClientMessage::Detach = 4 (unit)
     framed(body)
 }
+
+// R7 (audit R1): ClientMessage::ClipboardImage (tag 2, wire.rs:482-490) —
+// the local clipboard image bridged to the session. Target enum
+// ClientClipboardImageTarget (wire.rs:669-673): DirectTerminal=0,
+// Pane(String)=1, Popup(String)=2 — herdr selects them in
+// clipboard_image_target (shell/input.rs:1094-1124). The caller enforces
+// MAX_CLIPBOARD_IMAGE_PAYLOAD (16MB, wire.rs:32; clipboard_images.rs:
+// 19-27 warns and skips an oversized image).
+pub fn clipboard_image_frame(target_kind: u64, target_id: str, extension: str, data: Vec<u8>) -> std.bytes.Bytes {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 2) // ClientMessage::ClipboardImage = 2
+    wc_push(mut body, target_kind)
+    if target_kind > 0 { wc_str(mut body, target_id) }
+    wc_str(mut body, extension)
+    wc_push(mut body, data.len())
+    body.push_bytes(std.bytes.Bytes.view_of(std.bytes.Bytes.from_vec(data.clone())))
+    framed(body)
+}
+
+pub fn send_clipboard_image(ep_fd: std.os.Fd, target_kind: u64, target_id: str, extension: str, data: Vec<u8>) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, clipboard_image_frame(target_kind, target_id, extension, data))?
+    true
+}
+
 
 pub fn send_observe(ep_fd: std.os.Fd, target: str) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     send_frame(ep_fd, observe_frame(target))?
@@ -1400,16 +1437,25 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
     if cur_flag(mut c) {
         let terminal_id: str = cur_str(mut c)
         let title: str = cur_str(mut c)
-        // width/height: Option<PopupSize> — enum Cells(u16)=0/Percent(u8)=1.
+        // width/height: Option<PopupSize> — enum Cells(u16)=0/Percent(u8)=1
+        // (wire.rs:1283-1286). R6: KEEP the kind+value hints (herdr
+        // composition.rs:563-567 resolves them against the pane surface);
+        // the frame-priority flatten below stays for the blit size.
         let width: u64 = 0
         let height: u64 = 0
+        let hw: u64 = 0
+        let hwk: u64 = 0
+        let hh: u64 = 0
+        let hhk: u64 = 0
         if cur_flag(mut c) {
             let tag: u64 = cur_int(mut c)
-            if tag == 0 { width = cur_int(mut c) } else { height = 0; let _p: u64 = cur_int(mut c) }
+            if tag == 0 { let v: u64 = cur_int(mut c); width = v; hw = v; hwk = 1 }
+            else { let v: u64 = cur_int(mut c); hw = v; hwk = 2 }
         }
         if cur_flag(mut c) {
             let tag: u64 = cur_int(mut c)
-            if tag == 0 { height = cur_int(mut c) } else { let _p: u64 = cur_int(mut c) }
+            if tag == 0 { let v: u64 = cur_int(mut c); height = v; hh = v; hhk = 1 }
+            else { let v: u64 = cur_int(mut c); hh = v; hhk = 2 }
         }
         let cells_out: Vec<PopupCell> = Vec.new()
         let (fw, fh, _pcx, _pcy, _pcv, _pcs) = decode_framedata(mut c, true, mut cells_out)
@@ -1427,6 +1473,10 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
             title,
             width: pw,
             height: ph,
+            hint_width: hw,
+            hint_width_kind: hwk,
+            hint_height: hh,
+            hint_height_kind: hhk,
             cells: cells_out
         }
         s.popup_closed = false
@@ -2949,4 +2999,36 @@ test "P10/UG14: decode retains the server-computed cursor (CursorState)" {
     let payload2: Vec<u8> = std.bytes.Bytes.into_vec(move full2)
     client.endpoint.process_message(move payload2, mut s)
     assert !s.surface.cursor_visible
+}
+test "R7: clipboard_image_frame encodes the ClipboardImage wire shape" {
+    // A Pane target (kind 1) with an id + 2 data bytes.
+    let f = clipboard_image_frame(1, "w9:pX", "png", std.bytes.of_str("AB"))
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    let c: Cur = Cur { b: all.slice(4, all.len()), i: 0 }
+    let tag: u64 = cur_int(mut c)
+    assert tag == 2 // ClientMessage::ClipboardImage
+    let kind: u64 = cur_int(mut c)
+    assert kind == 1 // Pane
+    let tid: str = cur_str(mut c)
+    assert tid == "w9:pX"
+    let ext: str = cur_str(mut c)
+    assert ext == "png"
+    let n: u64 = cur_int(mut c)
+    assert n == 2
+    let d0: u64 = c.b[c.i].to_u64()
+    c.i = c.i + 1
+    let d1: u64 = c.b[c.i].to_u64()
+    assert d0 == 65 && d1 == 66 // "AB"
+    // A DirectTerminal target (kind 0) carries no id; empty data.
+    let f2 = clipboard_image_frame(0, "", "png", Vec.new())
+    let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+    let c2: Cur = Cur { b: all2.slice(4, all2.len()), i: 0 }
+    let tag2: u64 = cur_int(mut c2)
+    assert tag2 == 2
+    let kind2: u64 = cur_int(mut c2)
+    assert kind2 == 0
+    let ext2: str = cur_str(mut c2)
+    assert ext2 == "png"
+    let n2: u64 = cur_int(mut c2)
+    assert n2 == 0
 }

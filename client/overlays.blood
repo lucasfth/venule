@@ -34,11 +34,22 @@ namespace client.overlays
 // ---------------------------------------------------------------------------
 
 // --- Navigate mode (workspace preview + pane preview) ------------------------
-// Composite a bounded popup over a full desktop frame. The panel renderer owns
-// its border/background; cursor positioning leaves desktop visible elsewhere.
+// --- Popup geometry (R6 / audit R7 — herdr popup_size.rs + overlays.rs) ----
+//
+// compose_popup centers a panel over a full-screen desktop frame (herdr's
+// utility overlays: overlays.rs popup(b.area, ...) — the FULL buffer). The
+// server popup (composition.rs:561-593) instead centers inside the
+// pane-surface rect; compose_popup_in generalizes the region.
 pub fn compose_popup(rows: u64, cols: u64, desktop: str, panel: str, panel_rows: u64, panel_cols: u64) -> str {
-    let top = if rows > panel_rows { (rows - panel_rows) / 2 } else { 0 }
-    let left = if cols > panel_cols { (cols - panel_cols) / 2 } else { 0 }
+    compose_popup_in(rows, cols, desktop, panel, panel_rows, panel_cols, 0, 0, cols, rows)
+}
+
+// Center `panel` within the (ax, ay, aw, ah) region of the rows x cols
+// frame; the desktop stays visible elsewhere. Same emitter as the old
+// compose_popup (cursor-position the panel rows over the desktop base).
+pub fn compose_popup_in(rows: u64, cols: u64, desktop: str, panel: str, panel_rows: u64, panel_cols: u64, ax: u64, ay: u64, aw: u64, ah: u64) -> str {
+    let top = if ah > panel_rows { ay + (ah - panel_rows) / 2 } else { ay }
+    let left = if aw > panel_cols { ax + (aw - panel_cols) / 2 } else { ax }
     let out = "\x1b[H"
     out.push(desktop)
     let lines = panel.split("\r\n")
@@ -50,6 +61,144 @@ pub fn compose_popup(rows: u64, cols: u64, desktop: str, panel: str, panel_rows:
     }
     out
 }
+
+// The resolved popup rect (herdr popup_size.rs:43-86 PopupResolvedGeometry).
+pub struct PopupGeometry {
+    pub ok: bool
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+    pub inner_x: u64
+    pub inner_y: u64
+    pub inner_w: u64
+    pub inner_h: u64
+}
+
+// ClientShellPopupSize resolution (popup_size.rs:12-18): kind 1 Cells ->
+// the value; kind 2 Percent -> available * value / 100; kind 0 (herdr
+// None) -> 0 (the caller falls back to the default half-area).
+pub fn resolve_popup_size_hint(value: u64, kind: u64, available: u64) -> u64 {
+    if kind == 1 { value }
+    else if kind == 2 { (available * value) / 100 }
+    else { 0 }
+}
+
+// herdr popup_size.rs:49-86 resolve_popup_geometry — width/height are the
+// RESOLVED outer sizes in cells (0 = None -> default half-area, floors
+// 6x4, capped at the area); the outer rect centers in the area; the inner
+// terminal rect = outer inset 1 with the terminal_cols quirk (inner_w =
+// outer_w - 3 when outer_w - 2 > 4). Returns ok=false when the area cannot
+// fit a 6x4 popup (herdr: None -> the popup is not rendered).
+pub fn resolve_popup_geometry(width: u64, height: u64, ax: u64, ay: u64, aw: u64, ah: u64) -> PopupGeometry {
+    let def_w = if aw >= 2 { aw / 2 } else { 0 }
+    let def_w = if def_w > 6 { def_w } else { 6 }
+    let def_h = if ah >= 2 { ah / 2 } else { 0 }
+    let def_h = if def_h > 4 { def_h } else { 4 }
+    let ow = if width > 0 { width } else { def_w }
+    let ow = if ow < 6 { 6 } else { ow }
+    let ow = if ow < aw { ow } else { aw }
+    let oh = if height > 0 { height } else { def_h }
+    let oh = if oh < 4 { 4 } else { oh }
+    let oh = if oh < ah { oh } else { ah }
+    if ow < 6 || oh < 4 {
+        return PopupGeometry { ok: false, x: 0, y: 0, w: 0, h: 0, inner_x: 0, inner_y: 0, inner_w: 0, inner_h: 0 }
+    }
+    let ox = ax + (if aw > ow { (aw - ow) / 2 } else { 0 })
+    let oy = ay + (if ah > oh { (ah - oh) / 2 } else { 0 })
+    let piw = if ow >= 2 { ow - 2 } else { 0 }
+    let ih = if oh >= 2 { oh - 2 } else { 0 }
+    let tc = if piw <= 4 { piw } else { if piw >= 1 { piw - 1 } else { 0 } }
+    PopupGeometry { ok: true, x: ox, y: oy, w: ow, h: oh, inner_x: ox + 1, inner_y: oy + 1, inner_w: tc, inner_h: ih }
+}
+
+// herdr overlays.rs:264-279 popup()/popup_with_width_cap — a fixed target
+// size clamped to (area.width - width_cap, area.height - 2); herdr renders
+// nothing when the clamp leaves < 4 (None). Venule falls back to the full
+// panel size on tiny screens (documented — the frame renderers handle
+// small sizes). width_cap: 4 for popup() (utility overlays), 3 for the
+// navigator variant (overlays.rs:551).
+pub fn popup_panel_size(target_w: u64, target_h: u64, rows: u64, cols: u64, width_cap: u64) -> (u64, u64) {
+    let cw = if cols > width_cap { cols - width_cap } else { 0 }
+    let w = if target_w < cw { target_w } else { cw }
+    let w = if w >= 4 { w } else { cols }
+    let rh = if rows > 2 { rows - 2 } else { 0 }
+    let h = if target_h < rh { target_h } else { rh }
+    let h = if h >= 4 { h } else { rows }
+    (h, w)
+}
+
+// herdr composition.rs:577-593 — the popup panel: a cleared rect with an
+// accent-bordered Block (Borders::ALL, accent border_style, the popup title,
+// panel_bg style) and the popup frame blitted at geometry.inner
+// (blit_pane_surface shell.rs:246-279 clips the source to the area; beyond
+// it the cleared panel_bg shows). Renders geo.h x geo.w rows; the caller
+// positions it with compose_popup_in.
+pub fn popup_panel(title: str, cells: Vec<client.endpoint.PopupCell>, pw: u64, ph: u64, geo: PopupGeometry, p: client.theme.Palette) -> str {
+    if geo.w == 0 || geo.h == 0 { return "" }
+    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let pad_st = client.theme.style_span(p.text, p.panel_bg, 0)
+    let body: Vec<str> = Vec.new()
+    // Top border with the title (herdr's Block.title).
+    let top = ""
+    top.push(border_st)
+    top.push(client.render.border_row("┌", "┐", title, geo.w))
+    body.push(top)
+    let inner_w = geo.inner_w
+    let inner_rows = if geo.h >= 2 { geo.h - 2 } else { 0 }
+    let i: u64 = 0
+    while i < inner_rows {
+        let row = ""
+        row.push(border_st)
+        row.push("│")
+        let chars: Vec<u32> = Vec.new()
+        let styles: Vec<client.ansi.CellStyle> = Vec.new()
+        let hls: Vec<u64> = Vec.new()
+        // Blit the frame cells clipped to the inner rect (herdr's
+        // copy_width/copy_height = min(source, area)).
+        if i < ph {
+            let base: u64 = i * pw
+            let j: u64 = 0
+            while j < inner_w {
+                let idx: u64 = base + j
+                if idx >= cells.len() { break }
+                let cell: client.endpoint.PopupCell = cells[idx]
+                let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
+                for cp: u32 in cell.symbol.chars() {
+                    if chars.len() >= inner_w { break }
+                    chars.push(cp)
+                    styles.push(style)
+                }
+                j = j + 1
+            }
+        }
+        // Panel bg beyond the blitted frame (herdr's Clear + block bg).
+        while chars.len() < inner_w {
+            chars.push(32)
+            styles.push(client.ansi.CellStyle { fg: p.text, bg: p.panel_bg, modifier: 0 })
+        }
+        row.push(client.ansi.emit_styled_row(chars, styles, hls))
+        // The inner rect is one column narrower than the border gap (the
+        // terminal_cols quirk) — pad the remainder with panel bg.
+        let gap = if geo.w >= 3 + inner_w { geo.w - 2 - inner_w } else { 0 }
+        if gap > 0 {
+            row.push(pad_st)
+            row.push(std.text.repeat(" ", gap))
+        }
+        row.push(border_st)
+        row.push("│")
+        body.push(row)
+        i = i + 1
+    }
+    // Bottom border.
+    let bot = ""
+    bot.push(border_st)
+    bot.push(client.render.border_row("└", "┘", "", geo.w))
+    body.push(bot)
+    std.text.join(body, "\r\n")
+}
+
+
 
 
 pub struct NavigateInput {
@@ -370,69 +519,114 @@ pub fn settings_frame(rows: u64, cols: u64, input: SettingsInput) -> str {
 
 // --- Confirm-close dialog (UG9) --------------------------------------------------
 
-// A centered confirmation box: the message + the y/n affordance. herdr's
-// ConfirmClose overlay is a popup; venule renders a small bordered box
-// (documented divergence — the dialog CONTENT parity is what matters).
-// P9 (UG6): herdr's popup styling (overlays.rs:221-237) — accent border on
-// panel_bg, message text on panel_bg.
+// A centered confirmation popup — R6 (audit R7 + O3): herdr's ConfirmClose
+// is a 64x6 popup (overlays.rs:1258-1300 render_confirm_close_overlay +
+// popup(area, 64, 6)): RED border, " {title}" red bold, " {detail}" text,
+// a blank row, then the " ↵ confirm " / " esc cancel " buttons (button()
+// 281-287). The caller sizes the panel with popup_panel_size(64, 6, ...)
+// (herdr's clamp); this renders the box filling `cols`, vertically
+// centered in `rows`, compressing the middle rows when the panel is
+// shorter than 6 (drop blank, then title). venule keeps its y/n/esc
+// interaction (a superset of herdr's enter/esc — overlay_input.rs:885-
+// 895); the hint rides the button row, split on "·" into the confirm /
+// cancel buttons.
 pub fn confirm_frame(rows: u64, cols: u64, message: str, hint: str, p: client.theme.Palette) -> str {
     if rows == 0 || cols == 0 { return "" }
     if rows == 1 { return client.render.cell(hint, cols, " ") }
-    let border_st = client.theme.style_span(p.accent, p.panel_bg, 0)
+    let border_st = client.theme.style_span(p.red, p.panel_bg, 0)
+    let title_st = client.theme.style_span(p.red, p.panel_bg, client.ansi.MOD_BOLD)
     let text_st = client.theme.style_span(p.text, p.panel_bg, 0)
+    let ok_st = client.theme.style_span(client.theme.panel_contrast_fg(p), p.red, client.ansi.MOD_BOLD)
+    let cancel_st = client.theme.style_span(p.text, p.surface0, client.ansi.MOD_BOLD)
+    let box = cols
+    let inner_w = if box >= 4 { box - 2 } else { 0 }
+    let bh: u64 = if rows >= 6 { 6 } else { rows }
+    let top = if rows > bh { (rows - bh) / 2 } else { 0 }
     let body: Vec<str> = Vec.new()
-    // Box geometry: 58 columns max, centered; 3 rows tall (border, message,
-    // border). Every row is padded to exactly `cols` visible codepoints.
-    let box = if cols >= 58 { 58u64 } else { cols }
-    let left = (cols - box) / 2
-    let rem = cols - left - box
-    let top = if rows >= 5 { (rows - 3) / 2 } else { 0 }
     let i: u64 = 0
     while i < top {
         body.push(client.render.cell("", cols, " "))
         i = i + 1
     }
-    let inner_w = if box >= 4 { box - 2 } else { 0 }
-    let top_line = ""
-    top_line.push(text_st)
-    top_line.push(client.render.cell("", left, " "))
-    top_line.push(border_st)
-    top_line.push(client.render.border_row("┌", "┐", "confirm close", box))
-    if rem > 0 {
-        top_line.push(text_st)
-        top_line.push(client.render.cell("", rem, " "))
+    // Row 0: the top border.
+    let l0 = ""
+    l0.push(border_st)
+    l0.push(client.render.border_row("┌", "┐", "", box))
+    body.push(l0)
+    // Row 1: the title (red bold) — herdr " {title}".
+    if bh >= 5 {
+        let l1 = ""
+        l1.push(title_st)
+        l1.push("│")
+        l1.push(client.render.cell(" confirm close", inner_w, " "))
+        l1.push(border_st)
+        l1.push("│")
+        body.push(l1)
     }
-    body.push(top_line)
-    let mid = ""
-    mid.push(text_st)
-    mid.push(client.render.cell("", left, " "))
-    mid.push(border_st)
-    mid.push("│")
-    mid.push(client.render.cell(message, inner_w, " "))
-    mid.push(border_st)
-    mid.push("│")
-    if rem > 0 {
-        mid.push(text_st)
-        mid.push(client.render.cell("", rem, " "))
+    // Row 2: the detail (the message) — herdr " {detail}".
+    let l2 = ""
+    l2.push(text_st)
+    l2.push("│")
+    l2.push(client.render.cell(message, inner_w, " "))
+    l2.push(border_st)
+    l2.push("│")
+    body.push(l2)
+    // Row 3: the blank row (herdr) — dropped when compressed.
+    if bh >= 6 {
+        let l3 = ""
+        l3.push(border_st)
+        l3.push("│")
+        l3.push(client.render.cell("", inner_w, " "))
+        l3.push(border_st)
+        l3.push("│")
+        body.push(l3)
     }
-    body.push(mid)
-    let bot = ""
-    bot.push(text_st)
-    bot.push(client.render.cell("", left, " "))
-    bot.push(border_st)
-    bot.push(client.render.border_row("└", "┘", client.render.cell(hint, inner_w, " "), box))
-    if rem > 0 {
-        bot.push(text_st)
-        bot.push(client.render.cell("", rem, " "))
+    // Row 4: the buttons — the hint split on "·" (confirm on red, cancel
+    // on surface0, both bold — herdr's button styles), centered; a hint
+    // without "·" renders as one centered plain button.
+    if bh >= 4 {
+        let parts: Vec<str> = hint.split("·")
+        let content = ""
+        if parts.len() == 2 {
+            content.push(ok_st)
+            content.push(" ")
+            content.push(parts[0])
+            content.push(" ")
+            content.push(cancel_st)
+            content.push(" ")
+            content.push(parts[1])
+            content.push(" ")
+        } else {
+            content.push(text_st)
+            content.push(" ")
+            content.push(hint)
+            content.push(" ")
+        }
+        let cw = client.render.vis_width_rev(content)
+        let visible = if cw < inner_w { cw } else { inner_w }
+        let lp = if inner_w > visible { (inner_w - visible) / 2 } else { 0 }
+        let l4 = ""
+        l4.push(text_st)
+        l4.push("│")
+        l4.push(std.text.repeat(" ", lp))
+        l4.push(content)
+        let rp = inner_w - lp - visible
+        if rp > 0 { l4.push(std.text.repeat(" ", rp)) }
+        l4.push(border_st)
+        l4.push("│")
+        body.push(l4)
     }
-    body.push(bot)
-    let j: u64 = 0
-    while j < rows - top - 3 {
+    // Bottom border.
+    let lb = ""
+    lb.push(border_st)
+    lb.push(client.render.border_row("└", "┘", "", box))
+    body.push(lb)
+    while body.len() < rows {
         body.push(client.render.cell("", cols, " "))
-        j = j + 1
     }
     std.text.join(body, "\r\n")
 }
+
 
 // --- P6i item 5: notification card (herdr render_notification_card) ---------
 
@@ -677,4 +871,111 @@ test "notification_position anchors the card with a 1-cell margin" {
     let (x2, y2) = notification_position(40, 100, 0, card)
     assert x2 == 1
     assert y2 == 1
+}
+test "R6: resolve_popup_geometry matches herdr's popup_size.rs vectors" {
+    // herdr test resolves_requested_outer_size_and_inner_terminal_area:
+    // Percent(80)/Percent(40) over Rect(0,0,100,30) -> outer (10,9,80,12),
+    // inner (11,10,77,10).
+    let hw = resolve_popup_size_hint(80, 2, 100)
+    let hh = resolve_popup_size_hint(40, 2, 30)
+    assert hw == 80
+    assert hh == 12
+    let g = resolve_popup_geometry(hw, hh, 0, 0, 100, 30)
+    assert g.ok
+    assert g.x == 10 && g.y == 9 && g.w == 80 && g.h == 12
+    assert g.inner_x == 11 && g.inner_y == 10 && g.inner_w == 77 && g.inner_h == 10
+    // allows_full_terminal_outer_size: Percent(100)/Percent(100) over
+    // Rect(4,2,100,30) -> outer (4,2,100,30), inner (5,3,97,28).
+    let g2 = resolve_popup_geometry(resolve_popup_size_hint(100, 2, 100), resolve_popup_size_hint(100, 2, 30), 4, 2, 100, 30)
+    assert g2.ok
+    assert g2.x == 4 && g2.y == 2 && g2.w == 100 && g2.h == 30
+    assert g2.inner_x == 5 && g2.inner_y == 3 && g2.inner_w == 97 && g2.inner_h == 28
+    // enforces_runtime_minimum_terminal_width: Cells(4)/None over 80x24 ->
+    // outer.width 6, inner.width 4.
+    let g3 = resolve_popup_geometry(4, 0, 0, 0, 80, 24)
+    assert g3.ok
+    assert g3.w == 6
+    assert g3.inner_w == 4
+    // A 5-wide area cannot fit a 6-wide popup (herdr: None).
+    let g4 = resolve_popup_geometry(0, 0, 0, 0, 5, 24)
+    assert !g4.ok
+    // Default (None/None) = half the area, centered.
+    let g5 = resolve_popup_geometry(0, 0, 0, 1, 100, 29)
+    assert g5.ok
+    assert g5.w == 50 && g5.h == 14
+    assert g5.x == 25 && g5.y == 8
+}
+
+test "R6: resolve_popup_size_hint maps the ClientShellPopupSize kinds" {
+    assert resolve_popup_size_hint(30, 1, 100) == 30 // Cells
+    assert resolve_popup_size_hint(80, 2, 100) == 80 // Percent
+    assert resolve_popup_size_hint(50, 2, 30) == 15
+    assert resolve_popup_size_hint(0, 0, 100) == 0 // None
+    assert resolve_popup_size_hint(7, 0, 100) == 0
+}
+
+test "R6: popup_panel_size clamps like herdr's popup()" {
+    // popup(area, 76, 22) over 196x100 -> 76x22 (the target wins).
+    let (h, w) = popup_panel_size(76, 22, 100, 196, 4)
+    assert h == 22 && w == 76
+    // popup(area, 64, 6) over 50x30 -> 46x6 (the width clamp wins).
+    let (h2, w2) = popup_panel_size(64, 6, 30, 50, 4)
+    assert h2 == 6 && w2 == 46
+    // Tiny screens fall back to the full panel size (documented divergence).
+    let (h3, w3) = popup_panel_size(76, 22, 3, 5, 4)
+    assert h3 == 3 && w3 == 5
+}
+
+test "R6: compose_popup_in centers the panel within the region" {
+    let desktop = std.text.repeat("d", 3000)
+    let panel = "AAAAAAAA\r\nBBBBBBBB\r\nCCCCCCCC\r\nDDDDDDDD\r\nEEEEEEEE\r\nFFFFFFFF"
+    // Region (10, 2, 80, 26): a 64x6 panel centers at (18, 12) -> the first
+    // panel row lands at host row 13, column 19.
+    let out = compose_popup_in(30, 100, desktop, panel, 6, 64, 10, 2, 80, 26)
+    assert out.contains("\x1b[13;19H")
+    assert out.contains("AAAAAAAA")
+    // The full-screen wrapper still centers over the whole frame.
+    let out2 = compose_popup(30, 100, desktop, panel, 6, 64)
+    assert out2.contains("\x1b[13;19H")
+}
+
+test "R6: popup_panel renders the bordered panel with the frame blitted inside" {
+    let cells: Vec<client.endpoint.PopupCell> = Vec.new()
+    cells.push(client.endpoint.PopupCell { symbol: "A", fg: 0, bg: 0, modifier: 0, skip: false })
+    cells.push(client.endpoint.PopupCell { symbol: "B", fg: 0, bg: 0, modifier: 0, skip: false })
+    // A 20x12 area, no hints -> the default half-area popup (10x6) at (5,3).
+    let geo = resolve_popup_geometry(0, 0, 0, 0, 20, 12)
+    assert geo.ok && geo.w == 10 && geo.h == 6
+    let panel = popup_panel("Omni", cells, 2, 1, geo, client.theme.catppuccin())
+    let lines: Vec<str> = panel.split("\r\n")
+    assert lines.len() == 6
+    let ok = true
+    for l in lines {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 10 { ok = false }
+    }
+    assert ok
+    assert lines[0].contains("┌") && lines[0].contains("Omni")
+    // The 2x1 frame blits at the top inner row; the rest is panel bg.
+    assert client.render.strip_rev(lines[1]).contains("AB")
+    assert lines[5].contains("└")
+}
+
+test "R6: confirm_frame renders the 6-row herdr geometry" {
+    let cf = confirm_frame(6, 64, "close workspace w9 (personal)?", "y close · n/esc cancel", client.theme.catppuccin())
+    let cl: Vec<str> = cf.split("\r\n")
+    assert cl.len() == 6
+    let ok = true
+    for l in cl {
+        let n = client.render.codepoint_count(client.render.strip_rev(l))
+        if n != 64 { ok = false }
+    }
+    assert ok
+    // Row structure: border, title, detail, blank, buttons, border.
+    assert cl[0].contains("┌")
+    assert client.render.strip_rev(cl[1]).contains("confirm close")
+    assert client.render.strip_rev(cl[2]).contains("close workspace w9 (personal)?")
+    assert client.render.strip_rev(cl[4]).contains("y close")
+    assert client.render.strip_rev(cl[4]).contains("n/esc cancel")
+    assert cl[5].contains("└")
 }

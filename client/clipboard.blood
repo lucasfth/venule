@@ -99,6 +99,45 @@ pub fn osascript_notify(title: str, body: str) -> bool needs { std.sys.Process }
     out.status is .Code { code: 0 }
 }
 
+// R7 (audit R1): the clipboard-image read — herdr's macOS path
+// (platform/macos.rs:698-737 read_clipboard_image): osascript coerces the
+// clipboard to «class PNGf» into a file; a nonzero exit means the
+// clipboard holds no image (verified live: exit 1 on a text clipboard).
+// herdr reads the file back through a limited reader
+// (MAX_CLIPBOARD_IMAGE_PAYLOAD 16MB, wire.rs:32) and unlinks it. Blood
+// std has no unlink — the path is FIXED and reused (documented divergence:
+// no accumulation; concurrent pastes race on the same file).
+pub fn read_clipboard_image_png() -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Fs } {
+    let path = "/tmp/venule-clipboard-image.png"
+    let script = "set png_data to (the clipboard as «class PNGf»)\nset fp to open for access POSIX file \"${path}\" with write permission\nwrite png_data to fp\nclose access fp"
+    let exit_ok = false
+    // The pbcopy/osascript_notify process idiom: the linear handle is
+    // consumed on every path (a failed write aborts the child); the
+    // try/catch Option carries spawn/write/close errors to None.
+    let proc_err: Option<std.sys.IoError> = try {
+        {
+            let child = std.sys.spawn_stdin(std.sys.command("osascript"))?
+            let write_err: Option<std.sys.IoError> = try { { child.write_all(std.bytes.of_str(script))? }; Option.None } catch { e => Option.Some(e) }
+            if write_err is Option.Some(_) {
+                child.abort()
+            } else {
+                let out = child.close()?
+                exit_ok = out.status is .Code { code: 0 }
+            }
+        }
+        Option.None
+    } catch {
+        e => Option.Some(e)
+    }
+    if proc_err is Option.Some(_) { return Option.None }
+    if !exit_ok { return Option.None }
+    let bytes = std.sys.Fs.read(path) ?? Vec.new()
+    if bytes.len() == 0 { return Option.None }
+    if bytes.len() > 16777216 { return Option.None } // MAX_CLIPBOARD_IMAGE_PAYLOAD
+    Option.Some(bytes)
+}
+
+
 // Escape a codepoint string for an AppleScript double-quoted literal
 // (backslash and double-quote). Codepoint-wise, so UTF-8 is preserved.
 priv fn escape_applescript(s: str) -> str {
@@ -141,5 +180,55 @@ test "pbcopy round trips through the macOS clipboard" {
         let out = std.sys.Process.run(std.sys.command("pbpaste"))?
         assert out.stdout == probe
         std.sys.Stdio.eprintln("pbcopy -> pbpaste round trip ok")
+    }
+}
+// --- Live clipboard-image round trip (R7 — needs the platform clipboard) ---
+
+test "read_clipboard_image_png round trips a clipboard image" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio } {
+        let probe = "venule-p6b-clipboard-probe-8451\n"
+        let ok0 = pbcopy(probe)?
+        assert ok0
+        // A text clipboard holds no image (osascript exits nonzero).
+        let none_img = read_clipboard_image_png()
+        assert none_img is Option.None
+        // The 69-byte 1x1 RGB PNG (python3 zlib/struct-generated).
+        let png: Vec<u8> = Vec.new()
+        png.push(137); png.push(80); png.push(78); png.push(71); png.push(13); png.push(10); png.push(26); png.push(10)
+        png.push(0); png.push(0); png.push(0); png.push(13); png.push(73); png.push(72); png.push(68); png.push(82)
+        png.push(0); png.push(0); png.push(0); png.push(1); png.push(0); png.push(0); png.push(0); png.push(1)
+        png.push(8); png.push(2); png.push(0); png.push(0); png.push(0); png.push(144); png.push(119); png.push(83)
+        png.push(222); png.push(0); png.push(0); png.push(0); png.push(12); png.push(73); png.push(68); png.push(65)
+        png.push(84); png.push(120); png.push(156); png.push(99); png.push(248); png.push(207); png.push(192); png.push(0)
+        png.push(0); png.push(3); png.push(1); png.push(1); png.push(0); png.push(201); png.push(254); png.push(146)
+        png.push(239); png.push(0); png.push(0); png.push(0); png.push(0); png.push(73); png.push(69); png.push(78)
+        png.push(68); png.push(174); png.push(66); png.push(96); png.push(130)
+        assert png.len() == 69
+        let png_path = "/tmp/venule-clipboard-image-test.png"
+        std.sys.Fs.write(png_path, png)?
+        // Set the clipboard to the PNG (osascript, script on stdin).
+        let set_script = "set the clipboard to (read (POSIX file \"${png_path}\") as «class PNGf»)"
+        let child = std.sys.spawn_stdin(std.sys.command("osascript"))?
+        let set_write_err: Option<std.sys.IoError> = try { { child.write_all(std.bytes.of_str(set_script))? }; Option.None } catch { e => Option.Some(e) }
+        if set_write_err is Option.Some(value) {
+            child.abort()
+            fail value
+        };
+        let set_out = child.close()?
+        assert set_out.status is .Code { code: 0 }
+        let bytes = read_clipboard_image_png()
+        assert bytes is Option.Some(_)
+        match bytes {
+            .Some(b) => {
+                assert b.len() == 69
+                assert b[0] == 137 && b[1] == 80 && b[2] == 78 && b[3] == 71 // PNG magic
+                assert b[61] == 73 && b[62] == 69 && b[63] == 78 && b[64] == 68 // IEND
+            }
+            .None => assert false
+        }
+        // Restore the clipboard so the suite leaves it as found.
+        let ok1 = pbcopy(probe)?
+        assert ok1
+        std.sys.Stdio.eprintln("clipboard image round trip ok")
     }
 }

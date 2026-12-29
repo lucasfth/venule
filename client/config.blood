@@ -700,6 +700,9 @@ pub fn default_keybinds() -> Vec<(str, str)> {
     v.push(("zoom", "prefix+z"))
     v.push(("resize_mode", "prefix+r"))
     v.push(("toggle_sidebar", "prefix+b"))
+    // R7 (audit R1): herdr's remote_image_paste default (config/model.rs:
+    // 388-390 — "ctrl+v", a DIRECT non-printable binding).
+    v.push(("remote_image_paste", "ctrl+v"))
     v
 }
 
@@ -881,8 +884,12 @@ test "herdr default keybinds match herdr-src model.rs" {
     assert find_default(d, "split_horizontal") == "prefix+minus"
     assert find_default(d, "navigate_pane_left") == "h"
     assert find_default(d, "focus_pane_left") == "prefix+h"
-    // The table is total for the client-parsed fields.
-    assert d.len() == 43
+    // R7 (audit R1): remote_image_paste is a herdr [keys] field
+    // (model.rs:389, default "ctrl+v" at model.rs:1148) — the clipboard-image
+    // bridge shortcut. It belongs in the default table so the keymap is total.
+    assert find_default(d, "remote_image_paste") == "ctrl+v"
+    // The table is total for the client-parsed fields (43 + remote_image_paste).
+    assert d.len() == 44
 }
 
 test "keybind_overrides normalizes BindingConfig string and array forms" {

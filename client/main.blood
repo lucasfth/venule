@@ -1089,6 +1089,20 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 while pfi < pastes.len() {
                     let ptext = pastes[pfi]
                     pfi = pfi + 1
+                    // R7 (audit R1): herdr's empty-bracketed-paste image
+                    // trigger (clipboard_images.rs:63-66) — the terminal
+                    // signalled an image paste; read the clipboard instead
+                    // of forwarding the empty text. Without the bridge the
+                    // empty paste forwards exactly as before (a no-op).
+                    if ptext.len() == 0 {
+                        let overlay_up_p = confirm_active || help_active || settings_active || navigate_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active || menu_active || mobile_switcher_active
+                        let bn_p = clipboard_image_bridge(ep_fd, panes, sel, total, ep_session.popup.active, ep_session.popup.terminal_id, overlay_up_p, copy_active && search_active, args.remote.len() == 0, ep_tiled)
+                        if !bn_p.is_empty() {
+                            note = bn_p
+                            note_ticks = 30
+                            continue
+                        }
+                    }
                     if ep_session.popup.active {
                         let _: bool = client.endpoint.popup_send_text(ep_fd, ep_session.popup.terminal_id, ptext) ?? false
                     } else if total > 0 {
@@ -3244,6 +3258,31 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                     note_ticks = 0
                                     need_clear = true
                                 }
+                                .RemoteImagePaste => {
+                                    // R7 (audit R1): herdr's clipboard-image
+                                    // bridge (client/mod.rs:844-867 +
+                                    // clipboard_images.rs). The bridge fires
+                                    // only when the active endpoint accepts
+                                    // local images (remote client process OR
+                                    // non-local endpoint + active surface);
+                                    // for a local setup herdr's should_bridge
+                                    // returns false and the key falls through
+                                    // to the pane exactly the same way.
+                                    let overlay_up = confirm_active || help_active || settings_active || navigate_active || whatsnew_active || announcement_active || wt_create_active || wt_open_active || wt_remove_active || menu_active || mobile_switcher_active
+                                    let bn = clipboard_image_bridge(ep_fd, panes, sel, total, ep_session.popup.active, ep_session.popup.terminal_id, overlay_up, copy_active && search_active, args.remote.len() == 0, ep_tiled)
+                                    if !bn.is_empty() {
+                                        note = bn
+                                        note_ticks = 30
+                                    } else {
+                                        // No bridge (local endpoint / no
+                                        // target) or no image in the
+                                        // clipboard: herdr processes the
+                                        // trigger as a normal key — pass it
+                                        // through to the pane.
+                                        let e = forward_label(panes, sel, label)
+                                        if !e.is_empty() { note = e; note_ticks = 20 }
+                                    }
+                                }
                                 .Recognized { field } => {
                                     note = "no venule action: ${field}"
                                     note_ticks = 20
@@ -3697,6 +3736,39 @@ priv fn forward_label(panes: Vec<client.api.PaneRef>, sel: u64, label: str) -> s
         }
     }
 }
+
+// R7 (audit R1): the clipboard-image bridge (herdr client/mod.rs:844-867):
+// the target decision (shell/input.rs:1094-1124 — the popup input target
+// wins; announcement-style overlays and the copy search prompt suppress
+// it; otherwise the focused pane), the endpoint gate
+// (clipboard_images.rs:55-69), the osascript clipboard read
+// (platform/macos.rs:698-737 via client.clipboard) and the tag-2 send
+// (wire.rs:482-490). Returns the status note — "" when the bridge did not
+// fire (the caller falls through exactly as herdr does: the trigger is
+// processed as a normal key/paste).
+priv fn clipboard_image_bridge(ep_fd: std.os.Fd, panes: Vec<client.api.PaneRef>, sel: u64, total: u64, popup_active: bool, popup_terminal_id: str, overlay_up: bool, copy_search: bool, ep_local: bool, surface_active: bool) -> str needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
+    let tkind: u64 = 0
+    let tid = ""
+    if popup_active {
+        tkind = 2
+        tid = popup_terminal_id.clone()
+    } else if !overlay_up && !copy_search && total > 0 {
+        let si = if sel < total { sel } else { 0 }
+        tkind = 1
+        tid = panes[si].pane_id.clone()
+    }
+    if tkind == 0 { return "" }
+    if !client.remotes.endpoint_accepts_local_images(false, ep_local, surface_active) { return "" }
+    let img = client.clipboard.read_clipboard_image_png()
+    match img {
+        .Some(bytes) => {
+            let ok_i = client.endpoint.send_clipboard_image(ep_fd, tkind, tid, "png", bytes) ?? false
+            if ok_i { "pasted clipboard image (${tid})" } else { "ERR clipboard image send" }
+        }
+        .None => ""
+    }
+}
+
 
 // Render one frame: the sidebar view, the P7 TILED DESKTOP (tab bar +
 // server-rendered pane surface + mode bar), or — when the endpoint never

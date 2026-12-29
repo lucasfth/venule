@@ -135,6 +135,9 @@ pub enum VenuleAction {
     NewWorktree // P10/UG11: new_worktree -> worktree.list + create overlay (worktrees.rs:166-227)
     OpenWorktree // P10/UG11: open_worktree -> worktree.list + open overlay
     RemoveWorktree // P10/UG11: remove_worktree -> worktree.list + remove confirm
+    RemoteImagePaste // R7 (audit R1): remote_image_paste (default ctrl+v,
+    // config/model.rs:388-390) -> the clipboard-image bridge
+    // (clipboard_images.rs); local endpoints fall through to the pane
     Recognized { field: str } // in the herdr table, no venule action yet
 }
 
@@ -1197,6 +1200,9 @@ priv fn action_for_field(field: str, label: str) -> VenuleAction {
     if field == "new_worktree" { return .NewWorktree }
     if field == "open_worktree" { return .OpenWorktree }
     if field == "remove_worktree" { return .RemoveWorktree }
+    // R7 (audit R1): herdr's remote_image_paste (model.rs:388-390, default
+    // "ctrl+v") — the clipboard-image bridge action.
+    if field == "remote_image_paste" { return .RemoteImagePaste }
     .Recognized { field: field.clone() }
 }
 
@@ -2217,3 +2223,19 @@ test "P6j: pane_input_for forwards explicit-modifier chords" {
 }
 
 
+
+test "R7: ctrl+v maps to RemoteImagePaste in the default table" {
+    provide { std.sys.SystemStdio } {
+        let table = build_table(fixture_cfg())
+        // remote_image_paste default (ctrl+v, config/model.rs:389/1148) — a
+        // direct, non-printable binding (the clipboard-image bridge trigger).
+        assert find_action(table, false, "ctrl+v") is .Some(.RemoteImagePaste)
+        // The dispatcher's direct-action lookup finds it too.
+        match find_direct_action(table, "ctrl+v") {
+            .Some(.RemoteImagePaste) => { },
+            _ => assert false
+        }
+        // It is not a prefix key and not swallowed by navigate_*/prefix keys.
+        assert !is_prefix_key(table, "ctrl+v")
+    }
+}

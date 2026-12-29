@@ -219,6 +219,10 @@ pub struct Snapshot {
     pub focused_pane_id: str
     pub workspaces: Vec<SnapshotWorkspace>
     pub tabs: Vec<SnapshotTab>
+    // P-AUDIT S9: the pane projection (ClientShellPane, wire.rs:1057-1068)
+    // — herdr's agent rows build from the endpoint's OWN snapshot
+    // (agent_sidebar.rs:250-300), never from a separate api read.
+    pub panes: Vec<SnapshotPane>
     pub commands: Vec<ManifestEntry>
     // P10/UG17 (DESIGN-p10 §1): the agent projection — herdr's agent panel
     // rows come from THIS array (agents only; the server projection carries
@@ -417,6 +421,23 @@ pub struct SnapshotWorkspace {
     pub worktree_label: str
 }
 
+// P-AUDIT S9: one pane of the snapshot projection (ClientShellPane,
+// wire.rs:1057-1068) — the endpoint's own pane inventory. herdr's agent
+// row build (agent_sidebar.rs:250-300) requires the agent's workspace in
+// the SAME snapshot (the row is dropped otherwise) and treats the pane
+// as optional (its label feeds the client.patch title chain). venule
+// previously sourced pane metadata from the LOCAL api list even for a
+// remote endpoint (the S9 divergence). The cwd/foreground_cwd/
+// right_click_passthrough fields are not decoded (venule does not read
+// them).
+pub struct SnapshotPane {
+    pub pane_id: str
+    pub workspace_id: str
+    pub tab_id: str
+    pub label: str
+    pub focused: bool
+}
+
 // Persistent endpoint session. rx holds partial-frame leftovers between
 // drains; main.blood owns the fd (from_raw/close_quiet linear pattern).
 // P6i item 5: a queued SemanticNotification (wire tag 14, wire.rs:1367).
@@ -523,6 +544,7 @@ pub fn empty_snapshot() -> Snapshot {
         focused_pane_id: "",
         workspaces: Vec.new(),
         tabs: Vec.new(),
+        panes: Vec.new(),
         commands: Vec.new(),
         agents: Vec.new(),
         agent_order: Vec.new(),
@@ -1024,6 +1046,29 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         }
         .None => { }
     }
+    // P-AUDIT S9: the pane projection (ClientShellPane, wire.rs:1057-1068):
+    // label is Option (null when the pane carries none) -> "" via str_or.
+    let panes_out: Vec<SnapshotPane> = Vec.new()
+    match cur0.get_field("panes")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..256 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        panes_out.push(SnapshotPane {
+                            pane_id: x.str_or("pane_id", "")?,
+                            workspace_id: x.str_or("workspace_id", "")?,
+                            tab_id: x.str_or("tab_id", "")?,
+                            label: x.str_or("label", "")?,
+                            focused: x.bool_or("focused", false)?
+                        })
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
     // P10/UG17: the agent projection (ClientShellAgent, wire.rs:1070-1086)
     // — herdr's agent panel rows come from THIS array (agents only). The
     // Option<String> identity fields degrade to "" via str_or; the herdr
@@ -1135,6 +1180,7 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         focused_pane_id: cur0.str_or("focused_pane_id", "")?,
         workspaces: ws_out,
         tabs: tabs_out,
+        panes: panes_out,
         commands: cmds,
         agents: agents_out,
         agent_order: order_out,
@@ -2496,6 +2542,30 @@ test "snapshot JSON parsing extracts the command manifest and focused ids" {
         assert command_id_for(s.snapshot, "PREFIX+G") is .Some("cmd_x_0")
         assert command_id_for(s.snapshot, "prefix+z") is .None
         assert command_id_for(s.snapshot, "") is .None
+    }
+}
+
+test "snapshot JSON parsing extracts the pane projection (audit S9)" {
+    provide { std.sys.SystemStdio } {
+        // ClientShellPane (wire.rs:1057-1068): the endpoint's own pane
+        // inventory — label is Option (null degrades to "").
+        let data: str = "{\"revision\":9,\"panes\":[{\"pane_id\":\"w9:p1\",\"workspace_id\":\"w9\",\"tab_id\":\"w9:t1\",\"label\":\"snap pane\",\"focused\":true},{\"pane_id\":\"w6:p2\",\"workspace_id\":\"w6\",\"tab_id\":\"w6:t1\",\"label\":null,\"focused\":false}]}"
+        let s: Session = new_session()
+        let r: Option<std.json.Bad> = try { { parse_snapshot(data, mut s)?; Option.None } } catch { e => Option.Some(e) }
+        assert r is .None
+        assert s.snapshot.panes.len() == 2
+        assert s.snapshot.panes[0].pane_id == "w9:p1"
+        assert s.snapshot.panes[0].workspace_id == "w9"
+        assert s.snapshot.panes[0].tab_id == "w9:t1"
+        assert s.snapshot.panes[0].label == "snap pane"
+        assert s.snapshot.panes[0].focused
+        assert s.snapshot.panes[1].label.is_empty() // null -> ""
+        assert !s.snapshot.panes[1].focused
+        // An absent panes array degrades to empty.
+        let s2: Session = new_session()
+        let r2: Option<std.json.Bad> = try { { parse_snapshot("{\"revision\":1}", mut s2)?; Option.None } } catch { e => Option.Some(e) }
+        assert r2 is .None
+        assert s2.snapshot.panes.len() == 0
     }
 }
 

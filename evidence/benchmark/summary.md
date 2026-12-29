@@ -28,3 +28,12 @@ n/median/min/max/stdev over all runs per client. Ratio = herdr median / venule m
 | peak_rss_kb | venule | 5 | 4320.000 | 3712.000 | 4512.000 | 309.756 |
 
 - peak_rss_kb: median herdr=16352.000 venule=4320.000 -> herdr/venule = 3.79x
+
+## Metric 3 — input->response latency (ms from key injection to next rendered PTY output; lower better)
+
+| metric | client | n | median | min | max | stdev |
+|---|---|---|---|---|---|---|
+| latency_ms | herdr | 5 | 2.000 | 1.000 | 3.000 | 0.707 |
+| latency_ms | venule | 5 | 68.000 | 35.000 | 69.000 | 14.990 |
+
+- latency_ms: median herdr=2.000 venule=68.000 -> herdr/venule = 0.03x

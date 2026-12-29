@@ -1102,6 +1102,75 @@ pub fn extract_focus(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<u8>, Vec<u8>, Vec<u
 }
 
 
+// P-AUDIT (settings residual 2): host color-scheme report extraction.
+// herdr parses \x1b[?997;1n (dark) / \x1b[?997;2n (light) out of the raw
+// input stream (raw_input.rs:55-56 + parse_host_color_scheme_report
+// 1105-1111; a split report reassembles across reads, raw_input.rs:
+// 1975-1985). Same carry discipline as extract_focus/extract_pastes:
+// complete reports are extracted back to back (decoded as str); a trailing
+// PROPER PREFIX (length 2-8) of either report carries to the next read; a
+// lone trailing ESC stays in rest (decode_keys renders it "esc" —
+// extract_pastes' documented choice; herdr's held-ESC reply window for the
+// OSC 10/11 replies, raw_input.rs:289-296 + 339, stays a residual).
+// Returns (reports, rest, new_carry).
+pub fn extract_host_color_scheme_reports(chunk: Vec<u8>, carry: Vec<u8>) -> (Vec<str>, Vec<u8>, Vec<u8>) {
+    let reports: Vec<str> = Vec.new()
+    let rest: Vec<u8> = Vec.new()
+    let new_carry: Vec<u8> = Vec.new()
+    let work: Vec<u8> = Vec.new()
+    let cn: u64 = carry.len()
+    let a: u64 = 0
+    while a < cn {
+        work.push(carry[a])
+        a = a + 1
+    }
+    let dn: u64 = chunk.len()
+    let b: u64 = 0
+    while b < dn {
+        work.push(chunk[b])
+        b = b + 1
+    }
+    let total: u64 = work.len()
+    // \x1b[?997;1n = 27 91 63 57 57 55 59 49 110; the light report differs
+    // only in byte 7 (50). Bytes 0-6 are shared.
+    let i: u64 = 0
+    while i < total {
+        if i + 9 <= total && work[i] == 27 && work[i + 1] == 91 && work[i + 2] == 63 && work[i + 3] == 57 && work[i + 4] == 57 && work[i + 5] == 55 && work[i + 6] == 59 && (work[i + 7] == 49 || work[i + 7] == 50) && work[i + 8] == 110 {
+            let slice = work.slice(i, i + 9)
+            let s = std.text.from_utf8(slice) ?? ""
+            if !s.is_empty() { reports.push(s) }
+            i = i + 9
+            continue
+        }
+        // A trailing proper prefix (length 2-8) carries; everything else
+        // rests (a mid-buffer partial never carries — same as extract_focus).
+        let tail: u64 = total - i
+        let is_prefix = false
+        if tail >= 2 && tail <= 8 {
+            is_prefix = work[i] == 27
+            if is_prefix && tail > 1 { is_prefix = work[i + 1] == 91 }
+            if is_prefix && tail > 2 { is_prefix = work[i + 2] == 63 }
+            if is_prefix && tail > 3 { is_prefix = work[i + 3] == 57 }
+            if is_prefix && tail > 4 { is_prefix = work[i + 4] == 57 }
+            if is_prefix && tail > 5 { is_prefix = work[i + 5] == 55 }
+            if is_prefix && tail > 6 { is_prefix = work[i + 6] == 59 }
+            if is_prefix && tail > 7 { is_prefix = work[i + 7] == 49 || work[i + 7] == 50 }
+        }
+        if is_prefix {
+            let k: u64 = i
+            while k < total {
+                new_carry.push(work[k])
+                k = k + 1
+            }
+            i = total
+            continue
+        }
+        rest.push(work[i])
+        i = i + 1
+    }
+    (reports, rest, new_carry)
+}
+
 // True when a label is a single codepoint (printable text for the rename
 // prompt / picker filter). Control names ("enter", "ctrl+b", ...) are
 // multi-codepoint and never text.
@@ -2001,6 +2070,45 @@ test "extract_focus separates focus sequences and carries partials" {
     let r5 = extract_focus(c5, Vec.new())
     assert r5.0.len() == 0
     assert r5.1.len() == c5.len()
+}
+
+test "extract_host_color_scheme_reports pulls 997 reports and carries splits" {
+    // 1. Complete dark + light reports extracted back to back; surrounding
+    //    bytes rest (herdr raw_input.rs:1944-1957 parses each report).
+    let c1 = std.bytes.of_str("x\x1b[?997;1ny\x1b[?997;2n")
+    let r1 = extract_host_color_scheme_reports(c1, Vec.new())
+    assert r1.0.len() == 2
+    assert r1.0[0] == "\x1b[?997;1n"
+    assert r1.0[1] == "\x1b[?997;2n"
+    assert r1.1.len() == 2 && r1.1[0] == 120 && r1.1[1] == 121
+    assert r1.2.len() == 0
+    // 2. A split report carries and reassembles (herdr framer test
+    //    raw_input_framer_reassembles_split_color_scheme_report,
+    //    raw_input.rs:1975-1985).
+    let c2 = std.bytes.of_str("\x1b[?997;")
+    let r2 = extract_host_color_scheme_reports(c2, Vec.new())
+    assert r2.0.len() == 0
+    assert r2.1.len() == 0
+    assert r2.2.len() == 7
+    let c3 = std.bytes.of_str("1n")
+    let r3 = extract_host_color_scheme_reports(c3, r2.2)
+    assert r3.0.len() == 1 && r3.0[0] == "\x1b[?997;1n"
+    assert r3.1.len() == 0 && r3.2.len() == 0
+    // 3. A lone trailing ESC stays in rest (decode_keys renders "esc"),
+    //    matching extract_pastes' documented choice.
+    let c4 = std.bytes.of_str("k\x1b")
+    let r4 = extract_host_color_scheme_reports(c4, Vec.new())
+    assert r4.0.len() == 0
+    assert r4.1.len() == 2 && r4.1[1] == 27
+    assert r4.2.len() == 0
+    // 4. Other CSI sequences pass through untouched (no false positives):
+    //    \x1b[?998;1n and \x1b[997;1n are not the reports (herdr treats
+    //    them as Unsupported, raw_input.rs:1958-1971).
+    let c5 = std.bytes.of_str("\x1b[?998;1n\x1b[997;1n\x1b[A")
+    let r5 = extract_host_color_scheme_reports(c5, Vec.new())
+    assert r5.0.len() == 0
+    assert r5.1.len() == c5.len()
+    assert r5.2.len() == 0
 }
 
 // --- P6j item 3: kitty-protocol / modified-chord fidelity -------------------

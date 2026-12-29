@@ -179,11 +179,13 @@ pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) 
                     let style: client.ansi.CellStyle = client.ansi.CellStyle { fg: cell.fg, bg: cell.bg, modifier: cell.modifier }
                     // P10/UG14: the server-computed cursor (CursorState —
                     // wire.rs:749-759; the CJK reveal is server-side) —
-                    // render it on its cell: block shapes reverse the
-                    // colors, underline shapes add the underline modifier
-                    // (bar shapes approximate with reverse — documented).
+                    // render it on its cell: the DECSCUSR underline family
+                    // (3 blinking / 4 steady — model.rs:1015-1035 to_decscusr)
+                    // adds the underline modifier; block shapes (1, 2), bar
+                    // shapes (5, 6, approximated) and default (0) reverse the
+                    // colors. (R4 fix: 2 is steady BLOCK, not underline.)
                     if surface.cursor_visible && row == surface.cursor_y && c == surface.cursor_x {
-                        if surface.cursor_shape == 2 || surface.cursor_shape == 4 {
+                        if surface.cursor_shape == 3 || surface.cursor_shape == 4 {
                             style.modifier = style.modifier | client.ansi.MOD_UNDERLINED
                         } else {
                             style.modifier = style.modifier | client.ansi.MOD_REVERSED
@@ -596,17 +598,24 @@ test "P10/UG14: surface_line renders the cursor overlay" {
     cells.push(client.endpoint.PopupCell { symbol: "c", fg: 0, bg: 0, modifier: 0, skip: false })
     let base = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     let cur = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 1 }
-    let cur_u = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 2 }
+    let cur_u = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 4 }
+    let cur_b = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 2 }
+    let cur_u3 = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells.clone(), panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: true, cursor_shape: 3 }
     let line_plain = surface_line(base, 0, 6)
     let line_cur = surface_line(cur, 0, 6)
     let line_u = surface_line(cur_u, 0, 6)
     // The visible content is unchanged; the cursor cell carries a style
-    // change (block: reverse; underline shape: the underline modifier).
+    // change (DECSCUSR family mapping — R4 fix: 1,2 block / 5,6 bar / 0
+    // default reverse; 3,4 underline family the underline modifier).
     assert client.render.strip_rev(line_plain).contains("abc")
     assert client.render.strip_rev(line_cur).contains("abc")
     assert client.render.strip_rev(line_u).contains("abc")
     assert line_plain != line_cur
     assert line_cur != line_u
+    // Shape 2 (steady block) renders like shape 1 (block family: reverse).
+    assert surface_line(cur_b, 0, 6) == line_cur
+    // Shape 3 (blinking underline) renders like shape 4 (underline family).
+    assert surface_line(cur_u3, 0, 6) == line_u
     // An invisible cursor renders exactly like the base.
     let cur_off = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 3, height: 1, cells: cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 1, cursor_y: 0, cursor_visible: false, cursor_shape: 1 }
     assert surface_line(cur_off, 0, 6) == line_plain

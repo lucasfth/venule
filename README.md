@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/venule-logo.jpg" alt="venule" width="180">
+</p>
+
 <h1 align="center">venule</h1>
 
 <p align="center">

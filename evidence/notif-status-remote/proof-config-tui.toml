@@ -1,0 +1,16 @@
+# P-AUDIT V3 proof scratch config — catppuccin, no onboarding, the toast
+# delivery under test. Mirrors the P8/P9 proof-config shape.
+onboarding = false
+
+[theme]
+name = "catppuccin"
+
+[ui]
+prompt_new_tab_name = false
+
+[ui.toast]
+delivery = "herdr"
+
+[keys]
+prefix = "ctrl+b"
+goto = []

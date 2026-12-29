@@ -1,0 +1,3 @@
+32850 32323 /usr/bin/osascript -e on run
+33078 32323 /usr/bin/osascript -e on run
+33078 32323 (osascript)   

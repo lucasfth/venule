@@ -14,10 +14,18 @@ namespace client.search
 // Mirrored herdr rules (grounding in DESIGN-p6d-search.md §1.3-§1.4):
 //   - literal substring (herdr regex-escapes the query);
 //   - case-insensitive UNLESS the query contains an uppercase char
-//     (herdr: query.chars().any(char::is_uppercase); venule detects ASCII
-//     uppercase only — documented divergence, same ASCII-fold pattern as
-//     the picker);
-//   - non-overlapping left-to-right matches (regex find_iter semantics);
+//     (herdr: query.chars().any(char::is_uppercase) — the Unicode Upper
+//     property; venule detects it via simple case mappings, R5 fix);
+//     case-insensitive matching folds with std.text.fold_char (simple
+//     Unicode folding — herdr's regex crate uses FULL folding; the ß/ﬁ/
+//     final-sigma residual is documented);
+//   - cell-aligned matches (herdr to_match, terminal.rs:857-877: a match
+//     must start at a cell's first scalar and end at its last scalar —
+//     mid-cell boundaries fail the span binary searches and are dropped);
+//     venule applies the equivalent UAX #29 cluster rule via
+//     client.unicode.cluster_start_flags;
+//   - non-overlapping left-to-right matches (regex find_iter semantics;
+//     a dropped mid-cell match does not re-expose its tail);
 //   - forward target = first match whose START is strictly after the
 //     origin; backward = last match whose END is strictly before it;
 //     points compare (row, col) lexicographically;
@@ -46,24 +54,31 @@ pub struct SearchResult {
     pub current_global: u64 // index of the target among ALL matches
 }
 
-// Any ASCII uppercase codepoint. herdr uses Unicode char::is_uppercase;
-// venule approximates with ASCII (documented divergence — a query like
-// "Étoile" would be case-insensitive here, case-sensitive in herdr).
+// Any Unicode-uppercase codepoint. herdr: query.chars().any(
+// char::is_uppercase) — Rust's Unicode Upper property. Venule detects it
+// through simple case mappings: c is uppercase when its simple lowercase
+// differs from c AND its simple uppercase is c — identical to the Upper
+// property for every scalar carrying a simple lowercase mapping (the
+// theoretical gap — Upper-property scalars without one — is empty across
+// common scripts).
 pub fn has_uppercase(s: str) -> bool {
     let n = s.len()
     let i: u64 = 0
     while i < n {
-        let b = s.byte(i)
-        if b >= 65 && b <= 90 { return true }
-        i = i + 1
+        let d = std.text.decode_char(s, i)
+        let c = d.c
+        if std.text.lower_char(c) != c && std.text.upper_char(c) == c { return true }
+        i = i + d.len
     }
     false
 }
 
-// Fold ASCII uppercase to lowercase (byte-safe: continuation bytes are
-// >= 128 and never in the A-Z range). Same pattern as client.main.
+// Simple case folding (CaseFolding.txt C+S via std.text.fold_char —
+// 1:1 per scalar, keeping the codepoint-indexed matching sound). herdr's
+// regex case_insensitive uses FULL Unicode folding; the simple/full gap
+// (ß↔ss, ﬁ↔fi ligatures, final sigma) is a documented residual.
 priv fn fold(c: u32) -> u32 {
-    if c >= 65 && c <= 90 { c + 32 } else { c }
+    std.text.fold_char(std.text.Char(c))
 }
 
 // Every match of the (pre-folded) query in `lines`, document order.
@@ -78,6 +93,9 @@ priv fn all_matches(lines: Vec<str>, qfold: Vec<u32>, case_sensitive: bool) -> (
         let chars: Vec<u32> = Vec.new()
         for c: u32 in lines[r].chars() { chars.push(c) }
         let n = chars.len()
+        // UAX #29 cluster-boundary flags for the herdr to_match cell-
+        // alignment rule (one entry per codepoint; 1 = cluster start).
+        let flags = client.unicode.cluster_start_flags(lines[r])
         let j: u64 = 0
         while j + qlen <= n {
             let hit = true
@@ -89,7 +107,15 @@ priv fn all_matches(lines: Vec<str>, qfold: Vec<u32>, case_sensitive: bool) -> (
                 k = k + 1
             }
             if hit {
-                out.push(Match { row: r, sc: j, ec: j + qlen - 1 })
+                // herdr's to_match cell-alignment rule (terminal.rs:857-
+                // 877): the match must start at a cluster's first scalar
+                // and end at its last — mid-cell boundaries are dropped.
+                // The scan resumes after the match regardless (find_iter
+                // semantics): a dropped match does not re-expose its tail.
+                let ec = j + qlen - 1
+                if flags[j] == 1 && (ec + 1 == n || flags[ec + 1] == 1) {
+                    out.push(Match { row: r, sc: j, ec: ec })
+                }
                 j = j + qlen
             } else {
                 j = j + 1
@@ -168,6 +194,41 @@ pub fn search_window(lines: Vec<str>, query: str, forward: bool, cursor_row: u64
     SearchResult { found: true, matches, total, current: target - start, current_global: target }
 }
 
+// R6/K4: do `matches` still describe the query text in `lines`? Used by
+// the copy-mode live refresh: herdr's matches stand in absolute retained-
+// row space — appends never shift them and stale async results are
+// dropped on revision change (copy_mode.rs:427). Venule's are snapshot
+// indices; the 1000-line window's eviction shifts them under a pinned
+// position. The refresh KEEPS the window only when every match still
+// folds to the query at its (row, sc..=ec); otherwise it recomputes.
+pub fn matches_valid(lines: Vec<str>, matches: Vec<Match>, query: str, case_sensitive: bool) -> bool {
+    let qraw: Vec<u32> = Vec.new()
+    for c: u32 in query.chars() { qraw.push(c) }
+    let qlen = qraw.len()
+    if qlen == 0 { return true }
+    let i: u64 = 0
+    while i < matches.len() {
+        let m = matches[i]
+        if m.row >= lines.len() { return false }
+        let chars: Vec<u32> = Vec.new()
+        for c: u32 in lines[m.row].chars() { chars.push(c) }
+        if m.ec >= chars.len() { return false }
+        if m.ec - m.sc + 1 != qlen { return false }
+        let k: u64 = 0
+        let ok = true
+        while k < qlen {
+            let a = chars[m.sc + k]
+            let b = if case_sensitive { a } else { fold(a) }
+            let q = if case_sensitive { qraw[k] } else { fold(qraw[k]) }
+            if b != q { ok = false }
+            k = k + 1
+        }
+        if !ok { return false }
+        i = i + 1
+    }
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Fixture tests (no server needed).
 // ---------------------------------------------------------------------------
@@ -182,14 +243,84 @@ priv fn fixture_lines() -> Vec<str> {
     lines
 }
 
-test "has_uppercase detects ASCII uppercase only" {
+test "has_uppercase is Unicode-aware (herdr char::is_uppercase)" {
     assert has_uppercase("SNIPER")
     assert has_uppercase("aBc")
+    assert has_uppercase("Étoile") // U+00C9 — simple-lowercase differs
+    assert has_uppercase("ÅNGSTRÖM")
     assert !has_uppercase("sniper")
+    assert !has_uppercase("café") // precomposed lowercase é
+    assert !has_uppercase("straße") // ß: simple lower == simple upper == self
+    assert !has_uppercase("漢字") // CJK carries no case
     assert !has_uppercase("")
     assert !has_uppercase("123 _-")
 }
 
+test "matches_valid detects stale snapshot positions (R6/K4)" {
+    let lines: Vec<str> = Vec.new()
+    lines.push("beta SNIPER-ALPHA two")
+    let matches: Vec<Match> = Vec.new()
+    matches.push(Match { row: 0, sc: 5, ec: 16 })
+    // Same content: valid.
+    assert matches_valid(lines, matches, "SNIPER-ALPHA", true)
+    // Appended line: the retained match still stands (herdr append parity).
+    let lines2: Vec<str> = Vec.new()
+    lines2.push("beta SNIPER-ALPHA two")
+    lines2.push("gamma four SNIPER-ALPHA five")
+    assert matches_valid(lines2, matches, "SNIPER-ALPHA", true)
+    // Eviction shift: row 0 is now a different line -> the range folds to
+    // "four SNIPER" != the query -> invalid.
+    let lines3: Vec<str> = Vec.new()
+    lines3.push("gamma four SNIPER-ALPHA five")
+    lines3.push("beta SNIPER-ALPHA two")
+    assert !matches_valid(lines3, matches, "SNIPER-ALPHA", true)
+    // The Unicode case rule: a case-insensitive match still folds.
+    let lines4: Vec<str> = Vec.new()
+    lines4.push("beta sniper-alpha two")
+    assert matches_valid(lines4, matches, "SNIPER-ALPHA", false)
+    // An empty match list is trivially valid.
+    assert matches_valid(lines, empty_matches(), "SNIPER-ALPHA", true)
+}
+
+test "unicode case-insensitive matching follows the herdr rule" {
+    // herdr's vector (terminal.rs:3901 retained_text_search_is_literal_
+    // and_unicode_case_aware): "CAFÉ a.b" — the case rule keys off the
+    // QUERY's uppercase chars, and matching is literal (regex-escaped).
+    let lines: Vec<str> = Vec.new()
+    lines.push("CAFÉ a.b")
+    lines.push("café again")
+    // "café" carries no uppercase -> case-insensitive -> both rows match.
+    let r = search_window(lines, "café", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r.found && r.total == 2
+    // "CAFÉ" carries an uppercase -> case-sensitive -> only row 0.
+    let r2 = search_window(lines, "CAFÉ", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r2.found && r2.total == 1 && r2.matches[0].row == 0
+    // Literal, not regex: "a?b" does not match "a.b"; "a.b" does.
+    let r3 = search_window(lines, "a?b", true, 0, 0, false, 0, 0, 0, 1024)
+    assert !r3.found
+    let r4 = search_window(lines, "a.b", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r4.found && r4.total == 1 && r4.matches[0].row == 0
+}
+
+test "matches are cell-aligned (herdr to_match boundary rule)" {
+    // herdr's test line (terminal.rs:3840): A | 界 (wide) | e+U+0301 | Z —
+    // cells, not scalars.
+    let lines: Vec<str> = Vec.new()
+    lines.push("A\u{754C}e\u{301}Z")
+    // 界 + e + mark: starts at 界 (cell head), ends at the mark (cell last
+    // scalar) -> one match. herdr reports grid cols 1..3; venule reports
+    // the same CHARACTERS as codepoint indices 1..3.
+    let r = search_window(lines, "\u{754C}e\u{301}", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r.found && r.total == 1
+    assert r.matches[0].sc == 1 && r.matches[0].ec == 3
+    // A lone combining mark starts mid-cell -> herdr's binary searches
+    // miss -> no match (herdr asserts the same query empty).
+    let r2 = search_window(lines, "\u{301}", true, 0, 0, false, 0, 0, 0, 1024)
+    assert !r2.found && r2.total == 0
+    // e + mark: cell-aligned on both ends -> match.
+    let r3 = search_window(lines, "e\u{301}", true, 0, 0, false, 0, 0, 0, 1024)
+    assert r3.found && r3.total == 1 && r3.matches[0].sc == 2 && r3.matches[0].ec == 3
+}
 test "search_window forward finds the next match past the cursor and counts exactly" {
     let lines = fixture_lines()
     // Cursor on row 0 (above every match): forward finds the FIRST match.

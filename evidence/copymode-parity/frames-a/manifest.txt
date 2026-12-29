@@ -1,0 +1,14 @@
+frame-01-80x24.txt size=80x24
+frame-02-80x24.txt size=80x24
+frame-03-80x24.txt size=80x24
+frame-04-80x24.txt size=80x24
+frame-05-80x24.txt size=80x24
+frame-06-80x24.txt size=80x24
+frame-07-80x24.txt size=80x24
+frame-08-80x24.txt size=80x24
+frame-09-80x24.txt size=80x24
+frame-10-80x24.txt size=80x24
+frame-11-80x24.txt size=80x24
+frame-12-79x24.txt size=79x24
+frame-13-79x24.txt size=79x24
+frame-14-79x24.txt size=79x24

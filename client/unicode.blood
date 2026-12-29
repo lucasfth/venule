@@ -1,0 +1,208 @@
+namespace client.unicode
+
+// ---------------------------------------------------------------------------
+// client.unicode — herdr copy-mode width/cell-model parity (audit R5).
+//
+// herdr's copy mode addresses GRID CELLS: cursor/selection/search coordinates
+// are terminal grid columns, a wide (CJK/emoji) character occupies two cells
+// with a SpacerTail continuation cell, and combining marks share the
+// preceding cell (src/pane/terminal.rs RetainedTextBuffer::build — the
+// search buffer skips SpacerTail cells and maps each cell to one text span).
+// The width model is ghostty's unicode_codepoint_width (UAX #11 East Asian
+// Width + UTS #51 emoji presentation) — the same model Blood's
+// std.text.char_width / grapheme_width implement (the P6i grounding in
+// render.blood's header).
+//
+// Venule's internal copy-mode column space stays CODEPOINT-indexed (P6b) and
+// its snapshot lines come from pane.read (right-trimmed, no spacer cells).
+// This module bridges the two worlds wherever herdr's width model changes
+// the TARGET of an operation:
+//
+//   first_non_blank_cp — herdr's first_non_blank_col (src/copy_mode.rs:3-14,
+//     the `^` motion): the first non-Unicode-whitespace codepoint.
+//   last_character_cp — herdr's last_character_col (src/copy_mode.rs:16-27,
+//     the `$` motion): the last codepoint with non-zero cell width
+//     (trailing combining marks are skipped).
+//   col_to_cp — maps a screen GRID column (mouse events arrive in frame
+//     grid columns) to the codepoint index of the cell covering it; a wide
+//     character's tail cell maps to its head character; a column past the
+//     line end clamps to the last codepoint (venule's existing P6b clamp —
+//     herdr would anchor on the padding cell instead, documented).
+//   cluster_start_flags — per-codepoint UAX #29 cluster-boundary flags for
+//     client.search's cell-alignment match filter (herdr's to_match binary
+//     search rule, src/pane/terminal.rs:857-877: a match must start at a
+//     cell's first scalar and end at a cell's last scalar).
+// ---------------------------------------------------------------------------
+
+// herdr's char_cell_width (src/copy_mode.rs:29-31): the cell width floored
+// at 1 — combining marks count as one cell for the leading-whitespace scan.
+pub fn cell_width(c: u32) -> u64 {
+    let w: u64 = std.text.char_width(std.text.Char(c))
+    if w > 0 { w } else { 1 }
+}
+
+// The codepoint index of the first non-whitespace codepoint — herdr's
+// first_non_blank_col target for the `^` motion, expressed in venule's
+// codepoint column space (herdr returns the same character's grid column).
+// Unicode White_Space (Rust char::is_whitespace == std.text.is_whitespace);
+// an empty or all-whitespace line yields 0 (herdr's None -> unwrap_or(0)).
+pub fn first_non_blank_cp(line: str) -> u64 {
+    let idx: u64 = 0
+    for c: u32 in line.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { return idx }
+        idx = idx + 1
+    }
+    0
+}
+
+// The codepoint index of the last codepoint with non-zero cell width —
+// herdr's last_character_col target for the `$` motion (zero-width scalars
+// are skipped; an empty/all-zero-width line yields 0, herdr's None -> 0).
+// NOTE: herdr computes this over the EXTRACTED padded grid row, so its
+// target is the last padding space cell (the pane's right edge); venule's
+// snapshot lines are right-trimmed by pane.read, so the parity target is
+// the last visible character (documented divergence — the snapshot shape,
+// not the width model, causes it).
+pub fn last_character_cp(line: str) -> u64 {
+    let last: u64 = 0
+    let found = false
+    let idx: u64 = 0
+    for c: u32 in line.chars() {
+        if std.text.char_width(std.text.Char(c)) > 0 {
+            last = idx
+            found = true
+        }
+        idx = idx + 1
+    }
+    if found { last } else { 0 }
+}
+
+// The codepoint index of the cell covering grid column `col` (0-based
+// display cells within the line). Grapheme-aware (UAX #29 via
+// std.text.cluster_at): a wide character's tail cell and any cluster
+// continuation scalar map to the cell's HEAD codepoint. A column past the
+// line's total width clamps to the last codepoint index (the P6b mouse
+// clamp). Cells herdr counts as one wide regardless of scalar count (ZWJ
+// sequences, VS16 emoji) move one grid column per the cluster's rendered
+// width — the ghostty CellWide model.
+pub fn col_to_cp(line: str, col: u64) -> u64 {
+    let n = line.len()
+    if n == 0 { return 0 }
+    let nc: u64 = 0
+    for _ in line.chars() { nc = nc + 1 }
+    if nc == 0 { return 0 }
+    let cand: u64 = 0
+    let has = false
+    let ccol: u64 = 0 // the grid column of the current cluster's head cell
+    let byte_at: u64 = 0
+    let ci: u64 = 0
+    while byte_at < n {
+        let cl = std.text.cluster_at(line, byte_at)
+        if cl.width > 0 && col >= ccol && col < ccol + cl.width {
+            cand = ci
+            has = true
+        }
+        // Advance ci across this cluster's scalars.
+        let b = byte_at
+        while b < cl.end {
+            let d = std.text.decode_char(line, b)
+            b = b + d.len
+            ci = ci + 1
+        }
+        ccol = ccol + cl.width
+        byte_at = cl.end
+    }
+    if has { cand } else { nc - 1 }
+}
+
+// Per-codepoint cluster-boundary flags (one entry per codepoint): 1 when the
+// codepoint STARTS a grapheme cluster (UAX #29), 0 when it continues one.
+// For client.search's cell-alignment filter: herdr's to_match keeps only
+// matches whose byte range starts at a cell's first scalar and ends at a
+// cell's last scalar (binary searches on span.byte_start / span.byte_end —
+// a mid-cell boundary fails both). In codepoint space that is exactly
+// "flags[sc] == 1" AND "ec is its cluster's last scalar", the latter being
+// equivalent to "ec + 1 == len" or "flags[ec + 1] == 1".
+pub fn cluster_start_flags(line: str) -> Vec<u64> {
+    let flags: Vec<u64> = Vec.new()
+    let n = line.len()
+    let byte_at: u64 = 0
+    while byte_at < n {
+        let cl = std.text.cluster_at(line, byte_at)
+        let b = byte_at
+        let first = true
+        while b < cl.end {
+            let d = std.text.decode_char(line, b)
+            if first {
+                flags.push(1)
+                first = false
+            } else {
+                flags.push(0)
+            }
+            b = b + d.len
+        }
+        byte_at = cl.end
+    }
+    flags
+}
+
+// ---------------------------------------------------------------------------
+// Parity tests — vectors from herdr's own suite where they exist.
+// ---------------------------------------------------------------------------
+
+test "cell_width floors at one and reports CJK/emoji as two cells" {
+    assert client.unicode.cell_width(0x41) == 1 // 'A'
+    assert client.unicode.cell_width(0x754C) == 2 // 界 (East Asian Wide)
+    assert client.unicode.cell_width(0x1F680) == 2 // 🚀 (default emoji presentation)
+    assert client.unicode.cell_width(0x301) == 1 // combining mark: raw width 0 -> floored
+}
+
+test "first_non_blank_cp matches herdr first_non_blank_col targets" {
+    assert client.unicode.first_non_blank_cp("  x") == 2
+    assert client.unicode.first_non_blank_cp("\u{3000}x") == 1 // ideographic space (Unicode whitespace)
+    assert client.unicode.first_non_blank_cp("\u{00a0}y") == 1 // NBSP
+    assert client.unicode.first_non_blank_cp("\t z") == 2
+    // The TARGET is 漢 itself — non-whitespace at index 0 (herdr's grid
+    // column is also 0; leading CJK shifts only LATER columns).
+    assert client.unicode.first_non_blank_cp("漢字 x") == 0
+    assert client.unicode.first_non_blank_cp("  漢字") == 2 // herdr grid col 2 (two 1-cell spaces)
+    assert client.unicode.first_non_blank_cp("") == 0
+    assert client.unicode.first_non_blank_cp("   ") == 0
+}
+
+test "last_character_cp skips trailing zero-width scalars" {
+    assert client.unicode.last_character_cp("abc") == 2
+    // 'ab' + combining acute: the mark is zero-width, so the target is 'b'
+    // (herdr last_character_col -> the grid column of 'b', same character).
+    assert client.unicode.last_character_cp("ab\u{301}") == 1
+    assert client.unicode.last_character_cp("漢") == 0
+    assert client.unicode.last_character_cp("") == 0
+    assert client.unicode.last_character_cp("\u{301}") == 0 // nothing with width > 0 -> herdr None -> 0
+}
+
+test "col_to_cp maps grid columns to cell-head codepoints" {
+    // herdr's test line (terminal.rs:3840 retained_text_search_maps_wide_
+    // and_combining_graphemes_to_cells): A | 界 (wide, cols 1-2) | e+U+0301
+    // (col 3) | Z (col 4).
+    let line = "A\u{754C}e\u{301}Z"
+    assert client.unicode.col_to_cp(line, 0) == 0 // A
+    assert client.unicode.col_to_cp(line, 1) == 1 // 界 head cell
+    assert client.unicode.col_to_cp(line, 2) == 1 // 界 tail cell -> the head character
+    assert client.unicode.col_to_cp(line, 3) == 2 // e (the mark shares its cell)
+    assert client.unicode.col_to_cp(line, 4) == 4 // Z
+    assert client.unicode.col_to_cp(line, 99) == 4 // past the end -> last codepoint (P6b clamp)
+    assert client.unicode.col_to_cp("", 0) == 0
+}
+
+test "cluster_start_flags marks UAX #29 cluster boundaries" {
+    let f = client.unicode.cluster_start_flags("A\u{754C}e\u{301}Z")
+    assert f.len() == 5
+    assert f[0] == 1 && f[1] == 1 && f[2] == 1 && f[3] == 0 && f[4] == 1
+    // An emoji ZWJ sequence is ONE cluster: only the first scalar starts it.
+    let g = client.unicode.cluster_start_flags("\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}")
+    assert g.len() == 5
+    assert g[0] == 1 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0
+    // ASCII: every scalar is its own cluster.
+    let h = client.unicode.cluster_start_flags("abc")
+    assert h.len() == 3 && h[0] == 1 && h[1] == 1 && h[2] == 1
+}

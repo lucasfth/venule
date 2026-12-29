@@ -1,0 +1,30 @@
+┌─ Herdr Omni ─────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│   Herdr Omni  v0.17.2       Ctrl+Y preview · tab switch · esc                                                        │
+│   owndownupupw6bsescgdowndowndowndowndownupupw6bsescs4   qqq                                                         │
+│   [All] (0)  Workspaces (0)   Agents (0)   Tabs (0)   Actions                                                        │
+│                                                                                                                      │
+│   No results match your search.                                                                                      │
+│   Search session content · Ctrl+F or click                                                                           │
+│                                                                                                                      │
+│                                                                                                                      │
+│   enter/click select   ↑/↓ move                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└─ keys go to omni · popup closes on select/cancel ────────────────────────────────────────────────────────────────────┘

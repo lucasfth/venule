@@ -1,0 +1,7 @@
+frame-01-65x30.txt size=65x30
+frame-02-65x30.txt size=65x30
+frame-03-65x30.txt size=65x30
+frame-04-65x30.txt size=65x30
+frame-05-65x30.txt size=65x30
+frame-06-65x30.txt size=65x30
+frame-07-65x30.txt size=65x30

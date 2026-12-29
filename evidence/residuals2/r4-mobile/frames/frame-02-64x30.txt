@@ -1,0 +1,30 @@
+ ○ no workspace                                  tab 1│ switch  
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+waiting for server pane surface (endpoint degraded?) — pane inpu
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+                                                                
+[0;38;2;108;112;134;48;2;24;24;37mconfig: 10 keybind overrides from /Users/lucasfreytorreshanson/.[0m

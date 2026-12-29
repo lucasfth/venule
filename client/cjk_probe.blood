@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("PROBE focus_before=${focus_before} panes=${pl.len()}")
 
         // 1. scratch tab (focus:true so the endpoint projects it).
-        let ids = client.api.tab_create("venule-cjk-probe", true) ?? ("", "")
+        let ids = client.api.tab_create("venule-cjk-probe", true, "") ?? ("", "")
         let tab_id = ids.0
         let pane_id = ids.1
         std.sys.Stdio.eprintln("PROBE scratch tab=${tab_id} pane=${pane_id}")

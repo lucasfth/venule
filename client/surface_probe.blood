@@ -61,7 +61,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // way — create an UNFOCUSED tab (no focus move, no pane content
             // change), drain again, then close it.
             std.sys.Stdio.eprintln("PROBE no passive surface — triggering via scratch tab.create (focus:false)")
-            let ids = client.api.tab_create("venule-probe", false) ?? ("", "")
+            let ids = client.api.tab_create("venule-probe", false, "") ?? ("", "")
             std.sys.Stdio.eprintln("PROBE tab.create: ${ids.0}")
             let deadline2_ns: u64 = timer.elapsed_ns() + 1_500_000_000
             loop {

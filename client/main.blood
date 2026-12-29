@@ -3415,7 +3415,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     search_current: search_current,
                     search_has_current: search_has_current,
                     styles: copy_styles.clone(),
-                    note: note.clone()
+                    note: note.clone(),
+                    // R5/K5: herdr's search highlighting is palette-driven
+                    // (composition.rs:740-800) — pass the resolved theme.
+                    palette: active_palette.clone()
                 }
                 let cout = ""
                 cout.push("\x1b[H")

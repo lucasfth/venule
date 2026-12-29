@@ -1,0 +1,1 @@
+ 1716 20:03:25 /Users/lucasfreytorreshanson/.local/libexec/herdr-patched server

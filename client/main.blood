@@ -269,6 +269,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
         let total = panes.len()
         let sel = if panes.len() > 0 { initial_selection(panes, args.pane) } else { 0 }
+        // S3: typed sidebar selection — the selected workspace entry's
+// workspace_id ("" = none), independent of the pane selection (sel):
+// herdr's selected_workspace_id vs pane focus (composition.rs:72,
+// sidebar.rs:313-318). Workspace-row clicks and next/prev_workspace set
+// it; the entry renders with selection_bg while it is set.
+        let sel_ws = ""
         let (rows, cols) = client.host.size_rows_cols()
 
         let machine = client.host.host_name()
@@ -627,9 +633,17 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher = msf
             mobile_switcher_scroll = msc
         }
+        // Audit R1: the cell-diff blitter state (herdr BlitEncoder parity —
+        // render.blood); the first blit is a full redraw (invalid buffer).
+        let blitter = client.render.blit_new()
         // Initial render so the view appears immediately.
         let (tstrip_i, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, 0, false)
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_i, false, Vec.new(), 0, false)
+        // Audit R1: the frame body rides the cell-diff blitter (herdr
+        // BlitEncoder parity — render.blood); S3: sel_ws rides the frame call.
+        let ib = client.render.blit(mut blitter, render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_i, false, Vec.new(), 0, false), rows, cols)
+        if ib.len() > 0 {
+            let _: i64 = client.host.write(ib)
+        }
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -706,6 +720,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 term_last_seq = ep_session.term_seq
                 let fv = client.attachmode.frame_view(ep_session.term_bytes.clone(), ep_session.term_full)
                 let _: i64 = client.host.write(fv)
+                blitter.valid = false // the passthrough frame wiped the grid the buffer describes
             }
             // P10/UG14: the IME input-source reconcile (herdr
             // input_source.rs) — the desired vs active state + the pending
@@ -947,13 +962,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             // anchor (Selection::anchor take-and-replace,
                             // mouse.rs:2265-2269); the cursor IS the selection
                             // end. Map the screen cell to the snapshot:
-                            // abs_row = copy_top + (row-1), col = (col-2),
-                            // both clamped.
+                            // abs_row = copy_top + (row-1). R5: the frame
+                            // grid column (col-2) maps through the cell
+                            // width model — on CJK rows screen columns are
+                            // NOT codepoint indices (client.unicode.col_to_cp;
+                            // herdr anchors exact grid cells — mouse.rs
+                            // selection points + copy_mode.rs enter_copy_mode).
                             let abs_raw = copy_top + (me.row - 1)
                             let ar = if abs_raw < n_lines { abs_raw } else { n_lines - 1 }
-                            let ln = client.render.codepoint_count(copy_lines[ar])
                             let raw_col = me.col - 2
-                            let ac = if raw_col < ln { raw_col } else { if ln > 0 { ln - 1 } else { 0 } }
+                            let ac = client.unicode.col_to_cp(copy_lines[ar], raw_col)
                             copy_sel_active = true
                             copy_sel_linewise = false
                             copy_sel_anchor_row = ar
@@ -973,9 +991,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             let vr2 = if vr < content_rows { vr } else { content_rows - 1 }
                             let abs_raw2 = copy_top + vr2
                             let ar2 = if abs_raw2 < n_lines { abs_raw2 } else { n_lines - 1 }
-                            let ln2 = client.render.codepoint_count(copy_lines[ar2])
                             let raw_col2 = if me.col >= 2 { me.col - 2 } else { 0 }
-                            let ac2 = if raw_col2 < ln2 { raw_col2 } else { if ln2 > 0 { ln2 - 1 } else { 0 } }
+                            // R5: the same width-aware column mapping as DOWN.
+                            let ac2 = client.unicode.col_to_cp(copy_lines[ar2], raw_col2)
                             copy_cursor = ar2
                             copy_col = ac2
                             if me.row <= 1 { mouse_edge = -1 }
@@ -1066,7 +1084,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     // split -> pane. Screen coords: the sidebar column is
                     // cols 0..sb_w-1 on every row; the desktop starts at
                     // sb_w (row 0 = its tab bar; rows 1.. map to surface
-                    // rows sy = row-1 with a desktop-local sx).
+                    // rows sy = row-1 with a desktop-local sx). S3: the
+                    // workspace/agent row hits are typed (row_hits from the
+                    // unified sidebar_layout) — a workspace-row press
+                    // completes with workspace_focus + the typed selection.
                     if total == 0 { continue }
                     let sb_w = if ep_tiled { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { if sidebar_mode { cols } else { 0 } }
                     let in_sidebar_col = sb_w > 0 && me.col < sb_w
@@ -1078,6 +1099,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     let surf = ep_session.surface
                     // --- sidebar column: rows, scrollbar, grouping toggle ---
                     if in_sidebar_col && me.row >= 1 && me.row + 1 < rows {
+                        // S3 (B-side exclusion kept): the navigate overlay
+                        // owns the left column — sidebar row routing is
+                        // disabled while it is open; the click is consumed.
+                        if navigate_active { continue }
                         // The layout for hit testing (the same inputs
                         // render_once draws from).
                         let sb_groups = client.sidebar.attach_tokens(groups, ep_session.snapshot.workspaces)
@@ -1090,7 +1115,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                 }
                             }
                         }
-                        let slayout = client.sidebar.sidebar_layout(rows, sb_w, sb_groups, sel, total, panes[sel].pane_id.clone(), "", active_palette, client.config.ui_sidebar_space_rows(cfg), collapsed_groups, sidebar_scroll, sidebar_scroll_manual, ep_session.snapshot.focused_workspace_id.clone())
+                        let slayout = client.sidebar.sidebar_layout(rows, sb_w, sb_groups, sel, sel_ws, total, panes[sel].pane_id.clone(), "", active_palette, client.config.ui_sidebar_space_rows(cfg), collapsed_groups, sidebar_scroll, sidebar_scroll_manual, ep_session.snapshot.focused_workspace_id.clone())
                         if me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT {
                             // herdr's order: the scrollbar track (mouse.rs:
                             // 1977-2000) before the group toggle (2091-2099)
@@ -1178,7 +1203,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             if sidebar_press_active {
                                 sidebar_press_active = false
                                 let wok = client.api.workspace_focus(sidebar_press_ws.clone()) ?? false
-                                if wok { note = "workspace ${sidebar_press_ws}"; note_ticks = 30 } else { note = "ERR workspace.focus"; note_ticks = 20 }
+                                // S3: the completed workspace-row press also
+                                // selects the entry (the typed row identity).
+                                if wok { sel_ws = sidebar_press_ws.clone(); note = "workspace ${sidebar_press_ws}"; note_ticks = 30 } else { note = "ERR workspace.focus"; note_ticks = 20 }
                             }
                             // herdr: an Up anywhere completes a pending tab
                             // press (mouse.rs:1376-1386).
@@ -1342,7 +1369,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         if sidebar_press_active {
                             sidebar_press_active = false
                             let wok = client.api.workspace_focus(sidebar_press_ws.clone()) ?? false
-                            if wok { note = "workspace ${sidebar_press_ws}"; note_ticks = 30 } else { note = "ERR workspace.focus"; note_ticks = 20 }
+                        // S3: the completed workspace-row press also selects
+                        // the entry (the typed row identity).
+                        if wok { sel_ws = sidebar_press_ws.clone(); note = "workspace ${sidebar_press_ws}"; note_ticks = 30 } else { note = "ERR workspace.focus"; note_ticks = 20 }
                         }
                         // herdr: an Up completes a pending tab press with
                         // tab.focus (mouse.rs:1376-1386); a moved press was
@@ -2048,7 +2077,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         let target_ws = if wsn > 0 && navigate_ws < wsn { workspaces[navigate_ws].workspace_id.clone() } else { "" }
                         if !target_ws.is_empty() {
                             let fok = client.api.workspace_focus(target_ws.clone()) ?? false
-                            if fok && ppane_ids.len() > 0 && navigate_pane < ppane_ids.len() { let _pok = client.api.pane_focus(ppane_ids[navigate_pane].clone()) ?? false }
+                            if fok {
+                                // S3: the pane preview FOLLOWS the workspace move —
+                                // focus the target workspace's first previewed pane
+                                // (navigate_pane was reset to 0 by the move above),
+                                // not the stale pre-move ppane_ids (whose first pane
+                                // belongs to the previous workspace and would drag
+                                // the workspace focus back). herdr's live focus
+                                // route previews the TARGET workspace's panes.
+                                let tptab = ""
+                                for i in 0..ep_session.snapshot.workspaces.len() {
+                                    if ep_session.snapshot.workspaces[i].workspace_id == target_ws { tptab = ep_session.snapshot.workspaces[i].active_tab_id.clone() }
+                                }
+                                let tpids: Vec<str> = Vec.new()
+                                for i in 0..panes.len() {
+                                    if panes[i].workspace_id == target_ws && (tptab.is_empty() || panes[i].tab_id == tptab) { tpids.push(panes[i].pane_id.clone()) }
+                                }
+                                if tpids.len() > 0 && navigate_pane < tpids.len() { let _pok = client.api.pane_focus(tpids[navigate_pane].clone()) ?? false }
+                            }
                         }
                         continue
                     }
@@ -2381,13 +2427,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             if copy_cursor > 0 { copy_cursor = copy_cursor - 1 }
                             if copy_cursor < copy_top { copy_top = copy_cursor }
                             if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
-                            let nl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
-                            if copy_col >= nl { copy_col = if nl > 0 { nl - 1 } else { 0 } }
+                            // R5: herdr's move_copy_cursor (copy_mode.rs:466-497)
+                            // preserves the column across row deltas — no clamp
+                            // to the new line's length.
                         } else if label == "down" || label == "j" {
                             if copy_cursor < max_row { copy_cursor = copy_cursor + 1 }
                             if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
-                            let nl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
-                            if copy_col >= nl { copy_col = if nl > 0 { nl - 1 } else { 0 } }
+                            // R5: the column is preserved across the row delta
+                            // (herdr move_copy_cursor, copy_mode.rs:466-497).
                         } else if label == "left" || label == "h" {
                             if copy_col > 0 { copy_col = copy_col - 1 }
                         } else if label == "right" || label == "l" {
@@ -2407,28 +2454,32 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         } else if label == "g" {
                             copy_cursor = 0
                             copy_top = 0
-                            copy_col = 0
+                            // R5: herdr's move_copy_history preserves the column
+                            // (copy_mode.rs:520-537) — no reset here.
                         } else if label == "G" {
                             copy_cursor = max_row
                             copy_top = max_top
-                            copy_col = 0
+                            // R5: the column is preserved (herdr
+                            // move_copy_history, copy_mode.rs:520-537).
                         } else if label == "home" || label == "0" {
                             copy_col = 0
                         } else if label == "end" || label == "$" {
-                            copy_col = if cur_len > 0 { cur_len - 1 } else { 0 }
+                            // R5: herdr's LineEnd motion targets
+                            // last_character_col (copy_mode.rs:16-27) — the
+                            // last codepoint with non-zero cell width (a
+                            // trailing combining mark is skipped). Herdr
+                            // computes over the padded grid row; venule's
+                            // snapshot is right-trimmed, so the parity target
+                            // is the last visible character (documented).
+                            let ln_end = if n_lines > 0 { copy_lines[copy_cursor].clone() } else { "" }
+                            copy_col = client.unicode.last_character_cp(ln_end)
                         } else if label == "^" {
+                            // R5: herdr's FirstNonBlank motion targets
+                            // first_non_blank_col (copy_mode.rs:3-14) — the
+                            // first non-Unicode-whitespace codepoint (the old
+                            // scan skipped only space/tab).
                             let ln = if n_lines > 0 { copy_lines[copy_cursor].clone() } else { "" }
-                            let idx: u64 = 0
-                            let fnb: u64 = 0
-                            let found = false
-                            for c: u32 in ln.chars() {
-                                if !found && c != 32 && c != 9 {
-                                    fnb = idx
-                                    found = true
-                                }
-                                idx = idx + 1
-                            }
-                            copy_col = if found { fnb } else { 0 }
+                            copy_col = client.unicode.first_non_blank_cp(ln)
                         } else if label == "w" {
                             // P6i item 4: next word start (herdr copy_mode.rs:
                             // 233-235, PaneCopyMotion::NextWordStart). herdr
@@ -2484,8 +2535,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             let (wr, wc) = client.render.copy_paragraph_motion(copy_lines, copy_cursor, copy_col, -1)
                             copy_cursor = wr
                             copy_col = wc
-                            let pnl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
-                            if copy_col >= pnl { copy_col = if pnl > 0 { pnl - 1 } else { 0 } }
+                            // R5: herdr's paragraph motion preserves the column
+                            // verbatim (panes.rs:372-381; the test
+                            // api_paragraph_motion_preserves_the_copy_cursor_column).
                             if copy_cursor < copy_top { copy_top = copy_cursor }
                             if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
                         } else if label == "}" {
@@ -2493,8 +2545,8 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             let (wr, wc) = client.render.copy_paragraph_motion(copy_lines, copy_cursor, copy_col, 1)
                             copy_cursor = wr
                             copy_col = wc
-                            let pnl = if n_lines > 0 { client.render.codepoint_count(copy_lines[copy_cursor]) } else { 0 }
-                            if copy_col >= pnl { copy_col = if pnl > 0 { pnl - 1 } else { 0 } }
+                            // R5: the column is preserved verbatim (herdr
+                            // paragraph motion, panes.rs:372-381).
                             if copy_cursor < copy_top { copy_top = copy_cursor }
                             if copy_cursor >= copy_top + content_rows { copy_top = copy_cursor - content_rows + 1 }
                         } else if label == "v" || label == " " {
@@ -3439,7 +3491,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         }
                                         let next = (cur + 1) % wsn
                                         let wok = client.api.workspace_focus(workspaces[next].workspace_id.clone()) ?? false
-                                        if wok { note = "focused workspace ${workspaces[next].workspace_id}" } else { note = "ERR workspace.focus failed" }
+                                        // S3: keyboard workspace-row selection — the
+// activated workspace's row becomes the selected entry.
+                                        if wok { sel_ws = workspaces[next].workspace_id.clone(); note = "focused workspace ${workspaces[next].workspace_id} (row)" } else { note = "ERR workspace.focus failed" }
                                         note_ticks = 20
                                         need_clear = true
                                     } else {
@@ -3457,7 +3511,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         }
                                         let next = (cur + wsn - 1) % wsn
                                         let wok = client.api.workspace_focus(workspaces[next].workspace_id.clone()) ?? false
-                                        if wok { note = "focused workspace ${workspaces[next].workspace_id}" } else { note = "ERR workspace.focus failed" }
+                                        // S3: keyboard workspace-row selection (see
+// NextWorkspace).
+                                        if wok { sel_ws = workspaces[next].workspace_id.clone(); note = "focused workspace ${workspaces[next].workspace_id} (row)" } else { note = "ERR workspace.focus failed" }
                                         note_ticks = 20
                                         need_clear = true
                                     } else {
@@ -3674,8 +3730,31 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         if copy_top > rlen - 1 { copy_top = rlen - 1 }
                         if copy_cursor > rlen - 1 { copy_cursor = rlen - 1 }
                         if copy_sel_active && copy_sel_anchor_row > rlen - 1 { copy_sel_anchor_row = rlen - 1 }
-                        let rline_len = client.render.codepoint_count(copy_lines[copy_cursor])
-                        if copy_col >= rline_len { copy_col = if rline_len > 0 { rline_len - 1 } else { 0 } }
+                        // R5: the column is preserved across the refresh like
+                        // herdr (content changes never touch the cursor); the
+                        // router no longer clamps it to the line length.
+                    }
+                    // R6/K4: keep the committed search honest across a
+                    // refresh. herdr's matches stand in absolute retained-row
+                    // space — appended content never shifts them and stale
+                    // async results are dropped on revision change
+                    // (copy_mode.rs:427). Venule's are snapshot indices; the
+                    // 1000-line window's eviction shifts them under a pinned
+                    // position. So: KEEP the window when it still stands (all
+                    // matches fold to the query — the append case, herdr's
+                    // parity); otherwise RECOMPUTE it over the fresh snapshot
+                    // with the committed query/direction, origin at the
+                    // current cursor, no `previous`. The cursor never moves
+                    // (herdr's content changes never move it either).
+                    if search_active && !search_prompt && !search_query.is_empty() {
+                        let keep = client.search.matches_valid(copy_lines, search_matches, search_query, client.search.has_uppercase(search_query))
+                        if !keep {
+                            let rres = client.search.search_window(copy_lines, search_query, search_fwd, copy_cursor, copy_col, false, 0, 0, 0, 1024)
+                            search_matches = rres.matches
+                            search_total = rres.total
+                            search_has_current = rres.found
+                            search_current = rres.current
+                        }
                     }
                 }
             }
@@ -3697,6 +3776,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             if need_clear {
                 client.host.write("\x1b[2J")
                 need_clear = false
+                blitter.valid = false // \x1b[2J wiped the grid; the buffer no longer matches
             }
             if should_draw {
             // P6g: while an omni popup is open its surface replaces the
@@ -3708,10 +3788,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             // picker view (row 12); otherwise the status hint: rename
             // prompt (while typing) > prefix indicator > transient notes.
             if ep_session.popup.active {
-                let pout = ""
-                pout.push("\x1b[H")
-                pout.push(client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols))
-                let _: i64 = client.host.write(pout)
+                let pout = client.render.blit(mut blitter, client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols), rows, cols)
+                if pout.len() > 0 {
+                    let _: i64 = client.host.write(pout)
+                }
             } else if copy_active {
                 let cinput = client.render.CopyFrameInput {
                     pane_id: panes[sel].pane_id.clone(),
@@ -3734,12 +3814,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     search_current: search_current,
                     search_has_current: search_has_current,
                     styles: copy_styles.clone(),
-                    note: note.clone()
+                    note: note.clone(),
+                    // R5/K5: herdr's search highlighting is palette-driven
+                    // (composition.rs:740-800) — pass the resolved theme.
+                    palette: active_palette.clone()
                 }
-                let cout = ""
-                cout.push("\x1b[H")
-                cout.push(client.render.copy_frame(rows, cols, cinput))
-                let _: i64 = client.host.write(cout)
+                let cout = client.render.blit(mut blitter, client.render.copy_frame(rows, cols, cinput), rows, cols)
+                if cout.len() > 0 {
+                    let _: i64 = client.host.write(cout)
+                }
             } else if picker_active {
                 let matches = picker_matches(panes, picker_filter)
                 if picker_sel >= matches.len() {
@@ -3763,10 +3846,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 if matches.len() == 0 {
                     items.push("(no matches)")
                 }
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.render.picker_frame(picker_filter, items, rows, cols, active_palette))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.render.picker_frame(picker_filter, items, rows, cols, active_palette), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if menu_active {
                 // P10/UG10: the global menu (herdr's GlobalMenu overlay —
                 // venule renders a centered box; DESIGN-p10 §3.3).
@@ -3775,40 +3858,40 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 for it in 0..menu_items.len() {
                     badges.push(client.whatsnew.menu_item_badge(ep_session.snapshot, menu_items[it].1))
                 }
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.whatsnew.global_menu_frame(menu_items, badges, menu_sel, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.whatsnew.global_menu_frame(menu_items, badges, menu_sel, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if whatsnew_active {
                 // P10/UG10: the release-notes (what's new) overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.whatsnew.release_notes_frame(ep_session.snapshot, whatsnew_scroll, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.whatsnew.release_notes_frame(ep_session.snapshot, whatsnew_scroll, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if announcement_active {
                 // P10/UG10: the product-announcement overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.whatsnew.announcement_frame(ep_session.snapshot, announcement_scroll, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if wt_create_active {
                 // P10/UG11: the worktree create overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.worktreemgr.create_frame(wt_repo_name, wt_branch, wt_checkout_path, wt_error, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.worktreemgr.create_frame(wt_repo_name, wt_branch, wt_checkout_path, wt_error, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if wt_open_active {
                 // P10/UG11: the worktree open overlay.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.worktreemgr.open_frame(wt_open_entries, wt_open_sel, wt_error, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.worktreemgr.open_frame(wt_open_entries, wt_open_sel, wt_error, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if wt_remove_active {
                 // P10/UG11: the worktree remove confirm.
-                let out = ""
-                out.push("\x1b[H")
-                out.push(client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.worktreemgr.remove_frame(wt_remove_path, wt_remove_force, wt_error, rows, cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if confirm_active {
                 // herdr composition.rs:561-582 layers a cleared, bordered popup over the desktop.
                 let msg = "close ${confirm_kind} ${confirm_id}"
@@ -3819,8 +3902,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
                 let panel_cols = if cols > 58 { 58u64 } else { cols }
                 let panel = client.overlays.confirm_frame(3, panel_cols, msg, "y close · n/esc cancel", active_palette)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols)
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if navigate_active {
                 // Render a navigation column beside the live tiled desktop.
                 let wsn = workspaces.len()
@@ -3838,9 +3923,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "NAVIGATE", hint: "enter accept · esc cancel", sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "", tstrip: otstrip, mode_bar: true }
                 let main_cols = if cols > nav_cols { cols - nav_cols } else { cols }
                 let desktop = client.desktop.desktop_frame(rows, main_cols, din)
-                let out = "\x1b[H"
-                out.push(client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop))
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.desktop.compose_sidebar_frame(rows, cols, preview, nav_cols, desktop), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if help_active {
                 // Searchable keybind popup over the desktop; herdr composition.rs:561-582.
                 let (otstrip, _) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, cols, tab_scroll, false)
@@ -3849,8 +3935,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let panel_rows = if rows > 4 { rows - 4 } else { rows }
                 let panel_cols = if cols > 8 { cols - 8 } else { cols }
                 let panel = client.overlays.help_frame(panel_rows, panel_cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else if settings_active {
                 // P8 (UG5): settings popup layered over the visible desktop.
                 let cur_theme = client.config.theme_name(cfg)
@@ -3861,8 +3949,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let panel_rows = if rows > 4 { rows - 4 } else { rows }
                 let panel_cols = if cols > 8 { cols - 8 } else { cols }
                 let panel = client.overlays.settings_frame(panel_rows, panel_cols, sin)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
-                let _: i64 = client.host.write(out)
+                let out = client.render.blit(mut blitter, client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols), rows, cols)
+                if out.len() > 0 {
+                    let _: i64 = client.host.write(out)
+                }
             } else {
                 // P7: mode_label for the tiled mode bar (herdr's mode
                 // segments, render.rs:31-100). The hint carries the status
@@ -3942,7 +4032,13 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     let (tstrip_r, tscroll_r) = client.desktop.tab_strip(ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, main_cols_r, tab_scroll, reveal_focused_tab)
                     tab_scroll = tscroll_r
                     reveal_focused_tab = false
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_r, mode_bar, collapsed_groups, sidebar_scroll, sidebar_scroll_manual)
+                    // Audit R1: the frame body rides the cell-diff blitter
+                    // (herdr BlitEncoder parity); S3: sel_ws rides the frame call.
+                    let rb = render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll, tstrip_r, mode_bar, collapsed_groups, sidebar_scroll, sidebar_scroll_manual)
+                    let rout = client.render.blit(mut blitter, rb, rows, cols)
+                    if rout.len() > 0 {
+                        let _: i64 = client.host.write(rout)
+                    }
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3961,6 +4057,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         ci = ci + 1
                     }
                     let _: i64 = client.host.write(cout)
+                    blitter.valid = false // the card painted over cells the buffer describes
                 }
             }
                 dirty = false
@@ -4079,6 +4176,7 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
     }
     (client.mobilelayout.switcher_frame(sitems, sel, sc, rows, cols), sc)
 }
+
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
 // S4: the sidebar groups AS RENDERED — attach the host-summary tokens and
@@ -4114,38 +4212,36 @@ priv fn sidebar_column_width(cols: u64, sidebar_mode: bool, ep_tiled: bool, cfg:
     0
 }
 
-// The merged parameter set: HEAD's independent sidebar_scroll state (S4)
-// + the mouse-parity branch's tstrip/mode_bar/sb_collapsed/sb_scroll/
-// sb_scroll_manual (M1/M2/T1/T2). sb_scroll carries the same independent
-// scroll state at every call site.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool, sidebar_scroll: u64, tstrip: client.desktop.TabStrip, mode_bar: bool, sb_collapsed: Vec<str>, sb_scroll: u64, sb_scroll_manual: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
-    let out = ""
-    // P10/UG15: the mobile switcher overlay replaces the whole frame
-    // (cursor home first — the capture/VT contract snapshots on home).
+// The merged parameter set: S3's typed workspace selection (sel_ws) +
+// HEAD's independent sidebar_scroll state (S4) + the mouse-parity
+// branch's tstrip/mode_bar/sb_collapsed/sb_scroll/sb_scroll_manual
+// (M1/M2/T1/T2). sb_scroll carries the same independent scroll state at
+// every call site. Audit R1: render_once returns the frame body; the
+// caller blits it through the cell diff (herdr BlitEncoder parity —
+// render.blood). The mobile switcher overlay replaces the whole frame;
+// the \x1b[H preamble is the blitter's, not the frame's.
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, sel_ws: str, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool, sidebar_scroll: u64, tstrip: client.desktop.TabStrip, mode_bar: bool, sb_collapsed: Vec<str>, sb_scroll: u64, sb_scroll_manual: bool) -> str needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     if mobile_switcher.len() > 0 {
-        out.push("\x1b[H")
-        out.push(mobile_switcher)
-        let _: i64 = client.host.write(out)
-        return
+        return mobile_switcher.clone()
     }
-    out.push("\x1b[H")
     if panes.len() == 0 {
         let message = if remote_mode { "remote endpoint unavailable — local inventory hidden" } else { "no panes — q to quit" }
-        out.push(client.render.cell(message, cols, " "))
-        let _: i64 = client.host.write(out)
-        return
+        return client.render.cell(message, cols, " ")
     }
+    let out = ""
     let pane = panes[sel]
     if sidebar_mode && !ep_tiled {
+        // S3: one render-side assembly shared with the mouse hit-test;
+        // the layout carries the typed hit regions + the S4 scroll state.
         let groups3 = sidebar_display_groups(groups, sess_ws, remote_secs, remote_mode)
-        out.push(client.sidebar.sidebar_layout(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame)
+        out.push(client.sidebar.sidebar_layout(rows, cols, groups3, sel, sel_ws, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame)
     } else if ep_tiled {
         let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
         let main_cols = if cols > sw { cols - sw } else { cols }
         let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone(), tstrip: tstrip.clone(), mode_bar }
         let frame = client.desktop.desktop_frame(rows, main_cols, din)
         let groups3 = sidebar_display_groups(groups, sess_ws, remote_secs, remote_mode)
-        let sb = if sw > 0 { client.sidebar.sidebar_layout(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame } else { "" }
+        let sb = if sw > 0 { client.sidebar.sidebar_layout(rows, sw, groups3, sel, sel_ws, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sb_collapsed, sb_scroll, sb_scroll_manual, sess_focused_ws.clone()).frame } else { "" }
         let frame = if sw > 0 { client.desktop.compose_sidebar_frame(rows, cols, sb, sw, frame) } else { frame }
         out.push(frame)
     } else {
@@ -4155,7 +4251,7 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
         let frame = client.render.frame(rows, cols, sel, panes.len(), input)
         out.push(frame)
     }
-    let _: i64 = client.host.write(out)
+    out
 }
 
 // ---------------------------------------------------------------------------

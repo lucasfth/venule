@@ -1,0 +1,24 @@
+┌─ venule · COPY · w9:p1EZ ────────────────────────────────────────────────────┐
+│▸[0;7;39;49mc[0mat /Users/lucasfreytorreshanson/Desktop/code/worktrees/venule/pi-worktree-c3│
+│ ➜[0;38;2;116;199;236;49m config [0m  [0;38;2;30;30;46;49m[0;38;2;180;190;254;48;2;30;30;46m main[0;38;2;30;30;46;49m[0m [0;1;38;2;166;227;161;49m [0m [0;38;5;2;49mcat[0m [0;4;39;49m/Users/lucasfreytorreshanson/Desktop/code/worktre[0m│
+│ R5CJK-1 漢字テスト 🚀 alpha                                                  │      
+│ R5CJK-2 café 漢 café end                                                     │ 
+│ R5CASE-1 Café CAFÉ cafe                                                      │
+│ R5UNI-1 Öl ÖL öl                                                             │
+│ R5SNIP-1 SNIPER-ALPHA one                                                    │
+│ R5SNIP-2 tail SNIPER-ALPHA end                                               │
+│ ➜[0;38;2;116;199;236;49m config [0m  [0;38;2;30;30;46;49m[0;38;2;180;190;254;48;2;30;30;46m main[0;38;2;30;30;46;49m[0m [0;1;38;2;166;227;161;49m [0m                                                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└─ [COPY] /_  enter search  esc cancel ────────────────────────────────────────┘

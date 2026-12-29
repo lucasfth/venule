@@ -1,0 +1,30 @@
+┌─ venule · agents · [5/8┐
+│  ── lucas-macbook-pr ──│
+│    agents              │
+│    > ○ huginn          │
+│  ── neo ───────────────│
+│    connecting          │
+│  ── mini ──────────────│
+│    connecting          │
+│  ── vps1 ──────────────│
+│    connecting          │
+│  ── freyr ─────────────│
+│    connecting          │
+│  ── mimer ─────────────│
+│    connecting          │
+│  ── gimle ─────────────│
+│    connecting          │
+│  ── vps2 ──────────────│
+│    connecting          │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+│                        │
+└─ ctrl+b:commands · [5/8┘

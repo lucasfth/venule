@@ -22,3 +22,15 @@ evidence/p6j/input/stdout.txt
 # P6j item-2 proof: same harness stdout==log duplication (see above).
 evidence/p6j/live-copy/stdout-a.txt
 evidence/p6j/live-copy/stdout-b.txt
+# Copy-mode parity proof: run-*.stdout is byte-identical to run-*.log (the
+# harness mirrors its log to stdout) — redundant duplicates; the .raw VT
+# streams stay (render_capture replays them into the committed frames).
+evidence/copymode-parity/run-a.stdout
+evidence/copymode-parity/run-b.stdout
+# Audit R1 proof: reproducible binaries (blood build at the parent commit /
+# this commit) and the harness stdout==log duplication (see P6j pattern).
+evidence/redraw-diff/client-baseline
+evidence/redraw-diff/client-blit
+evidence/redraw-diff/baseline/stdout.txt
+evidence/redraw-diff/blit/stdout.txt
+evidence/redraw-diff/blit2/stdout.txt

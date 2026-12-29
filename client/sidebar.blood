@@ -88,20 +88,25 @@ fn strip_first_codepoints(s: str, n: u64) -> str {
     out
 }
 
-// client.patch title chain: session title -> pane label -> terminal title
-// (with the "π - " prefix stripped for Pi only) -> workspace label.
-pub fn resolve_title(agent: str, session_title: str, pane_label: str, terminal_title: str, workspace_label: str) -> str {
+// S6: the client.patch title chain (agent_sidebar.rs @@ -310,11 +332
+// hunk): agent title -> session name -> pane label -> terminal title
+// (the "π - " automatic prefix stripped for Pi only — herdr strips the
+// prefix and a blank result then fails the chain's trim check, so never
+// fall back to the unstripped text) -> tab label -> workspace label.
+// First non-blank (trim) wins; the workspace label is the final
+// fallback. herdr feeds terminal_title_STRIPPED into this chain.
+pub fn resolve_title(agent: str, session_title: str, session_name: str, pane_label: str, terminal_title: str, tab_label: str, workspace_label: str) -> str {
     if session_title.trim().len() > 0 { return session_title.clone() }
+    if session_name.trim().len() > 0 { return session_name.clone() }
     if pane_label.trim().len() > 0 { return pane_label.clone() }
-    if agent == "pi" {
-        if terminal_title.starts_with("π - ") {
-            let stripped = strip_first_codepoints(terminal_title, 4)
-            if stripped.trim().len() > 0 { return stripped }
-        }
-    }
-    if terminal_title.trim().len() > 0 { return terminal_title.clone() }
+    if agent == "pi" && terminal_title.starts_with("π - ") {
+        let stripped = strip_first_codepoints(terminal_title, 4)
+        if stripped.trim().len() > 0 { return stripped }
+    } else if terminal_title.trim().len() > 0 { return terminal_title.clone() }
+    if tab_label.trim().len() > 0 { return tab_label.clone() }
     workspace_label.clone()
 }
+
 
 // --- Group model ---
 
@@ -160,7 +165,7 @@ pub fn build_groups(panes: Vec<client.api.PaneRef>, workspaces: Vec<client.api.W
         let p = panes[i]
         let wid = p.workspace_id
         let wlabel = workspace_label_for(workspaces, wid)
-        let row = SidebarRow { pane_id: p.pane_id.clone(), pane_index: i, icon: product_icon(p.agent, p.display_agent, p.agent_profile), title: resolve_title(p.agent, p.agent_title, p.label, p.title, wlabel), status_label: status_label(p.agent_status, p.needs_input, false), focused: p.focused, rendered_rows: Vec.new() }
+        let row = SidebarRow { pane_id: p.pane_id.clone(), pane_index: i, icon: product_icon(p.agent, p.display_agent, p.agent_profile), title: resolve_title(p.agent, p.agent_title, "", p.label, p.title, "", wlabel), status_label: status_label(p.agent_status, p.needs_input, false), focused: p.focused, rendered_rows: Vec.new() }
         if groups.len() == 0 || groups[groups.len() - 1].workspace_id != wid {
             let rows: Vec<SidebarRow> = Vec.new()
             rows.push(row)
@@ -632,17 +637,29 @@ test "product icons map per the README icon set" {
 
 test "title resolution follows the client.patch chain" {
     // Session title wins.
-    assert resolve_title("pi", "my session", "lbl", "π - other", "ws") == "my session"
+    assert resolve_title("pi", "my session", "", "lbl", "π - other", "", "ws") == "my session"
+    // Then the session name (S6: client.patch adds agent.name to the
+    // chain — herdr agent_sidebar.rs @@ -332 hunk).
+    assert resolve_title("pi", "", "named session", "lbl", "π - other", "", "ws") == "named session"
     // Then pane label.
-    assert resolve_title("pi", "", "lbl", "π - other", "ws") == "lbl"
+    assert resolve_title("pi", "", "", "lbl", "π - other", "", "ws") == "lbl"
     // Then the terminal title with the automatic "π - " prefix stripped
     // for Pi only (the duplicate-icon fix).
-    assert resolve_title("pi", "", "", "π - config", "ws") == "config"
+    assert resolve_title("pi", "", "", "", "π - config", "", "ws") == "config"
     // Non-Pi terminal titles keep their text.
-    assert resolve_title("codex", "", "", "codex - work", "ws") == "codex - work"
+    assert resolve_title("codex", "", "", "", "codex - work", "", "ws") == "codex - work"
+    // Then the tab label (S6: client.patch adds tab_label to the chain).
+    assert resolve_title("pi", "", "", "", "", "my tab", "ws") == "my tab"
     // Workspace label is the last fallback.
-    assert resolve_title("pi", "", "", "", "ws") == "ws"
+    assert resolve_title("pi", "", "", "", "", "", "ws") == "ws"
+    // A blank stripped Pi title skips to the tab label — herdr applies
+    // strip_prefix().unwrap_or BEFORE the chain's trim check, so the
+    // unstripped "π - " text never surfaces.
+    assert resolve_title("pi", "", "", "", "π - ", "my tab", "ws") == "my tab"
+    // A blank Pi title without the prefix also skips through.
+    assert resolve_title("pi", "", "", "", "   ", "", "ws") == "ws"
 }
+
 
 test "build_groups groups panes by workspace under the machine" {
     let groups = build_groups(fixture_panes(), fixture_workspaces(), "testmachine")

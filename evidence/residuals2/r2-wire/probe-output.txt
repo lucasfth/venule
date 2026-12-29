@@ -1,0 +1,16 @@
+PROBE focus_before=w9:p12Y
+PROBE tab=w9:t1JR pane=w9:p1QC
+PROBE hello=true (surface 80x23)
+EV 3000 send kitty image (1x1 RGBA) ok=true
+GFX-FIRST 3072 len=110
+GFX-FIRST-BYTES _Ga=t,t=d,f=32,s=1,v=1,i=14478,q=2,m=0;/wAA/w==\[2;1H_Ga=p,i=14478,p=801231,c=1,r=1,z=0,C=1,q=2,w=1,h=1;\
+GFX-STATE placed=1 images=1 pending=0
+GFX-SILENT 3072 (repeat frame — no host writes)
+GFX-SILENT 3072 (repeat frame — no host writes)
+GFX-SILENT 3072 (repeat frame — no host writes)
+GFX-SILENT 3072 (repeat frame — no host writes)
+GFX-SILENT 3072 (repeat frame — no host writes)
+... (1736647 more GFX-SILENT lines elided — every repeat frame silent, 0 non-silent repeats) ...
+VERDICT upload=true payload=true place=true geo=true quiet=true cua=true chunk=true silent_repeats=1736652 repeat_frames=1736653
+PROBE focus restore w9:p12Y: true
+PROBE tab close w9:t1JR: true

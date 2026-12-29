@@ -1,0 +1,152 @@
+namespace client.r2_graphics_probe
+
+// ---------------------------------------------------------------------------
+// client.r2_graphics_probe — audit residual R2 diagnostic: the kitty graphics
+// EMISSION path against the live wire.
+//
+// The p6j probe proved the DECODE side (the scene arrives and decodes).
+// R2 adds the emission side (client.graphics): this probe drives a real
+// 1x1 RGBA image into a scratch pane, decodes the live scene through the
+// real endpoint path, feeds EVERY scene into client.graphics.encode_delta
+// (origin 0,0 — the probe is not the tiled view) and asserts the emitted
+// host bytes:
+//
+//   - first scene with the placement: an upload APC (a=t,t=d,f=32,s=1,v=1,
+//     i=<host id>,q=2 + the "/wAA/w==" base64 chunk) AND a placement APC
+//     (CUA at the placement cell + a=p,...,c=1,r=1,z=0,C=1,q=2);
+//   - later identical scenes: SILENT (the image is cached, the placement
+//     unchanged — herdr's graphics_update_uploads_once_then_repositions_
+//     only, kitty_graphics.rs:869-887).
+//
+// Read-mostly against the server: one scratch tab (closed after) + focus
+// restore (the p6j probe pattern).
+//
+// Usage: cd client && blood run client.r2_graphics_probe
+// ---------------------------------------------------------------------------
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { std.sys.Unix.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        // --- remember the current focus for restore -------------------------
+        let before = client.api.pane_list() ?? Vec.new()
+        let focus_before = ""
+        let bi: u64 = 0
+        while bi < before.len() {
+            if before[bi].focused { focus_before = before[bi].pane_id.clone() }
+            bi = bi + 1
+        }
+        std.sys.Stdio.eprintln("PROBE focus_before=${focus_before}")
+
+        // --- scratch tab (focused, like the proof) ---------------------------
+        let created = client.api.tab_create("venule-r2-gfx-probe", true) ?? ("", "")
+        let tab_id = created.0
+        let pane_id = created.1
+        if tab_id.is_empty() {
+            std.sys.Stdio.eprintln("PROBE tab create FAILED")
+            return 2
+        }
+        std.sys.Stdio.eprintln("PROBE tab=${tab_id} pane=${pane_id}")
+
+        // --- endpoint connection + hello -------------------------------------
+        let path = client.endpoint.client_socket_path()
+        let raw: i32 = -1
+        let _conn_err: Option<std.sys.IoError> = try {
+            {
+                let fd: i32 = client.endpoint.connect_raw(path)?
+                raw = fd
+                Option.None
+            }
+        } catch { e => Option.Some(e) }
+        if raw < 0 {
+            std.sys.Stdio.eprintln("PROBE connect failed")
+            return 2
+        }
+        let ep_fd: std.os.Fd = std.os.from_raw(raw)
+        defer std.sys.Net.close_quiet(move ep_fd)
+        let session: client.endpoint.Session = client.endpoint.new_session()
+        let hello_ok = client.endpoint.send_hello(ep_fd, 23, 80) ?? false
+        std.sys.Stdio.eprintln("PROBE hello=${hello_ok} (surface 80x23)")
+
+        // --- the emission state (client.graphics) ----------------------------
+        let gfx = client.graphics.new_state()
+        let first_emit = ""
+        let first_seen: bool = false
+        let exp_cua = ""
+        let repeat_silent: u64 = 0
+        let repeat_frames: u64 = 0
+
+        // --- the timed observation loop --------------------------------------
+        let timer = std.time.Timer.start()
+        let ev_img = false
+        let deadline: u64 = 14_000_000_000
+        loop {
+            let now: u64 = timer.elapsed_ns()
+            if now > deadline { break }
+            let ms: u64 = now / 1_000_000
+            if !ev_img && now > 3_000_000_000 {
+                ev_img = true
+                // The p6j canonical shape (herdr's own emission idiom,
+                // server/headless/tests/native_graphics.rs:575): f=32 raw
+                // RGBA, i=/p= ids, s=/v= cell size, c=/r= source dims, q=2.
+                // /wAA/w== = ff ff ff ff (one white pixel, dlen=4).
+                let cmd = "printf '\\e_Ga=T,f=32,t=d,i=1,p=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\\e\\\\'\r"
+                let ok = client.api.pane_send_text(pane_id, cmd) ?? false
+                std.sys.Stdio.eprintln("EV ${ms} send kitty image (1x1 RGBA) ok=${ok}")
+            }
+            let derr: Option<std.sys.IoError> = try { { client.endpoint.drain(ep_fd, mut session)?; Option.None } } catch { e => Option.Some(e) }
+            if derr.is_some() {
+                std.sys.Stdio.eprintln("DRAIN-ERR ${ms} ${derr}")
+            }
+            // Feed every scene through the emission encoder (main.blood's
+            // hook shape: encode the delta, then clear the asset carry).
+            let npl: u64 = session.surface.graphics_placements.len()
+            if npl > 0 || session.graphics_assets_new.len() > 0 {
+                // The expected CUA follows the FIRST scene's placement cell
+                // (the image lands at the transmit-time cursor; the p6j
+                // evidence saw x=0 y=1 — derive, do not hardcode).
+                if !first_seen && npl > 0 {
+                    let fp0 = session.surface.graphics_placements[0]
+                    exp_cua = "\x1b[${fp0.y + 1};${fp0.x + 1}H"
+                }
+                let emit = client.graphics.encode_delta(mut gfx, session.surface.graphics_placements.clone(), session.graphics_assets_new.clone(), 0, 0, false, session.surface.height)
+                session.graphics_assets_new = Vec.new()
+                if emit.len() > 0 {
+                    if !first_seen {
+                        first_seen = true
+                        first_emit = emit.clone()
+                        std.sys.Stdio.eprintln("GFX-FIRST ${ms} len=${emit.len()}")
+                        std.sys.Stdio.eprintln("GFX-FIRST-BYTES ${emit}")
+                        std.sys.Stdio.eprintln("GFX-STATE placed=${gfx.placed.len()} images=${gfx.images.len()} pending=${gfx.pending.len()}")
+                    } else {
+                        std.sys.Stdio.eprintln("GFX-REPEAT ${ms} len=${emit.len()} (unexpected non-silent repeat)")
+                    }
+                } else if first_seen {
+                    repeat_silent = repeat_silent + 1
+                    std.sys.Stdio.eprintln("GFX-SILENT ${ms} (repeat frame — no host writes)")
+                }
+            }
+            if first_seen && session.surface.graphics_placements.len() > 0 {
+                repeat_frames = repeat_frames + 1
+            }
+        }
+
+        // --- verdict ----------------------------------------------------------
+        let upload_ok = first_emit.contains("a=t,t=d,f=32,s=1,v=1,i=")
+        let payload_ok = first_emit.contains("/wAA/w==")
+        let place_ok = first_emit.contains("a=p,i=")
+        let geo_ok = first_emit.contains("c=1,r=1")
+        let quiet_ok = first_emit.contains("C=1,q=2")
+        let cua_ok = exp_cua.len() > 0 && first_emit.contains(exp_cua) // CUA at the placement cell
+        let chunk_ok = first_emit.contains(",m=0;")   // single 4-byte chunk
+        std.sys.Stdio.eprintln("VERDICT upload=${upload_ok} payload=${payload_ok} place=${place_ok} geo=${geo_ok} quiet=${quiet_ok} cua=${cua_ok} chunk=${chunk_ok} silent_repeats=${repeat_silent} repeat_frames=${repeat_frames}")
+        let verdict_pass = upload_ok && payload_ok && place_ok && geo_ok && quiet_ok && cua_ok && chunk_ok && repeat_silent > 0
+
+        // --- cleanup: close the tab, restore focus ---------------------------
+        if !focus_before.is_empty() {
+            let fok = client.api.pane_focus(focus_before) ?? false
+            std.sys.Stdio.eprintln("PROBE focus restore ${focus_before}: ${fok}")
+        }
+        let closed = client.api.tab_close(tab_id) ?? false
+        std.sys.Stdio.eprintln("PROBE tab close ${tab_id}: ${closed}")
+        if verdict_pass { return 0 } else { return 1 }
+    }
+}

@@ -3380,18 +3380,47 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 need_clear = false
             }
             if should_draw {
-            // P6g: while an omni popup is open its surface replaces the
-            // grid/sidebar (DESIGN-p6g §3.4 — herdr FLOATS the popup over
-            // the grid; venule renders it full-view, documented divergence).
-            // P6b copy-mode view replaces the grid/sidebar while active (like
-            // the picker); P8 overlays (confirm dialog / Navigate mode / help
-            // / settings) likewise replace it while active. Otherwise the
+            // R6 (audit R7): the server popup FLOATS over the desktop like
+            // herdr (composition.rs:561-593); the P6g full-view contract is
+            // superseded. P6b copy-mode view replaces the grid/sidebar while
+            // active (like the picker); P8 overlays (confirm dialog /
+            // Navigate mode / help / settings) likewise. Otherwise the
             // picker view (row 12); otherwise the status hint: rename
             // prompt (while typing) > prefix indicator > transient notes.
             if ep_session.popup.active {
-                let pout = ""
-                pout.push("\x1b[H")
-                pout.push(client.render.popup_frame(ep_session.popup.title, ep_session.popup.cells, ep_session.popup.width, ep_session.popup.height, rows, cols))
+                // R6 (audit R7): herdr FLOATS the server popup over the
+                // desktop (composition.rs:561-593 + popup_size.rs:49-86):
+                // resolve the outer rect against the pane-surface area,
+                // clear it, draw the accent-bordered panel on panel_bg,
+                // blit the popup frame inside. Venule's P6g rendered it
+                // full-view; this composes it like the O3 utility popups.
+                let pid_sel = ""
+                if panes.len() > 0 {
+                    let si = if sel < panes.len() { sel } else { 0 }
+                    pid_sel = panes[si].pane_id.clone()
+                }
+                let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pid_sel, palette: active_palette.clone(), mobile_header: "" }
+                let desktop = client.desktop.desktop_frame(rows, cols, din)
+                // The pane-surface area (herdr layout.pane_surface —
+                // config.rs:393-437: below the tab bar, right of the
+                // sidebar; the mode bar rides inside it).
+                let psw = client.config.ui_sidebar_column(cfg, cols, sidebar_mode)
+                let ax: u64 = if cols > psw { psw } else { cols }
+                let aw: u64 = if cols > psw { cols - psw } else { cols }
+                let ay: u64 = 1
+                let ah: u64 = if rows >= 2 { rows - 1 } else { rows }
+                let hw = client.overlays.resolve_popup_size_hint(ep_session.popup.hint_width, ep_session.popup.hint_width_kind, aw)
+                let hh = client.overlays.resolve_popup_size_hint(ep_session.popup.hint_height, ep_session.popup.hint_height_kind, ah)
+                let geo = client.overlays.resolve_popup_geometry(hw, hh, ax, ay, aw, ah)
+                let pout = if geo.ok {
+                    let panel = client.overlays.popup_panel(ep_session.popup.title.clone(), ep_session.popup.cells.clone(), ep_session.popup.width, ep_session.popup.height, geo, active_palette.clone())
+                    client.overlays.compose_popup_in(rows, cols, desktop, panel, geo.h, geo.w, ax, ay, aw, ah)
+                } else {
+                    // Degenerate area: herdr skips the popup (geometry None).
+                    let dout = "\x1b[H"
+                    dout.push(desktop)
+                    dout
+                }
                 let _: i64 = client.host.write(pout)
             } else if copy_active {
                 let cinput = client.render.CopyFrameInput {
@@ -3497,9 +3526,11 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 msg.push("?")
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
-                let panel_cols = if cols > 58 { 58u64 } else { cols }
-                let panel = client.overlays.confirm_frame(3, panel_cols, msg, "y close · n/esc cancel", active_palette)
-                let out = client.overlays.compose_popup(rows, cols, desktop, panel, 3, panel_cols)
+                // R6: herdr's confirm popup is 64x6 clamped (overlays.rs:
+                // 1261 popup(area, 64, 6) + popup_with_width_cap 268-279).
+                let (panel_rows, panel_cols) = client.overlays.popup_panel_size(64, 6, rows, cols, 4)
+                let panel = client.overlays.confirm_frame(panel_rows, panel_cols, msg, "y close · n/esc cancel", active_palette)
+                let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
                 let _: i64 = client.host.write(out)
             } else if navigate_active {
                 // Render a navigation column beside the live tiled desktop.
@@ -3523,8 +3554,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // Searchable keybind popup over the desktop; herdr composition.rs:561-582.
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
-                let panel_rows = if rows > 4 { rows - 4 } else { rows }
-                let panel_cols = if cols > 8 { cols - 8 } else { cols }
+                // R6: herdr's help overlay is popup(area, 76, 22) —
+                // overlays.rs:1125 + the popup_with_width_cap clamp.
+                let (panel_rows, panel_cols) = client.overlays.popup_panel_size(76, 22, rows, cols, 4)
                 let panel = client.overlays.help_frame(panel_rows, panel_cols, help_entries.clone(), help_query, help_search_focused, help_scroll, "/ filter · j/k scroll · esc close", active_palette)
                 let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
                 let _: i64 = client.host.write(out)
@@ -3534,8 +3566,16 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 let sin = client.overlays.SettingsInput { section: settings_section, themes: client.config.theme_names(), theme_sel: settings_theme_sel, current_theme: cur_theme, indicator_style: settings_indicator_style.clone(), sound: settings_sound, toast: settings_toast.clone(), integrations: settings_integrations.clone(), hint: "1-5 sections · space acts · esc close", palette: active_palette.clone() }
                 let din = client.desktop.DesktopInput { surface: ep_session.surface.clone(), tabs: ep_session.snapshot.tabs.clone(), focused_workspace_id: ep_session.snapshot.focused_workspace_id.clone(), mode_label: "", hint: note.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: panes[sel].pane_id.clone(), palette: active_palette.clone(), mobile_header: "" }
                 let desktop = client.desktop.desktop_frame(rows, cols, din)
-                let panel_rows = if rows > 4 { rows - 4 } else { rows }
-                let panel_cols = if cols > 8 { cols - 8 } else { cols }
+                // R6: herdr's settings overlay is popup(area, 76, height) —
+                // settings_overlay.rs:42-50: height 22, or the Integrations
+                // section's 14 + max(len,1) + min(msgs,6) floored at 22
+                // (venule carries no integration messages — the term drops).
+                let s_h: u64 = if settings_section == 4 {
+                    let il = if settings_integrations.len() > 0 { settings_integrations.len() } else { 1 }
+                    let ih = 14 + il
+                    if ih > 22 { ih } else { 22 }
+                } else { 22 }
+                let (panel_rows, panel_cols) = client.overlays.popup_panel_size(76, s_h, rows, cols, 4)
                 let panel = client.overlays.settings_frame(panel_rows, panel_cols, sin)
                 let out = client.overlays.compose_popup(rows, cols, desktop, panel, panel_rows, panel_cols)
                 let _: i64 = client.host.write(out)

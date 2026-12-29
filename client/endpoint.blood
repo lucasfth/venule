@@ -270,6 +270,15 @@ pub struct PopupState {
     pub title: str
     pub width: u64
     pub height: u64
+    // R6 (audit R7): the server's size hints (Option<ClientShellPopupSize>,
+    // wire.rs:1316-1317) — herdr resolves them against the pane surface
+    // (composition.rs:563-567 + popup_size.rs). kind: 0 None (herdr None —
+    // default half-area), 1 Cells(value), 2 Percent(value = % of area).
+    // width/height above stay the FRAME-priority flatten (blit size).
+    pub hint_width: u64
+    pub hint_width_kind: u64
+    pub hint_height: u64
+    pub hint_height_kind: u64
     pub cells: Vec<PopupCell> // row-major, len = width * height
 }
 
@@ -518,6 +527,10 @@ pub fn empty_popup() -> PopupState {
         title: "",
         width: 0,
         height: 0,
+        hint_width: 0,
+        hint_width_kind: 0,
+        hint_height: 0,
+        hint_height_kind: 0,
         cells: Vec.new()
     }
 }
@@ -1400,16 +1413,25 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
     if cur_flag(mut c) {
         let terminal_id: str = cur_str(mut c)
         let title: str = cur_str(mut c)
-        // width/height: Option<PopupSize> — enum Cells(u16)=0/Percent(u8)=1.
+        // width/height: Option<PopupSize> — enum Cells(u16)=0/Percent(u8)=1
+        // (wire.rs:1283-1286). R6: KEEP the kind+value hints (herdr
+        // composition.rs:563-567 resolves them against the pane surface);
+        // the frame-priority flatten below stays for the blit size.
         let width: u64 = 0
         let height: u64 = 0
+        let hw: u64 = 0
+        let hwk: u64 = 0
+        let hh: u64 = 0
+        let hhk: u64 = 0
         if cur_flag(mut c) {
             let tag: u64 = cur_int(mut c)
-            if tag == 0 { width = cur_int(mut c) } else { height = 0; let _p: u64 = cur_int(mut c) }
+            if tag == 0 { let v: u64 = cur_int(mut c); width = v; hw = v; hwk = 1 }
+            else { let v: u64 = cur_int(mut c); hw = v; hwk = 2 }
         }
         if cur_flag(mut c) {
             let tag: u64 = cur_int(mut c)
-            if tag == 0 { height = cur_int(mut c) } else { let _p: u64 = cur_int(mut c) }
+            if tag == 0 { let v: u64 = cur_int(mut c); height = v; hh = v; hhk = 1 }
+            else { let v: u64 = cur_int(mut c); hh = v; hhk = 2 }
         }
         let cells_out: Vec<PopupCell> = Vec.new()
         let (fw, fh, _pcx, _pcy, _pcv, _pcs) = decode_framedata(mut c, true, mut cells_out)
@@ -1427,6 +1449,10 @@ pub fn decode_pane_surface(mut c: Cur, mut s: Session) {
             title,
             width: pw,
             height: ph,
+            hint_width: hw,
+            hint_width_kind: hwk,
+            hint_height: hh,
+            hint_height_kind: hhk,
             cells: cells_out
         }
         s.popup_closed = false

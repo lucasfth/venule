@@ -49,7 +49,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             return 2
         }
         let ep_fd: std.os.Fd = std.os.from_raw(raw)
-        let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100) ?? false
+        let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100, 1) ?? false
         std.sys.Stdio.eprintln("PROBE hello(100x22)=${hello_ok}")
         let session: client.endpoint.Session = client.endpoint.new_session()
         let timer = std.time.Timer.start()

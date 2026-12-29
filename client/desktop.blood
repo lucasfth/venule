@@ -88,6 +88,11 @@ pub struct DesktopInput {
     pub mode_bar: bool // false = idle: the mode bar is suppressed and the
     // surface's bottom row shows (herdr render.rs:41-43: Terminal mode +
     // no endpoint error -> render_mode_bar returns None).
+    // M3 (audit): the terminal-mode selection (herdr's Selection state,
+    // selection.rs:35-47 — rows are absolute screen-buffer coordinates).
+    // visible = Dragging/Done (is_visible, selection.rs:142-146); an
+    // invisible/empty selection paints nothing.
+    pub term_sel: client.mouse.TermSel
 }
 
 // The focused workspace's tabs as rendered segments: " label " each (herdr's
@@ -394,6 +399,16 @@ pub fn cell_width(symbol: str) -> u64 {
     std.text.str_width(symbol)
 }
 pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) -> str {
+    surface_line_span(surface, row, cols, false, 0, 0, client.ansi.default_style())
+}
+
+// M3: the highlight-aware row renderer. sel_on + [sel_lo, sel_hi] (display
+// columns, surface space) + sel_style paint herdr's terminal-mode selection
+// over the surface cells — herdr composes render_selection_highlight over
+// the blitted pane surface (composition.rs:349-400; ui/panes.rs:806-828
+// set_style REPLACES the cell style, which sel_style reproduces with
+// Style::reset() semantics: explicit fg/bg, modifier 0).
+pub fn surface_line_span(surface: client.endpoint.SurfaceState, row: u64, cols: u64, sel_on: bool, sel_lo: u64, sel_hi: u64, sel_style: client.ansi.CellStyle) -> str {
     let chars: Vec<u32> = Vec.new()
     let styles: Vec<client.ansi.CellStyle> = Vec.new()
     let hls: Vec<u64> = Vec.new()
@@ -423,6 +438,14 @@ pub fn surface_line(surface: client.endpoint.SurfaceState, row: u64, cols: u64) 
                         } else {
                             style.modifier = style.modifier | client.ansi.MOD_REVERSED
                         }
+                    }
+                    // M3: a cell whose display columns overlap the selection
+                    // span carries the selection style (herdr styles the
+                    // covered ratatui cells; the spacer tails are not emitted
+                    // here, so the leading cell carries the wide character).
+                    if sel_on {
+                        let cell_hi: u64 = if cw >= 1 { used + cw - 1 } else { used }
+                        if used <= sel_hi && cell_hi >= sel_lo { style = sel_style }
                     }
                     for cp: u32 in cell.symbol.chars() {
                         chars.push(cp)
@@ -516,6 +539,34 @@ pub fn mode_bar_row(mode_label: str, hint: str, cols: u64, p: client.theme.Palet
 }
 
 
+// M3: render one surface row with the terminal-mode selection highlight —
+// herdr paints render_selection_highlight over the composed frame after
+// the pane-surface blit (composition.rs:349-400). The span comes from
+// client.mouse.sel_row_span (selection.rs visible_rects port) and the
+// style from client.mouse.sel_style (ui/panes.rs
+// automatic_selection_style port). A selection whose pane is not on the
+// current surface paints nothing (herdr filters the hits by pane_id —
+// composition.rs:385-389).
+priv fn surface_line_with_sel(input: DesktopInput, row: u64, cols: u64) -> str {
+    let ts: client.mouse.TermSel = input.term_sel
+    if !ts.visible || ts.pane_id.len() == 0 {
+        return surface_line(input.surface, row, cols)
+    }
+    let pi: u64 = 0
+    let found = false
+    while pi < input.surface.panes.len() {
+        if input.surface.panes[pi].pane_id == ts.pane_id { found = true; break }
+        pi = pi + 1
+    }
+    if !found { return surface_line(input.surface, row, cols) }
+    let sp: client.endpoint.SurfacePane = input.surface.panes[pi]
+    let span = client.mouse.sel_row_span(ts, row, sp.inner_rect, sp.has_scroll, sp.scroll_offset, sp.scroll_max)
+    if span.is_none() { return surface_line(input.surface, row, cols) }
+    let (lo, hi) = span ?? (0, 0)
+    let style: client.ansi.CellStyle = client.mouse.sel_style(input.palette)
+    return surface_line_span(input.surface, row, cols, true, sp.inner_rect.x + lo, sp.inner_rect.x + hi, style)
+}
+
 // The frame's bottom row: the mode bar when visible (herdr's
 // restore_mode_bar — composition.rs:344-352: the bar is restored over the
 // surface's bottom row), else the SURFACE's bottom row (herdr render.rs:
@@ -528,7 +579,7 @@ priv fn desktop_bottom_row(input: DesktopInput, rows: u64, cols: u64) -> str {
     }
     let sr: u64 = if rows >= 2 { rows - 2 } else { 0 }
     if input.surface.has && sr < input.surface.height {
-        return surface_line(input.surface, sr, cols)
+        return surface_line_with_sel(input, sr, cols)
     }
     client.render.cell("", cols, " ")
 }
@@ -563,7 +614,7 @@ pub fn desktop_frame(rows: u64, cols: u64, input: DesktopInput) -> str {
     let i: u64 = 1
     while i < rows - 1 {
         if input.surface.has {
-            body.push(surface_line(input.surface, i - 1, cols))
+            body.push(surface_line_with_sel(input, i - 1, cols))
         } else {
             // Degraded: placeholder rows (main.blood keeps the pre-P7
             // single-pane frame when the endpoint never connected at all).
@@ -687,7 +738,7 @@ test "desktop_frame is a rows x cols grid with tab bar, surface and mode bar" {
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: false, focused: true, agent_status: "working" })
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w6:t1", workspace_id: "w6", number: 1, label: "EcoRay", custom_label: false, zoomed: false, focused: false, agent_status: "idle" })
     let (tstrip, _) = tab_strip(tabs, "w9", 40, 0, false)
-    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin(), mobile_header: "", tstrip, mode_bar: true }
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 4, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin(), mobile_header: "", tstrip, mode_bar: true, term_sel: client.mouse.empty_term_sel() }
     let f = desktop_frame(8, 40, input)
     let lines = f.split("\r\n")
     assert lines.len() == 8
@@ -716,7 +767,7 @@ test "desktop_frame renders the zoom suffix, mode segment and the placeholder" {
     let tabs: Vec<client.endpoint.SnapshotTab> = Vec.new()
     tabs.push(client.endpoint.SnapshotTab { tab_id: "w9:t1", workspace_id: "w9", number: 1, label: "Personal", custom_label: false, zoomed: true, focused: true, agent_status: "working" })
     let (tstrip, _) = tab_strip(tabs, "w9", 40, 0, false)
-    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin(), mobile_header: "", tstrip, mode_bar: true }
+    let input = DesktopInput { surface: surf, tabs, focused_workspace_id: "w9", mode_label: "PREFIX", hint: "next key = command", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin(), mobile_header: "", tstrip, mode_bar: true, term_sel: client.mouse.empty_term_sel() }
     let f = desktop_frame(6, 40, input)
     let lines = f.split("\r\n")
     assert lines.len() == 6
@@ -839,7 +890,7 @@ test "desktop_frame keeps CJK surface rows exactly cols cells wide" {
     }
     let surf = client.endpoint.SurfaceState { has: true, boot_id: "b", projection_revision: 1, surface_revision: 1, width: 20, height: 2, cells, panes: Vec.new(), splits: Vec.new(), graphics_placements: Vec.new(), graphics_assets: 0, cursor_x: 0, cursor_y: 0, cursor_visible: false, cursor_shape: 0 }
     let (tstrip, _) = tab_strip(Vec.new(), "w9", 20, 0, false)
-    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin(), mobile_header: "", tstrip, mode_bar: true }
+    let input = DesktopInput { surface: surf, tabs: Vec.new(), focused_workspace_id: "w9", mode_label: "", hint: "ctrl+b:commands", sel_idx: 0, total: 1, sel_pane_id: "w9:p1Q", palette: client.theme.catppuccin(), mobile_header: "", tstrip, mode_bar: true, term_sel: client.mouse.empty_term_sel() }
     let f = desktop_frame(5, 20, input)
     let lines = f.split("\r\n")
     assert lines.len() == 5

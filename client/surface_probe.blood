@@ -40,7 +40,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 
         // Declare the tiled view's surface size: 100 cols x 22 rows (a 24-row
         // host minus the tab-bar row and the mode-bar row).
-        let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100) ?? false
+        let hello_ok = client.endpoint.send_hello(ep_fd, 22, 100, 1) ?? false
         std.sys.Stdio.eprintln("PROBE hello sent (surface 100x22): ${hello_ok}")
 
         let session: client.endpoint.Session = client.endpoint.new_session()

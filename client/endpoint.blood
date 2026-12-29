@@ -519,6 +519,25 @@ pub struct Session {
     // The boot_id the emission state was last synced to (a change means a
     // new server connection -> full host cleanup + fresh state).
     pub graphics_boot_synced: str
+    pub pane_rdp: Vec<PaneRdp>       // M3: right-click passthrough flags (snapshot panes)
+}
+
+// PaneRdp — one snapshot pane's right-click ownership (ClientShellPane,
+// wire.rs:1058-1067: right_click_passthrough). herdr forwards a right-click
+// to the pane only when the pane owns right-click or a configured modifier
+// chord matches (mouse.rs:1795-1830); venule has no modifier config, so the
+// ownership flag alone gates the forward (documented divergence).
+pub struct PaneRdp {
+    pub pane_id: str
+    pub passthrough: bool
+}
+pub fn pane_rdp_for(s: Session, pane_id: str) -> bool {
+    let i: u64 = 0
+    while i < s.pane_rdp.len() {
+        if s.pane_rdp[i].pane_id == pane_id { return s.pane_rdp[i].passthrough }
+        i = i + 1
+    }
+    return false
 }
 
 pub fn empty_snapshot() -> Snapshot {
@@ -604,6 +623,7 @@ pub fn new_session() -> Session {
         pending_bells: 0,
         mouse_capture: -1,
         mouse_capture_active: -1,
+        pane_rdp: Vec.new(),
         rx_bytes_last: 0,
         rx_screen_last: 0,
         term_seq: 0,
@@ -644,19 +664,27 @@ pub fn connect_raw(path: str) -> i32 needs { std.sys.Unix } fails { std.sys.IoEr
 // returns the pane_surface rect, client/shell/state.rs:1231-1237; the mode
 // bar renders INSIDE that area, over its bottom row, and is restored after
 // the blit — composition.rs:344-352). herdr sizes popups at 90% of it.
-pub fn hello_frame(rows: u64, cols: u64) -> std.bytes.Bytes {
-    let hello: str = "{\"generation\":1,\"cell_width_px\":8,\"cell_height_px\":16,\"surface_size\":{\"cols\":${cols},\"rows\":${rows}},\"pixel_mouse\":false,\"direct_graphics\":false,\"endpoint_keybindings\":false,\"mouse_capture\":false,\"surface_active\":true,\"surface_reuse\":false,\"surface_delta\":false,\"surface_scroll\":false,\"snapshot_codecs\":[\"shell.snapshot.v1\"],\"surface_codecs\":[\"shell.surface.v1\"],\"input_codecs\":[\"shell.input.semantic.v1\"],\"blob_codecs\":[\"shell.blob.v1\"]}"
+pub fn hello_frame(rows: u64, cols: u64, mc: u64) -> std.bytes.Bytes {
+    // M4 (audit): herdr's ClientShellHello/endpoint hello carries the
+    // client's ui.mouse_capture preference (herdr config.rs:150, mod.rs:204;
+    // the server stores it as connection.shell_mouse_capture,
+    // headless.rs:1956). Host capture then stays on while the config wants
+    // it OR a child pane requests mouse reporting (render.rs:120-124). The
+    // pre-M4 hardcoded false let the server push MouseCapture{false} and
+    // release the host capture for the whole session.
+    let mcs: str = if mc != 0 { "true" } else { "false" }
+    let hello: str = "{\"generation\":1,\"cell_width_px\":8,\"cell_height_px\":16,\"surface_size\":{\"cols\":${cols},\"rows\":${rows}},\"pixel_mouse\":false,\"direct_graphics\":false,\"endpoint_keybindings\":false,\"mouse_capture\":${mcs},\"surface_active\":true,\"surface_reuse\":false,\"surface_delta\":false,\"surface_scroll\":false,\"snapshot_codecs\":[\"shell.snapshot.v1\"],\"surface_codecs\":[\"shell.surface.v1\"],\"input_codecs\":[\"shell.input.semantic.v1\"],\"blob_codecs\":[\"shell.blob.v1\"]}"
     let body: std.bytes.Bytes = std.bytes.Bytes.new()
     wc_push(mut body, 20) // ClientMessage::EndpointControl
     wc_str(mut body, "endpoint.hello.v1")
     wc_str(mut body, hello)
     framed(body)
 }
-
 // Send the hello. IoError (server gone) propagates; main treats false as
 // "endpoint degraded" (command bindings fall back, DESIGN-p6g §3.5).
-pub fn send_hello(ep_fd: std.os.Fd, rows: u64, cols: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
-    send_frame(ep_fd, hello_frame(rows, cols))?
+// mc: the client's ui.mouse_capture preference (M4 — herdr's hello field).
+pub fn send_hello(ep_fd: std.os.Fd, rows: u64, cols: u64, mc: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, hello_frame(rows, cols, mc))?
     true
 }
 
@@ -1161,6 +1189,28 @@ pub fn parse_snapshot(data: str, mut s: Session) fails { std.json.Bad } {
         }
         .None => { }
     }
+    // M3: the snapshot's panes array carries right_click_passthrough
+    // (ClientShellPane, wire.rs:1058-1067) — the right-click forward gate
+    // (mouse.rs:1795-1810). Missing arrays degrade to empty (no pane owns
+    // right-click; the global menu keeps herdr's context-menu slot).
+    let rdp_out: Vec<PaneRdp> = Vec.new()
+    match cur0.get_field("panes")? {
+        .Some(arr_c) => {
+            let arr: std.json.Cursor = arr_c
+            for _ in 0..256 {
+                match arr.next_elem()? {
+                    .Some(x) => {
+                        let pid: str = x.str_or("pane_id", "")?
+                        let rdp: bool = x.bool_or("right_click_passthrough", false)?
+                        if pid.len() > 0 { rdp_out.push(PaneRdp { pane_id: pid, passthrough: rdp }) }
+                    }
+                    .None => { break }
+                }
+            }
+        }
+        .None => { }
+    }
+    s.pane_rdp = rdp_out
     s.snapshot = Snapshot {
         boot_id: cur0.str_or("boot_id", "")?,
         focused_workspace_id: cur0.str_or("focused_workspace_id", "")?,
@@ -2300,6 +2350,52 @@ pub fn popup_input_frame(terminal_id: str, events: std.bytes.Bytes, nevents: u64
 }
 
 
+
+// --- M3: pane mouse-report forwarding (ClientShellPaneInput) ----------------
+//
+// herdr's push_pane_mouse_event (mouse.rs:2366-2402) encodes a
+// ClientPaneInputEvent::Mouse (wire.rs:174-181) and the client sends it as
+// one ClientShellPaneInput frame (tag 13, wire.rs:580-584 — frozen tag
+// wire.rs:2063-2069). The server applies the event to the targeted pane's
+// runtime: Down/Up/Drag/Moved are re-encoded as mouse reports for the pane
+// app; wheel scrolls the viewport or forwards per WheelRouting
+// (pane_input.rs:236-300). Field order of the Mouse variant: kind
+// (ClientMouseKind — Down=0, Up=1, Drag=2, Moved=3, ScrollUp=4,
+// ScrollDown=5, ScrollLeft=6, ScrollRight=7 — the SAME codes as venule's
+// KIND_* constants), position (ClientMousePosition::Cell=0 + column + row,
+// pane-relative per pane_mouse_position mouse.rs:2338-2349), geometry
+// (Option — None: venule has no pixel mouse; hello declares
+// pixel_mouse=false), modifiers u8 (crossterm bits), lines u16
+// (mouse_scroll_lines). The button rides INSIDE the Down/Up/Drag kind tag
+// as ClientMouseButton (Left=0, Right=1, Middle=2 — client.mouse.
+// wire_mouse_button maps venule's codes).
+pub fn pane_mouse_frame(pane_id: str, kind: u64, button: u64, col: u64, row: u64, mods: u64, lines: u64) -> std.bytes.Bytes {
+    let events: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut events, 2) // ClientPaneInputEvent::Mouse = 2
+    wc_push(mut events, kind) // ClientMouseKind tag == venule KIND_* code
+    if kind == 0 || kind == 1 || kind == 2 {
+        wc_push(mut events, client.mouse.wire_mouse_button(button))
+    }
+    wc_push(mut events, 0) // ClientMousePosition::Cell = 0
+    wc_push(mut events, col)
+    wc_push(mut events, row)
+    wc_push(mut events, 0) // geometry: None (no pixel mouse)
+    wc_push(mut events, mods) // crossterm modifier bits
+    wc_push(mut events, lines) // mouse_scroll_lines
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    wc_push(mut body, 13) // ClientMessage::ClientShellPaneInput = 13
+    wc_str(mut body, pane_id)
+    wc_push(mut body, 1) // one event
+    body.push_bytes(events.view_of())
+    framed(body)
+}
+// Send one mouse event to a pane target. The server drops input for panes
+// the client's shell does not view (headless.rs:2394-2420) — a stale pane
+// id degrades to a no-op, never an error.
+pub fn pane_send_mouse(ep_fd: std.os.Fd, pane_id: str, kind: u64, button: u64, col: u64, row: u64, mods: u64, lines: u64) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    send_frame(ep_fd, pane_mouse_frame(pane_id, kind, button, col, row, mods, lines))?
+    true
+}
 // --- fixtures ------------------------------------------------------------------
 
 test "width-classed integers round-trip across every class" {
@@ -2712,7 +2808,7 @@ test "popup input frames encode TextCommit and Key events" {
 }
 
 test "hello_frame encodes endpoint.hello.v1 with the live surface size" {
-    let f: std.bytes.Bytes = hello_frame(24, 80)
+    let f: std.bytes.Bytes = hello_frame(24, 80, 1)
     let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
     // frame header: [u32LE len], then the payload.
     let n: u64 = all[0].to_u64() | ((all[1].to_u64()) << 8) | ((all[2].to_u64()) << 16) | ((all[3].to_u64()) << 24)
@@ -2727,6 +2823,57 @@ test "hello_frame encodes endpoint.hello.v1 with the live surface size" {
     assert data.contains("\"surface_active\":true")
     assert data.contains("\"snapshot_codecs\":[\"shell.snapshot.v1\"]")
     assert data.contains("\"input_codecs\":[\"shell.input.semantic.v1\"]")
+    // M4: the mouse_capture preference rides the hello (herdr config.rs:150).
+    assert data.contains("\"mouse_capture\":true")
+    let f2: std.bytes.Bytes = hello_frame(24, 80, 0)
+    let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+    let c2: Cur = Cur { b: all2.slice(4, all2.len()), i: 0 }
+    let _: u64 = cur_int(mut c2)
+    let _: str = cur_str(mut c2)
+    let data2: str = cur_str(mut c2)
+    assert data2.contains("\"mouse_capture\":false")
+}
+
+test "pane_mouse_frame encodes the ClientShellPaneInput mouse event" {
+    // wire.rs:580-584 (tag 13) + 174-181 (Mouse field order) + 94-117
+    // (ClientMouseKind/Position tags). Down(Left) at pane cell (4,9),
+    // mods 0, lines 3 — the byte-exact frame the live server decodes.
+    let f: std.bytes.Bytes = pane_mouse_frame("w1:p1", 0, 0, 4, 9, 0, 3)
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move f)
+    let n: u64 = all[0].to_u64() | ((all[1].to_u64()) << 8) | ((all[2].to_u64()) << 16) | ((all[3].to_u64()) << 24)
+    assert n == all.len() - 4
+    let c: Cur = Cur { b: all.slice(4, all.len()), i: 0 }
+    assert cur_int(mut c) == 13 // ClientMessage::ClientShellPaneInput
+    assert cur_str(mut c) == "w1:p1"
+    assert cur_int(mut c) == 1 // one event
+    assert cur_int(mut c) == 2 // ClientPaneInputEvent::Mouse
+    assert cur_int(mut c) == 0 // ClientMouseKind::Down
+    assert cur_int(mut c) == 0 // ClientMouseButton::Left
+    assert cur_int(mut c) == 0 // ClientMousePosition::Cell
+    assert cur_int(mut c) == 4 // column
+    assert cur_int(mut c) == 9 // row
+    assert cur_int(mut c) == 0 // geometry None
+    assert cur_int(mut c) == 0 // modifiers
+    assert cur_int(mut c) == 3 // lines
+    // Button mapping inside Down/Up/Drag kinds; Moved/Scroll carry none.
+    let f2: std.bytes.Bytes = pane_mouse_frame("p", 2, 2, 0, 0, 0, 3) // Drag(Right)
+    let all2: Vec<u8> = std.bytes.Bytes.into_vec(move f2)
+    let c2: Cur = Cur { b: all2.slice(4, all2.len()), i: 0 }
+    let _: u64 = cur_int(mut c2)
+    let _: str = cur_str(mut c2)
+    let _: u64 = cur_int(mut c2)
+    let _: u64 = cur_int(mut c2)
+    assert cur_int(mut c2) == 2 // ClientMouseKind::Drag
+    assert cur_int(mut c2) == 1 // ClientMouseButton::Right (wire.rs:87-91)
+    let f3: std.bytes.Bytes = pane_mouse_frame("p", 3, 0, 1, 2, 0, 3) // Moved
+    let all3: Vec<u8> = std.bytes.Bytes.into_vec(move f3)
+    let c3: Cur = Cur { b: all3.slice(4, all3.len()), i: 0 }
+    let _: u64 = cur_int(mut c3)
+    let _: str = cur_str(mut c3)
+    let _: u64 = cur_int(mut c3)
+    let _: u64 = cur_int(mut c3)
+    assert cur_int(mut c3) == 3 // ClientMouseKind::Moved
+    assert cur_int(mut c3) == 0 // NO button byte — the position tag follows
 }
 
 test "surface_set_request_frame encodes the ClientShellEndpointRequest lease" {

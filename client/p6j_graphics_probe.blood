@@ -64,7 +64,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let ep_fd: std.os.Fd = std.os.from_raw(raw)
         defer std.sys.Net.close_quiet(move ep_fd)
         let session: client.endpoint.Session = client.endpoint.new_session()
-        let hello_ok = client.endpoint.send_hello(ep_fd, 23, 80) ?? false
+        let hello_ok = client.endpoint.send_hello(ep_fd, 23, 80, 1) ?? false
         std.sys.Stdio.eprintln("PROBE hello=${hello_ok} (surface 80x23)")
 
         // --- the timed observation loop --------------------------------------

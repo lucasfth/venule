@@ -1,0 +1,11 @@
+run,client,latency_ms,exit_code,scratch_pane
+1,herdr,3.0,0,w9:p10B
+2,herdr,2.0,0,w9:p10C
+3,herdr,2.0,0,w9:p10D
+4,herdr,3.0,0,w9:p10E
+5,herdr,2.0,0,w9:p10F
+1,venule,6.0,0,w9:p10G
+2,venule,5.0,0,w9:p10H
+3,venule,5.0,0,w9:p10J
+4,venule,5.0,0,w9:p10K
+5,venule,5.0,0,w9:p10M

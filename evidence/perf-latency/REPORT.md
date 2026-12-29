@@ -113,3 +113,12 @@ main-loop involvement).
 Live server never restarted. Pane set (8) + focus (w9:p12Y) verified before
 and after every run (preservation.log); scratch panes created with
 focus:false-then-focus, restored + closed + verified gone (count back to 8).
+
+## Phase 2 — partial redraws (see PHASE2-PARTIAL-REDRAW.md)
+
+The 387B cause (startup-note expiry colliding with the 3.0s injection) is
+explained, evidenced, and removed from the measurement: the harness injection
+moved to t=5.0. After: first-chunk input response = **105B — identical to
+herdr's 105B**; total input-response bytes 164B vs herdr's 202B (19% fewer);
+steady-state single-chunk response 97B < herdr 105B. No blitter change was
+required — the cell diff was already correct. Evidence: partial-redraw/.

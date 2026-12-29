@@ -1,0 +1,16 @@
+# BEFORE (main bbf21f7, harness t=3.0 injection): pty< chunks within 0.5s of key 'x'
+run-1: key+[(0.068, 387)]
+run-2: key+[(0.035, 313), (0.069, 97)]
+run-3: key+[(0.068, 387)]
+run-4: key+[(0.069, 387)]
+run-5: key+[(0.069, 387)]
+
+# 387B composition (run-1): echo cell-diff 97B (bold-red 'x' at 11;52 + prompt-style
+#   space at 11;53) + row-30 note-expiry ~280B (footer 'config: 10 keybind ' ->
+#   'ctrl+b:commands · [6/9' at cells 4-8/10-24 + mode-bar -> surface bottom border
+#   at 27-63). The startup note (note_ticks=30, every 3rd 33ms tick) expires at
+#   ~3.04-3.08s — colliding with the t=3.0 injection. NOT over-redraw: the blitter
+#   diffs every cell correctly (shared 'c'/':' cells stay clean).
+#
+# Steady-state proof (note expired, t=5.0, main build): single 97B echo cell-diff,
+#   smaller than herdr's 105B (see clean-t5/before-clean-*.log).

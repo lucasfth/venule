@@ -98,3 +98,13 @@ load/venule/2 ok panes=8 focus=w9:p12Y
 load/venule/3 ok panes=8 focus=w9:p12Y
 load/venule/4 ok panes=8 focus=w9:p12Y
 load/venule/5 ok panes=8 focus=w9:p12Y
+latency/herdr/1 ok panes=8 focus=w9:p12Y
+latency/herdr/2 ok panes=8 focus=w9:p12Y
+latency/herdr/3 ok panes=8 focus=w9:p12Y
+latency/herdr/4 ok panes=8 focus=w9:p12Y
+latency/herdr/5 ok panes=8 focus=w9:p12Y
+latency/venule/1 ok panes=8 focus=w9:p12Y
+latency/venule/2 ok panes=8 focus=w9:p12Y
+latency/venule/3 ok panes=8 focus=w9:p12Y
+latency/venule/4 ok panes=8 focus=w9:p12Y
+latency/venule/5 ok panes=8 focus=w9:p12Y

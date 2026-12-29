@@ -210,6 +210,117 @@ fn list_window(source: Vec<str>, offset: u64, height: u64) -> Vec<str> {
     out
 }
 
+// --- S4: independent sidebar scroll state -------------------------------
+//
+// herdr's workspace list scroll (herdr-src src/client/shell/sidebar.rs:
+// 268-362 + scroll.rs + state.rs:885): the scroll offset is INDEPENDENT
+// state (`workspace_scroll`), not derived from the selected row. The render
+// clamps it to the largest start that fits (sidebar.rs:301-303 re-derives
+// `*state.workspace_scroll` from the metrics every frame) and a scrollbar
+// shows on overflow (sidebar.rs:298-300, 357-362). herdr's list is
+// variable-height; venule's sidebar entries are one line each (the flat
+// agent-panel / workspace-group rows), so the metrics degenerate to the
+// flat model below — same semantics, no per-entry heights.
+//
+// Keybindings: herdr has NO dedicated sidebar scroll key (the KeybindAction
+// enum, src/input/keybindings.rs:20-77, carries no scroll variant). Scroll
+// input is the wheel (one row per notch, mouse.rs:1914-1930), the
+// scrollbar drag (mouse.rs:1976-2000 — deferred in venule, residual), and
+// reveal-on-selection-move (state.rs:1202-1218 / scroll.rs:56-77). The
+// matching functions here are the parity surface.
+//
+// S4: the maximum list offset — herdr's metrics.max_offset_from_bottom for
+// a flat one-line-per-row list (scroll.rs:19-53: the largest start whose
+// window fits the body; total - viewport when every row is one line).
+pub fn sidebar_max_offset(total_lines: u64, content_rows: u64) -> u64 {
+    if total_lines > content_rows { total_lines - content_rows } else { 0 }
+}
+
+// S4: the list line model — one walk over the groups producing the total
+// rendered line count and the selected row's first line index (the reveal
+// target). The walk mirrors sidebar_frame's assembly exactly: a machine
+// header on machine change, one line per configured space row with a
+// non-empty token value, then each agent row (its rendered_rows lines when
+// the [ui.sidebar.agents] layout is configured, else one row line). The
+// third element reports whether a row matched `sel`: herdr's reveal
+// paths do NOTHING when the target is not in the list (reveal_workspace
+// state.rs:1211-1218: entries.position() -> None -> no scroll change),
+// so the caller skips the reveal on not-found rather than jumping.
+pub fn sidebar_walk(groups: Vec<SidebarGroup>, sel: u64, space_rows: Vec<Vec<str>>) -> (u64, u64, bool) {
+    let line: u64 = 0
+    let sel_line: u64 = 0
+    let found = false
+    let prev_machine = ""
+    for g in 0..groups.len() {
+        let group = groups[g]
+        if g == 0 || group.machine != prev_machine { line = line + 1 }
+        prev_machine = group.machine.clone()
+        for ri in 0..space_rows.len() {
+            if space_row_has_value(group, space_rows[ri]) { line = line + 1 }
+        }
+        for r in 0..group.rows.len() {
+            let row = group.rows[r]
+            let nrows = if row.rendered_rows.len() > 0 { row.rendered_rows.len() } else { 1 }
+            if row.pane_index == sel { sel_line = line; found = true }
+            line = line + nrows
+        }
+    }
+    if found { (line, sel_line, true) } else { (line, line, false) }
+}
+
+// S4: one wheel notch moves the list ONE row (herdr mouse.rs:1914-1930:
+// ScrollUp over workspace_body -> saturating_sub(1); ScrollDown -> +1
+// clamped to workspace_max_scroll). The pane wheel's mouse_scroll_lines
+// per-notch scaling (mouse.blood DESIGN §1.2) does NOT apply to the list.
+pub fn sidebar_wheel_scroll(scroll: u64, down: bool, max_offset: u64) -> u64 {
+    if down {
+        if scroll < max_offset { scroll + 1 } else { max_offset }
+    } else {
+        if scroll > 0 { scroll - 1 } else { 0 }
+    }
+}
+
+// S4: clamp + reveal. herdr's two reveal paths both bring the selection
+// target into view: reveal_workspace (state.rs:1202-1218) scrolls a hidden
+// target to the TOP row (`workspace_scroll = target.min(max_scroll)`), and
+// the render-side focused-workspace reveal (scroll.rs:56-77
+// list_scroll_start_to_reveal) advances the start minimally until the
+// target is visible. venule's sel follows the SERVER focus (P7), so the
+// minimal-reveal semantics are the closer parity; the top-row jump for a
+// target above the window is shared by both herdr paths. A selection
+// already inside the window leaves the offset untouched — wheel scrolls
+// persist (the independent-state property).
+pub fn sidebar_scroll_for(scroll: u64, sel_line: u64, content_rows: u64, max_offset: u64) -> u64 {
+    let start = if scroll < max_offset { scroll } else { max_offset }
+    if sel_line < start {
+        if sel_line < max_offset { sel_line } else { max_offset }
+    } else {
+        let s = start
+        while sel_line >= s + content_rows && s < max_offset { s = s + 1 }
+        s
+    }
+}
+
+// S4: the scrollbar thumb (herdr src/ui/scrollbar.rs:37-69 scrollbar_thumb)
+// for a flat list: total_rows = max_offset + viewport_rows; thumb_len =
+// round(viewport * track / total) clamped [1, track]; thumb_top = round(
+// scroll * (track - thumb_len) / max_offset) clamped [0, track - thumb_len].
+// Returns (thumb_top, thumb_len) relative to the track's first row.
+// herdr's f32 .round() (half away from zero) equals the integer
+// round-half-up (n + d/2) / d for the non-negative values here.
+pub fn scrollbar_thumb_pos(scroll: u64, max_offset: u64, viewport_rows: u64, track_height: u64) -> (u64, u64) {
+    if max_offset == 0 || track_height == 0 { return (0, 0) }
+    let total_rows: u64 = max_offset + viewport_rows
+    if total_rows == 0 { return (0, 0) }
+    let raw_len: u64 = (viewport_rows * track_height + total_rows / 2) / total_rows
+    let thumb_len: u64 = if raw_len < 1 { 1 } else { if raw_len > track_height { track_height } else { raw_len } }
+    let max_thumb_top: u64 = track_height - thumb_len
+    if max_thumb_top == 0 { return (0, thumb_len) }
+    let raw_top: u64 = (scroll * max_thumb_top + max_offset / 2) / max_offset
+    let thumb_top: u64 = if raw_top > max_thumb_top { max_thumb_top } else { raw_top }
+    (thumb_top, thumb_len)
+}
+
 // --- Frame rendering ---
 
 // Display width in cells (P6i: herdr's display_width model — UAX #11 +
@@ -421,9 +532,21 @@ fn space_token_value(group: SidebarGroup, token: str) -> str {
     ""
 }
 
+// S4: whether a configured space row renders — ANY token value non-empty.
+// Shared by configured_space_rows and sidebar_walk so the rendered line
+// count and the scroll model never drift apart.
+priv fn space_row_has_value(group: SidebarGroup, tokens: Vec<str>) -> bool {
+    for ti in 0..tokens.len() {
+        let value = space_token_value(group, tokens[ti])
+        if !value.is_empty() { return true }
+    }
+    false
+}
+
 fn configured_space_rows(group: SidebarGroup, rows: Vec<Vec<str>>, width: u64, p: client.theme.Palette) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     for ri in 0..rows.len() {
+        if !space_row_has_value(group, rows[ri]) { continue }
         let line = ""
         let has = false
         for ti in 0..rows[ri].len() {
@@ -434,7 +557,7 @@ fn configured_space_rows(group: SidebarGroup, rows: Vec<Vec<str>>, width: u64, p
             line.push(value)
             has = true
         }
-        if has { out.push(token_row(line, width, p, p.overlay0)) }
+        out.push(token_row(line, width, p, p.overlay0))
     }
     out
 }
@@ -463,7 +586,13 @@ fn branch_git_text(branch: str, ahead: i64, behind: i64) -> str {
 // client.render.frame (rows joined with CRLF; every row exactly cols
 // codepoints wide) so \x1b[H + overwrite leaves no artifacts. The hint
 // (P3b row 9) rides the status line: prefix indicator / transient notes.
-pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette, space_rows: Vec<Vec<str>>) -> str {
+//
+// S4: `scroll` is the INDEPENDENT list offset (herdr's workspace_scroll,
+// state.rs:885) — NOT derived from `sel`. The offset is clamped to the
+// largest fitting start (herdr sidebar.rs:295-303); the window clips
+// (list_window); on overflow the rightmost content column carries the
+// scrollbar (herdr sidebar.rs:298-300, 357-362 + scroll.rs:81-104).
+pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, total: u64, sel_pane_id: str, hint: str, p: client.theme.Palette, space_rows: Vec<Vec<str>>, scroll: u64) -> str {
     if rows == 0 || cols == 0 { return "" }
     let idx = sel + 1
     let hint_short = client.render.cell(hint, 40, "")
@@ -478,6 +607,22 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     let inner_w = if cols >= 4 { cols - 2 } else { cols }
     let content_w = if cols >= 4 { inner_w - 1 } else { inner_w }
 
+    // S4: independent scroll state. sidebar_walk counts the rendered lines
+    // (the same line model as the assembly below) and the offset is clamped
+    // to the largest fitting start — herdr's render-side clamp re-derives
+    // workspace_scroll from the metrics (sidebar.rs:295-303). The
+    // selection-driven reveal is the caller's edge-triggered job
+    // (sidebar_scroll_for), so this frame never re-derives the offset from
+    // `sel`: wheel scrolls persist.
+    let sbw = sidebar_walk(groups, sel, space_rows)
+    let max_offset = sidebar_max_offset(sbw.0, content_rows)
+    let start = if scroll < max_offset { scroll } else { max_offset }
+    // herdr sidebar.rs:298-300: the scrollbar shows on overflow with a body
+    // wider than one column and takes the body's rightmost column; the
+    // content shrinks by one (content_width = body.width - scrollbar).
+    let show_scrollbar = max_offset > 0 && content_w > 1
+    let body_w = if show_scrollbar { content_w - 1 } else { content_w }
+
     // Content lines: machine header on machine change, then a workspace
     // header per group, then its agent rows. Machine headers are not
     // selectable (herdr parity: keyboard/pointer targets stay pane-qualified).
@@ -486,28 +631,32 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
     for g in 0..groups.len() {
         let group = groups[g]
         if g == 0 {
-            lines.push(span(header_line(" ", group.machine, content_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
+            lines.push(span(header_line(" ", group.machine, body_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
             prev_machine = group.machine.clone()
         } else {
             if group.machine != prev_machine {
-                lines.push(span(header_line(" ", group.machine, content_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
+                lines.push(span(header_line(" ", group.machine, body_w), client.theme.style_span(p.overlay0, p.sidebar_bg, 0), false, false))
                 prev_machine = group.machine.clone()
             }
         }
         // Resolve configured [ui.sidebar.spaces].rows in source order.
-        let space_lines = configured_space_rows(group, space_rows, content_w, p)
+        let space_lines = configured_space_rows(group, space_rows, body_w, p)
         for si in 0..space_lines.len() { lines.push(space_lines[si].clone()) }
         for r in 0..group.rows.len() {
             let row = group.rows[r]
-            if row.rendered_rows.len() > 0 { for ar in 0..row.rendered_rows.len() { lines.push(client.render.cell(row.rendered_rows[ar], content_w, " ")) } } else { lines.push(agent_row_line(row, row.pane_index == sel, content_w, p)) }
+            if row.rendered_rows.len() > 0 { for ar in 0..row.rendered_rows.len() { lines.push(client.render.cell(row.rendered_rows[ar], body_w, " ")) } } else { lines.push(agent_row_line(row, row.pane_index == sel, body_w, p)) }
         }
     }
-    // S4: render a clipped window rather than replacing the tail with a count.
-    // Keep the selected pane visible; the offset is a row offset within the
-    // assembled workspace/agent list, matching the variable-height list model.
-    let max_offset = if lines.len() > content_rows { lines.len() - content_rows } else { 0 }
-    let scroll_offset = if sel < max_offset { sel } else { max_offset }
-    lines = list_window(lines, scroll_offset, content_rows)
+    // S4: render the clipped window at the independent offset (list_window
+    // re-clamps defensively; `start` is already <= max_offset).
+    lines = list_window(lines, start, content_rows)
+
+    // S4: the scrollbar thumb over the full body height (herdr
+    // sidebar.rs:357-362: track = the body's rightmost column; scroll.rs:
+    // 81-104: track "▕" surface_dim, thumb "▕" overlay0).
+    let (thumb_top, thumb_len) = scrollbar_thumb_pos(start, max_offset, content_rows, content_rows)
+    let sb_thumb_st = client.theme.style_span(p.overlay0, p.sidebar_bg, 0)
+    let sb_track_st = client.theme.style_span(p.surface_dim, p.sidebar_bg, 0)
 
     let body: Vec<str> = Vec.new()
     // P9 (UG6): the box chrome — borders surface_dim (herdr's separator
@@ -525,8 +674,14 @@ pub fn sidebar_frame(rows: u64, cols: u64, groups: Vec<SidebarGroup>, sel: u64, 
         row.push(border_st)
         if cols >= 4 { row.push("│ ") }
         if i < lines.len() {
-            // Already exactly content_w visible codepoints (SGR is zero-width).
+            // Already exactly body_w visible codepoints (SGR is zero-width).
             row.push(lines[i].clone())
+            if show_scrollbar {
+                // The scrollbar cell keeps the panel background (herdr's
+                // cell is bg-Reset — a documented capture-level divergence).
+                if i >= thumb_top && i < thumb_top + thumb_len { row.push(sb_thumb_st) } else { row.push(sb_track_st) }
+                row.push("▕")
+            }
             row.push(border_st)
         } else {
             row.push(std.text.repeat(" ", content_w))
@@ -582,6 +737,182 @@ test "overflow list viewport advances and changes visible window" {
     assert window.len() == 3
     assert window[0] == "row-3"
     assert window[2] == "row-5"
+}
+
+// --- S4 regression tests: independent scroll state -----------------------
+//
+// Fixture line model (1 machine, 2 workspace groups, 3 rows each, the
+// [state_icon,workspace] space row configured): 9 lines —
+//   0 machine header · 1 "[1] ws-one" · 2-4 alpha0-2 · 5 "[2] ws-two" ·
+//   6-8 beta0-2. A 7-row frame gives a 5-row window -> max offset 4.
+priv fn s4_fixture_groups() -> Vec<SidebarGroup> {
+    let groups: Vec<SidebarGroup> = Vec.new()
+    let rows: Vec<SidebarRow> = Vec.new()
+    rows.push(SidebarRow { pane_id: "p0", pane_index: 0, icon: "π", title: "alpha0", status_label: "idle", focused: false, rendered_rows: Vec.new() })
+    rows.push(SidebarRow { pane_id: "p1", pane_index: 1, icon: "π", title: "alpha1", status_label: "idle", focused: false, rendered_rows: Vec.new() })
+    rows.push(SidebarRow { pane_id: "p2", pane_index: 2, icon: "π", title: "alpha2", status_label: "idle", focused: false, rendered_rows: Vec.new() })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w1", workspace_label: "[1] ws-one", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+    let rows: Vec<SidebarRow> = Vec.new()
+    rows.push(SidebarRow { pane_id: "p3", pane_index: 3, icon: "π", title: "beta0", status_label: "idle", focused: false, rendered_rows: Vec.new() })
+    rows.push(SidebarRow { pane_id: "p4", pane_index: 4, icon: "π", title: "beta1", status_label: "idle", focused: false, rendered_rows: Vec.new() })
+    rows.push(SidebarRow { pane_id: "p5", pane_index: 5, icon: "π", title: "beta2", status_label: "idle", focused: false, rendered_rows: Vec.new() })
+    groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w2", workspace_label: "[2] ws-two", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+    groups
+}
+
+priv fn s4_fixture_space_rows() -> Vec<Vec<str>> {
+    let space_rows: Vec<Vec<str>> = Vec.new()
+    space_rows.push(Vec.new())
+    space_rows[0].push("state_icon")
+    space_rows[0].push("workspace")
+    space_rows
+}
+
+test "sidebar_walk counts the rendered lines and locates the selection" {
+    let groups = s4_fixture_groups()
+    let space_rows = s4_fixture_space_rows()
+    let walk0 = sidebar_walk(groups, 0, space_rows)
+    assert walk0.0 == 9
+    assert walk0.1 == 2 // alpha0's line
+    assert walk0.2 // found
+    let walk5 = sidebar_walk(groups, 5, space_rows)
+    assert walk5.0 == 9
+    assert walk5.1 == 8 // beta2's line
+    assert walk5.2 // found
+    // No matching row -> found=false (the caller skips the reveal, as
+    // herdr reveal_workspace state.rs:1211-1218 does on position()->None).
+    let walk9 = sidebar_walk(groups, 9, space_rows)
+    assert walk9.2 == false
+    // Empty groups -> no lines, not found.
+    let walkE = sidebar_walk(Vec.new(), 0, space_rows)
+    assert walkE.0 == 0 && walkE.2 == false
+}
+
+test "sidebar scroll offset advances independently of the selection" {
+    let groups = s4_fixture_groups()
+    let space_rows = s4_fixture_space_rows()
+    let p = client.theme.catppuccin()
+    // The offset is independent state (herdr workspace_scroll, state.rs:
+    // 885): scroll=3 with sel=0 renders the window from line 3. The
+    // b563b09 sel-derived offset would render from line 0 instead.
+    let f3 = sidebar_frame(7, 60, groups, 0, 6, "p0", "", p, space_rows, 3)
+    let v3 = visible(f3)
+    assert v3.contains("alpha1") // line 3 — first visible at offset 3
+    assert v3.contains("beta1") // line 7 — inside the offset-3 window
+    assert !v3.contains("── testmachine") // line 0 scrolled out
+    assert !v3.contains("alpha0") // line 2 scrolled out
+    // The selection does not move the window: sel=2 (sel_line 4, inside
+    // [3,8)) renders the same window lines — only the marker moves.
+    let f3b = sidebar_frame(7, 60, groups, 2, 6, "p0", "", p, space_rows, 3)
+    let v3b = visible(f3b)
+    assert v3b.contains("alpha1")
+    assert v3b.contains("beta1")
+    assert !v3b.contains("── testmachine")
+    assert !v3b.contains("alpha0")
+    // The marker follows sel (alpha2 at line 4), and the scrolled-out
+    // selection at offset 3 carries no marker — herdr's post-scroll state
+    // (the highlight simply is not rendered).
+    // Split-based marker count (the file's idiom: find only locates the
+    // first match and fails on NotFound).
+    let no_mark3 = v3.split(">")
+    assert no_mark3.len() - 1 == 0
+    let mark3b = v3b.split(">")
+    assert mark3b.len() - 1 == 1
+    // Over-max offsets clamp to the largest fitting start (herdr
+    // sidebar.rs:301-303): scroll=99 renders the tail window.
+    let fmax = sidebar_frame(7, 60, groups, 0, 6, "p0", "", p, space_rows, 99)
+    let vmax = visible(fmax)
+    assert vmax.contains("beta2") // line 8 — the last line
+    assert !vmax.contains("alpha1") // line 3 — clamped out
+}
+
+test "wheel steps the sidebar offset one row per notch and clamps" {
+    // herdr mouse.rs:1914-1930: one row per notch, clamped at both ends.
+    assert sidebar_wheel_scroll(0, true, 4) == 1
+    assert sidebar_wheel_scroll(3, true, 4) == 4
+    assert sidebar_wheel_scroll(4, true, 4) == 4 // clamped at max
+    assert sidebar_wheel_scroll(2, false, 4) == 1
+    assert sidebar_wheel_scroll(0, false, 4) == 0 // clamped at 0
+    assert sidebar_wheel_scroll(0, true, 0) == 0 // no overflow -> no motion
+}
+
+test "reveal moves the offset only when the selection leaves the window" {
+    // 9-line fixture, 5-row window, max offset 4.
+    // Inside the window: untouched — wheel scrolls persist (the
+    // independent-state property).
+    assert sidebar_scroll_for(3, 4, 5, 4) == 3
+    assert sidebar_scroll_for(2, 6, 5, 4) == 2 // last inside row
+    // Above the window: top-row jump (herdr reveal_workspace state.rs:
+    // 1217: workspace_scroll = target.min(max_scroll)).
+    assert sidebar_scroll_for(3, 2, 5, 4) == 2
+    // Below the window: minimal advance to the last start that reveals
+    // it (herdr scroll.rs:66-73 list_scroll_start_to_reveal).
+    assert sidebar_scroll_for(3, 8, 5, 4) == 4
+    assert sidebar_scroll_for(2, 7, 5, 4) == 3 // boundary: first outside row
+    // An over-max scroll clamps first, then reveals (sel_line 0 < 4).
+    assert sidebar_scroll_for(9, 0, 5, 4) == 0
+}
+
+test "scrollbar renders on overflow and stays hidden without it" {
+    let groups = s4_fixture_groups()
+    let space_rows = s4_fixture_space_rows()
+    let p = client.theme.catppuccin()
+    // Overflow: 9 lines in a 5-row window at offset 2. Thumb geometry
+    // (scrollbar_thumb_pos, herdr src/ui/scrollbar.rs:37-69): total=9,
+    // thumb_len = round(5*5/9) = 3, max_top = 2, thumb_top = round(2*2/4)
+    // = 1 -> thumb at content rows 1..4 (frame rows 2,3,4); the track
+    // covers the rest (frame rows 1,5).
+    let f = sidebar_frame(7, 60, groups, 0, 6, "p0", "", p, space_rows, 2)
+    let lines = f.split("\r\n")
+    assert lines.len() == 7
+    let ok = true
+    for l in lines {
+        if cp_len(visible(l)) != 60 { ok = false }
+    }
+    assert ok
+    let thumb_cell = client.theme.style_span(p.overlay0, p.sidebar_bg, 0)
+    let track_cell = client.theme.style_span(p.surface_dim, p.sidebar_bg, 0)
+    // Every content row carries the scrollbar column (herdr uses the
+    // same "▕" glyph for track and thumb — scroll.rs:81-104).
+    for i in 1..6 {
+        assert lines[i].contains("▕")
+    }
+    assert lines[2].contains("${thumb_cell}▕")
+    assert lines[3].contains("${thumb_cell}▕")
+    assert lines[4].contains("${thumb_cell}▕")
+    assert lines[1].contains("${track_cell}▕")
+    assert !lines[1].contains("${thumb_cell}▕")
+    assert lines[5].contains("${track_cell}▕")
+    assert !lines[5].contains("${thumb_cell}▕")
+    // No overflow -> no scrollbar column.
+    let f2 = sidebar_frame(12, 60, groups, 0, 6, "p0", "", p, space_rows, 0)
+    assert !visible(f2).contains("▕")
+    // The thumb tracks the offset (herdr scrollbar_thumb thumb_top):
+    // offset 4 (max) puts the thumb at the bottom (content rows 2..5).
+    let f4 = sidebar_frame(7, 60, groups, 0, 6, "p0", "", p, space_rows, 4)
+    let lines4 = f4.split("\r\n")
+    assert lines4[3].contains("${thumb_cell}▕")
+    assert lines4[4].contains("${thumb_cell}▕")
+    assert lines4[5].contains("${thumb_cell}▕")
+    assert lines4[1].contains("${track_cell}▕")
+    assert lines4[2].contains("${track_cell}▕")
+    assert !lines4[1].contains("${thumb_cell}▕")
+    assert !lines4[2].contains("${thumb_cell}▕")
+}
+test "scrollbar_thumb_pos matches the herdr scrollbar_thumb geometry" {
+    // herdr src/ui/scrollbar.rs:37-69 on flat-list inputs.
+    let t0 = scrollbar_thumb_pos(0, 4, 5, 5)
+    assert t0.0 == 0 && t0.1 == 3 // top of the track
+    let t1 = scrollbar_thumb_pos(1, 4, 5, 5)
+    assert t1.0 == 1 && t1.1 == 3
+    let tmax = scrollbar_thumb_pos(4, 4, 5, 5)
+    assert tmax.0 == 2 && tmax.1 == 3 // bottom of the track
+    // No overflow -> no thumb.
+    let tnone = scrollbar_thumb_pos(0, 0, 5, 5)
+    assert tnone.0 == 0 && tnone.1 == 0
+    // A 1-row overflow over a 3-row track: thumb_len clamps to >= 1.
+    let tsm = scrollbar_thumb_pos(1, 1, 3, 3)
+    assert tsm.1 >= 1 && tsm.0 <= 2
 }
 
 test "status labels map per the README table" {
@@ -683,7 +1014,7 @@ test "sidebar frame is a rows x cols panel with headers and selection" {
     default_rows[2].push("workspace")
     default_rows[3].push("branch")
     default_rows[3].push("git_status")
-    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "", client.theme.catppuccin(), default_rows)
+    let f = sidebar_frame(14, 72, groups, 1, 3, "w9:pB", "", client.theme.catppuccin(), default_rows, 0)
     let lines = f.split("\r\n")
     assert lines.len() == 14
     let ok = true
@@ -763,7 +1094,7 @@ test "sidebar rows keep their exact width in CELLS with CJK titles" {
     let rows: Vec<SidebarRow> = Vec.new()
     rows.push(SidebarRow { pane_id: "w9:pX", pane_index: 0, icon: "✳", title: "中文标题", status_label: "working", focused: true, rendered_rows: Vec.new() })
     groups.push(SidebarGroup { machine: "testmachine", workspace_id: "w9", workspace_label: "个人工作区", rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "", client.theme.catppuccin(), Vec.new())
+    let f = sidebar_frame(6, 72, groups, 0, 1, "w9:pX", "", client.theme.catppuccin(), Vec.new(), 0)
     let lines = f.split("\r\n")
     assert lines.len() == 6
     let ok = true
@@ -825,7 +1156,7 @@ test "the sidebar frame renders host-summary token rows and keeps the width" {
     default_rows[2].push("workspace")
     default_rows[3].push("branch")
     default_rows[3].push("git_status")
-    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "", client.theme.catppuccin(), default_rows)
+    let f = sidebar_frame(16, 72, attached, 0, 3, "w6:p1", "", client.theme.catppuccin(), default_rows, 0)
     let lines = f.split("\r\n")
     assert lines.len() == 16
     let ok = true

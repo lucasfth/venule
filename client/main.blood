@@ -561,6 +561,15 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         let mouse_last_row: u64 = 0
         let mouse_last_col: u64 = 0
 
+        // S4: the sidebar list scroll state — herdr's workspace_scroll
+        // (state.rs:885). Independent of the selection: the wheel moves it,
+        // reveal-on-selection-move only engages when the selection changes
+        // AND falls outside the visible window (sidebar_scroll_for).
+        // sidebar_sel_prev edge-detects selection changes so a wheel scroll
+        // away from the selection persists (the independent-state property).
+        let sidebar_scroll: u64 = 0
+        let sidebar_sel_prev: u64 = sel
+
         // P10/UG15: the mobile header + switcher frame ("" when the mobile
         // layout is inactive or the switcher is closed).
         let mobile_hdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
@@ -571,7 +580,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher_scroll = msc
         }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -933,6 +942,27 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         }
                         // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
                         continue
+                    }
+
+                    // S4: wheel over the sidebar scrolls the LIST (herdr mouse.rs:
+                    // 1914-1930 — ScrollUp saturating_sub(1), ScrollDown +1 clamped to
+                    // workspace_max_scroll; one row per notch, NOT the pane's
+                    // mouse_scroll_lines scaling). The sidebar owns the frame in sidebar_mode
+                    // and is the left column in the tiled view; a wheel over that column is
+                    // routed here before the grid's pane-scroll fallback. The offset is the
+                    // independent sidebar_scroll state — the selection does not move it.
+                    if me.kind == client.mouse.KIND_SCROLL_UP || me.kind == client.mouse.KIND_SCROLL_DOWN {
+                        let sb_col = sidebar_column_width(cols, sidebar_mode, ep_tiled, cfg)
+                        if sb_col > 0 && me.col < sb_col {
+                            let sb_space = client.config.ui_sidebar_space_rows(cfg)
+                            let sb_disp = sidebar_display_groups(groups, ep_session.snapshot.workspaces, remote_secs, args.remote.len() > 0)
+                            let sb_walk = client.sidebar.sidebar_walk(sb_disp, sel, sb_space)
+                            let sb_content = if rows >= 3 { rows - 2 } else { 0 }
+                            let sb_max = client.sidebar.sidebar_max_offset(sb_walk.0, sb_content)
+                            let next = client.sidebar.sidebar_wheel_scroll(sidebar_scroll, me.kind == client.mouse.KIND_SCROLL_DOWN, sb_max)
+                            if next != sidebar_scroll { sidebar_scroll = next }
+                            continue
+                        }
                     }
                     // --- grid view (tiled desktop) — P7: real pane-grid
                     // hit-testing (the P6h-deferred layout clicks,
@@ -3579,10 +3609,36 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                     mobile_switcher = msf
                     mobile_switcher_scroll = msc
                 }
+
+                // S4: sidebar scroll-state maintenance (herdr's render-side clamp +
+                // reveal). The offset is clamped to the largest fitting start
+                // every frame (herdr sidebar.rs:295-303 re-derives
+                // workspace_scroll from the metrics). The selection-driven
+                // reveal is EDGE-triggered on sel changes only: a wheel
+                // scroll away from the selection persists (the independent-
+                // state property); when the selection moves to a row outside
+                // the window, sidebar_scroll_for brings it into view (herdr
+                // reveal_workspace state.rs:1202-1218 / list_scroll_start_to_
+                // reveal scroll.rs:56-77).
+                let sb_space = client.config.ui_sidebar_space_rows(cfg)
+                let sb_disp = sidebar_display_groups(groups, ep_session.snapshot.workspaces, remote_secs, args.remote.len() > 0)
+                let sb_walk = client.sidebar.sidebar_walk(sb_disp, sel, sb_space)
+                let sb_content = if rows >= 3 { rows - 2 } else { 0 }
+                let sb_max = client.sidebar.sidebar_max_offset(sb_walk.0, sb_content)
+                if sidebar_scroll > sb_max { sidebar_scroll = sb_max }
+                if sel != sidebar_sel_prev {
+                    sidebar_sel_prev = sel
+                    // Not-found selection (a focused non-agent pane absent
+                    // from the agent panel) leaves the offset untouched —
+                    // herdr reveal_workspace state.rs:1211-1218.
+                    if sb_walk.2 {
+                        sidebar_scroll = client.sidebar.sidebar_scroll_for(sidebar_scroll, sb_walk.1, sb_content, sb_max)
+                    }
+                }
                 // P10/UG16: the terminal mode renders the frame view; the
                 // client-shell view is suppressed.
                 if term_mode.len() == 0 {
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0, sidebar_scroll)
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3721,7 +3777,40 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
 }
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+// S4: the sidebar groups AS RENDERED — attach the host-summary tokens and
+// append the remote catalog machine sections (render_once's former inline
+// construction, now shared). The wheel clamp and the per-tick scroll
+// maintenance use the same list the frame renders, so the line count and
+// the rendered window never disagree.
+priv fn sidebar_display_groups(groups: Vec<client.sidebar.SidebarGroup>, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, remote_secs: Vec<client.remotes.MachineSection>, remote_mode: bool) -> Vec<client.sidebar.SidebarGroup> {
+    let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
+    // Local catalog machine rows cannot be combined with remote endpoint data.
+    if remote_mode { return groups2 }
+    let local_groups = groups2
+    for rs in 0..remote_secs.len() {
+        let sec = remote_secs[rs].clone()
+        if !sec.is_local {
+            let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+            local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+        }
+    }
+    local_groups
+}
+
+// S4: the sidebar column width as render_once draws it (0 = no column):
+// the full frame in sidebar_mode, the left column in the tiled view when
+// the mobile header is inactive (mobile_header_for is "" exactly when
+// sidebar_mode || !mobile_active), else nothing. Computed fresh so the
+// wheel hit-test never depends on a stale mobile_hdr.
+priv fn sidebar_column_width(cols: u64, sidebar_mode: bool, ep_tiled: bool, cfg: client.config.ParsedConfig) -> u64 {
+    if sidebar_mode && !ep_tiled { return cols }
+    if ep_tiled && !sidebar_mode && !client.mobilelayout.mobile_active(cols, client.config.ui_mobile_width_threshold(cfg)) {
+        return client.config.ui_sidebar_column(cfg, cols, false)
+    }
+    0
+}
+
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool, sidebar_scroll: u64) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     // P10/UG15: the mobile switcher overlay replaces the whole frame
     // (cursor home first — the capture/VT contract snapshots on home).
@@ -3740,38 +3829,15 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
     }
     let pane = panes[sel]
     if sidebar_mode && !ep_tiled {
-        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        // Local catalog machine rows cannot be combined with remote endpoint data.
-        let groups3 = if remote_mode { groups2 } else {
-            let local_groups = groups2
-            for rs in 0..remote_secs.len() {
-                let sec = remote_secs[rs].clone()
-                if !sec.is_local {
-                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-                }
-            }
-            local_groups
-        }
-        out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)))
+        let groups3 = sidebar_display_groups(groups, sess_ws, remote_secs, remote_mode)
+        out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sidebar_scroll))
     } else if ep_tiled {
         let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
         let main_cols = if cols > sw { cols - sw } else { cols }
         let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone() }
         let frame = client.desktop.desktop_frame(rows, main_cols, din)
-        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let groups3 = if remote_mode { groups2 } else {
-            let local_groups = groups2
-            for rs in 0..remote_secs.len() {
-                let sec = remote_secs[rs].clone()
-                if !sec.is_local {
-                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-                }
-            }
-            local_groups
-        }
-        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
+        let groups3 = sidebar_display_groups(groups, sess_ws, remote_secs, remote_mode)
+        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg), sidebar_scroll) } else { "" }
         let frame = if sw > 0 { client.desktop.compose_sidebar_frame(rows, cols, sb, sw, frame) } else { frame }
         out.push(frame)
     } else {

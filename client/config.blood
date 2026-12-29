@@ -705,6 +705,55 @@ pub fn default_keybinds() -> Vec<(str, str)> {
     v.push(("remote_image_paste", "ctrl+v"))
     v
 }
+// T6 (audit): herdr fields whose DEFAULT binding is empty — the action
+// exists server-side but no key reaches it unless the user config sets
+// the field (src/config/model.rs:1125-1190: BindingConfig::empty() /
+// BindingConfig::default() = One("") for these; has_values() filters the
+// empty string, keybinds.rs:81-83). Lucas's live config sets none of
+// them, so they are unreachable in live herdr AND live venule — the help/
+// config diagnostics surface them instead of assigning new defaults
+// (audit T6: "do not assign new defaults without confirming the live
+// config").
+pub fn default_unbound_fields() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push("open_worktree")
+    v.push("remove_worktree")
+    v.push("previous_workspace")
+    v.push("next_workspace")
+    v.push("previous_agent")
+    v.push("next_agent")
+    v.push("focus_agent")
+    v.push("move_tab_previous")
+    v.push("move_tab_next")
+    v.push("switch_workspace")
+    v.push("clear_pane")
+    v.push("last_pane")
+    v.push("resize_pane_left")
+    v.push("resize_pane_down")
+    v.push("resize_pane_up")
+    v.push("resize_pane_right")
+    v
+}
+// T6 (audit): the full herdr [keys] field set (non-empty defaults + the
+// default-empty fields) for the action-by-action effective-table
+// comparison.
+pub fn default_field_names() -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    let d = default_keybinds()
+    for x in 0..d.len() {
+        if d[x].0 != "prefix" { v.push(d[x].0.clone()) }
+    }
+    let u = default_unbound_fields()
+    for x in 0..u.len() { v.push(u[x].clone()) }
+    v
+}
+// T6: is a field bound in an effective table?
+priv fn has_field_binding(bindings: Vec<client.keymaps.KeyBinding>, field: str) -> bool {
+    for b in 0..bindings.len() {
+        if bindings[b].field == field { return true }
+    }
+    false
+}
 
 // [keys] overrides from a parsed config: field -> binding strings.
 // BindingConfig is untagged (string OR array); both normalize to

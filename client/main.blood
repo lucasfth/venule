@@ -258,6 +258,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         }
         let total = panes.len()
         let sel = if panes.len() > 0 { initial_selection(panes, args.pane) } else { 0 }
+        // S3: typed sidebar selection — the selected workspace entry's
+// workspace_id ("" = none), independent of the pane selection (sel):
+// herdr's selected_workspace_id vs pane focus (composition.rs:72,
+// sidebar.rs:313-318). Workspace-row clicks and next/prev_workspace set
+// it; the entry renders with selection_bg while it is set.
+        let sel_ws = ""
         let (rows, cols) = client.host.size_rows_cols()
 
         let machine = client.host.host_name()
@@ -571,7 +577,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
             mobile_switcher_scroll = msc
         }
         // Initial render so the view appears immediately.
-        render_once(panes, sel, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+        render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, "", ep_tiled, "", ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
 
         let key_buf: Vec<u8> = Vec.filled(256, 0)
         let quit = false
@@ -932,6 +938,50 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                             continue
                         }
                         // Moved / right / middle: deferred (DESIGN §5.7-§5.9).
+                        continue
+                    }
+                    // S3: typed sidebar row clicks — herdr's row-typed hits
+// (mouse.rs:2101-2160: agent rows are PaneFocus targets; workspace rows
+// are Workspace targets). The P6h §5.2 deferral is lifted HERE: the hit
+// row decides the selection — a workspace row selects AND activates that
+// workspace (workspace.focus), a pane row selects that pane (pane.focus).
+// The sidebar's on-screen region mirrors render_once's geometry (full
+// frame in the degraded sidebar view; the left column in the tiled view).
+                    let sb_w = 0u64
+                    let sb_visible = false
+                    if sidebar_mode && !ep_tiled {
+                        sb_visible = true
+                        sb_w = cols
+                    } else if ep_tiled && !sidebar_mode {
+                        let mhdr = mobile_header_for(cfg, cols, sidebar_mode, ep_session.snapshot)
+                        sb_w = if mhdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
+                        sb_visible = sb_w > 0
+                    }
+                    if sb_visible && !navigate_active && me.kind == client.mouse.KIND_DOWN && me.button == client.mouse.BUTTON_LEFT && me.row >= 1 && me.row + 1 < rows && (sidebar_mode || me.col < sb_w) {
+                        let content_rows_sb = if rows >= 3 { rows - 2 } else { 0 }
+                        let content_w_sb = if sb_w >= 4 { sb_w - 3 } else { sb_w }
+                        let groups3 = sidebar_render_groups(groups, ep_session.snapshot.workspaces, remote_secs, args.remote.len() > 0)
+                        let (_sl, shits, _so) = client.sidebar.sidebar_content(groups3, sel, sel_ws, content_rows_sb, content_w_sb, active_palette, client.config.ui_sidebar_space_rows(cfg))
+                        let hit = client.sidebar.hit_at(shits, me.row - 1)
+                        if hit is .Some(row) {
+                            match row {
+                                .Workspace { workspace_id } => {
+                                    sel_ws = workspace_id.clone()
+                                    let wok = client.api.workspace_focus(workspace_id.clone()) ?? false
+                                    if wok { note = "focused workspace ${workspace_id} (row)"; note_ticks = 30 }
+                                    else { note = "ERR workspace.focus"; note_ticks = 20 }
+                                }
+                                .Pane { pane_id, pane_index } => {
+                                    let fok = client.api.pane_focus(pane_id.clone()) ?? false
+                                    if fok { sel = pane_index; note = "focus ${pane_id} (row)"; note_ticks = 30 }
+                                    else { note = "ERR pane.focus"; note_ticks = 20 }
+                                }
+                            }
+                            continue
+                        }
+                        // No hit (machine header / remote section row):
+                        // the click is ignored (herdr: those rows are not
+                        // selection targets).
                         continue
                     }
                     // --- grid view (tiled desktop) — P7: real pane-grid
@@ -1736,7 +1786,24 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                         let target_ws = if wsn > 0 && navigate_ws < wsn { workspaces[navigate_ws].workspace_id.clone() } else { "" }
                         if !target_ws.is_empty() {
                             let fok = client.api.workspace_focus(target_ws.clone()) ?? false
-                            if fok && ppane_ids.len() > 0 && navigate_pane < ppane_ids.len() { let _pok = client.api.pane_focus(ppane_ids[navigate_pane].clone()) ?? false }
+                            if fok {
+                                // S3: the pane preview FOLLOWS the workspace move —
+                                // focus the target workspace's first previewed pane
+                                // (navigate_pane was reset to 0 by the move above),
+                                // not the stale pre-move ppane_ids (whose first pane
+                                // belongs to the previous workspace and would drag
+                                // the workspace focus back). herdr's live focus
+                                // route previews the TARGET workspace's panes.
+                                let tptab = ""
+                                for i in 0..ep_session.snapshot.workspaces.len() {
+                                    if ep_session.snapshot.workspaces[i].workspace_id == target_ws { tptab = ep_session.snapshot.workspaces[i].active_tab_id.clone() }
+                                }
+                                let tpids: Vec<str> = Vec.new()
+                                for i in 0..panes.len() {
+                                    if panes[i].workspace_id == target_ws && (tptab.is_empty() || panes[i].tab_id == tptab) { tpids.push(panes[i].pane_id.clone()) }
+                                }
+                                if tpids.len() > 0 && navigate_pane < tpids.len() { let _pok = client.api.pane_focus(tpids[navigate_pane].clone()) ?? false }
+                            }
                         }
                         continue
                     }
@@ -3120,7 +3187,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         }
                                         let next = (cur + 1) % wsn
                                         let wok = client.api.workspace_focus(workspaces[next].workspace_id.clone()) ?? false
-                                        if wok { note = "focused workspace ${workspaces[next].workspace_id}" } else { note = "ERR workspace.focus failed" }
+                                        // S3: keyboard workspace-row selection — the
+// activated workspace's row becomes the selected entry.
+                                        if wok { sel_ws = workspaces[next].workspace_id.clone(); note = "focused workspace ${workspaces[next].workspace_id} (row)" } else { note = "ERR workspace.focus failed" }
                                         note_ticks = 20
                                         need_clear = true
                                     } else {
@@ -3138,7 +3207,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                                         }
                                         let next = (cur + wsn - 1) % wsn
                                         let wok = client.api.workspace_focus(workspaces[next].workspace_id.clone()) ?? false
-                                        if wok { note = "focused workspace ${workspaces[next].workspace_id}" } else { note = "ERR workspace.focus failed" }
+                                        // S3: keyboard workspace-row selection (see
+// NextWorkspace).
+                                        if wok { sel_ws = workspaces[next].workspace_id.clone(); note = "focused workspace ${workspaces[next].workspace_id} (row)" } else { note = "ERR workspace.focus failed" }
                                         note_ticks = 20
                                         need_clear = true
                                     } else {
@@ -3582,7 +3653,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
                 // P10/UG16: the terminal mode renders the frame view; the
                 // client-shell view is suppressed.
                 if term_mode.len() == 0 {
-                    render_once(panes, sel, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
+                    render_once(panes, sel, sel_ws, rows, cols, sidebar_mode, groups, eff_hint, ep_tiled, mode_label, ep_session.surface, ep_session.snapshot.tabs, ep_session.snapshot.focused_workspace_id, ep_session.snapshot.workspaces, active_palette, remote_secs, mobile_hdr, mobile_switcher, cfg, args.remote.len() > 0)
                 }
                 // P6i item 5: composite the notification card over the live view
                 // (herdr floats the toast over the buffer). render_once drew the
@@ -3719,9 +3790,27 @@ priv fn mobile_switcher_frame_for(cfg: client.config.ParsedConfig, snap: client.
     }
     (client.mobilelayout.switcher_frame(sitems, sel, sc, rows, cols), sc)
 }
+// S3: the render-side sidebar groups — token attach + remote machine
+// sections — shared by render_once and the mouse hit-test so the frame
+// and the hit map align by construction (one assembly source).
+priv fn sidebar_render_groups(groups: Vec<client.sidebar.SidebarGroup>, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, remote_secs: Vec<client.remotes.MachineSection>, remote_mode: bool) -> Vec<client.sidebar.SidebarGroup> {
+    let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
+    // Local catalog machine rows cannot be combined with remote endpoint data.
+    if remote_mode { return groups2 }
+    let local_groups = groups2
+    for rs in 0..remote_secs.len() {
+        let sec = remote_secs[rs].clone()
+        if !sec.is_local {
+            let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
+            local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
+        }
+    }
+    local_groups
+}
+
 // connected — the pre-P7 single-pane frame fallback. The hint rides the
 // mode bar / status line.
-priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
+priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, sel_ws: str, rows: u64, cols: u64, sidebar_mode: bool, groups: Vec<client.sidebar.SidebarGroup>, hint: str, ep_tiled: bool, mode_label: str, sess_surface: client.endpoint.SurfaceState, sess_tabs: Vec<client.endpoint.SnapshotTab>, sess_focused_ws: str, sess_ws: Vec<client.endpoint.SnapshotWorkspace>, palette: client.theme.Palette, remote_secs: Vec<client.remotes.MachineSection>, mobile_hdr: str, mobile_switcher: str, cfg: client.config.ParsedConfig, remote_mode: bool) needs { std.sys.Unix, std.sys.Net, client.host.HostTerm } {
     let out = ""
     // P10/UG15: the mobile switcher overlay replaces the whole frame
     // (cursor home first — the capture/VT contract snapshots on home).
@@ -3740,38 +3829,16 @@ priv fn render_once(panes: Vec<client.api.PaneRef>, sel: u64, rows: u64, cols: u
     }
     let pane = panes[sel]
     if sidebar_mode && !ep_tiled {
-        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        // Local catalog machine rows cannot be combined with remote endpoint data.
-        let groups3 = if remote_mode { groups2 } else {
-            let local_groups = groups2
-            for rs in 0..remote_secs.len() {
-                let sec = remote_secs[rs].clone()
-                if !sec.is_local {
-                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-                }
-            }
-            local_groups
-        }
-        out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)))
+        // S3: one render-side assembly shared with the mouse hit-test.
+        let groups3 = sidebar_render_groups(groups, sess_ws, remote_secs, remote_mode)
+        out.push(client.sidebar.sidebar_frame(rows, cols, groups3, sel, sel_ws, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)))
     } else if ep_tiled {
         let sw = if mobile_hdr.is_empty() { client.config.ui_sidebar_column(cfg, cols, sidebar_mode) } else { 0u64 }
         let main_cols = if cols > sw { cols - sw } else { cols }
         let din = client.desktop.DesktopInput { surface: sess_surface.clone(), tabs: sess_tabs.clone(), focused_workspace_id: sess_focused_ws.clone(), mode_label: mode_label.clone(), hint: hint.clone(), sel_idx: sel, total: panes.len(), sel_pane_id: pane.pane_id.clone(), palette: palette.clone(), mobile_header: mobile_hdr.clone() }
         let frame = client.desktop.desktop_frame(rows, main_cols, din)
-        let groups2 = client.sidebar.attach_tokens(groups, sess_ws)
-        let groups3 = if remote_mode { groups2 } else {
-            let local_groups = groups2
-            for rs in 0..remote_secs.len() {
-                let sec = remote_secs[rs].clone()
-                if !sec.is_local {
-                    let no_rows: Vec<client.sidebar.SidebarRow> = Vec.new()
-                    local_groups.push(client.sidebar.SidebarGroup { machine: sec.label, workspace_id: "", workspace_label: sec.status, rows: no_rows, workspace_icon: "", workspace_status: "", host_load: "", host_storage: "", branch: "", git_ahead: 0, git_behind: 0 })
-                }
-            }
-            local_groups
-        }
-        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
+        let groups3 = sidebar_render_groups(groups, sess_ws, remote_secs, remote_mode)
+        let sb = if sw > 0 { client.sidebar.sidebar_frame(rows, sw, groups3, sel, sel_ws, panes.len(), pane.pane_id, hint, palette, client.config.ui_sidebar_space_rows(cfg)) } else { "" }
         let frame = if sw > 0 { client.desktop.compose_sidebar_frame(rows, cols, sb, sw, frame) } else { frame }
         out.push(frame)
     } else {
